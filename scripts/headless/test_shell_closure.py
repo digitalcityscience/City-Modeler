@@ -10,6 +10,7 @@
 - coord_snap.snap_tree: corners 1e-6 m apart become one text, corners 1 m apart stay
 - agent_api.repair(GE_S_NOT_CLOSED_FILL / GE_REDRAW) are known repair codes, a bad code still raises
 - finding_catalog.json: its repairs exist, the panel's codes are explained, a refused repair carries advice
+- geometry_repair.rehost_openings: a door in the wrong wall moves to the wall whose notch it fills
 
 Usage (isolated profile, see tickets/README.md):
   blender -b --factory-startup --python-use-system-env --python-exit-code 1 \\
@@ -149,6 +150,32 @@ def main():
     rows = vf.rows({"buildings": {"b": {"details": {}, "citydoctor": {"SE_BS_UNFRAGMENTED": 2}}}})
     check("a CityDoctor row is labelled with the catalog title", rows[0]["label"] == "CityDoctor: Bent surface",
           rows[0]["label"])
+
+    # Relink Openings: a door written into the wrong wall moves to the wall whose notch it fills
+    gr = import_module(addon + ".shared.geometry_repair")
+    root = bpy.data.objects.new("bldg", None)
+    bpy.context.scene.collection.objects.link(root)
+
+    def mesh_obj(name, verts, faces, feature):
+        me = bpy.data.meshes.new(name)
+        me.from_pydata(verts, [], faces)
+        ob = bpy.data.objects.new(name, me)
+        bpy.context.scene.collection.objects.link(ob)
+        ob["cgml3_feature"], ob["gml_id"] = feature, name
+        return ob
+    wall_a = mesh_obj("wall_a", [(0, 0, 0), (1, 0, 0), (1, 0, 2), (0, 0, 2)], [(0, 1, 2, 3)], "WallSurface")
+    wall_b = mesh_obj("wall_b", [(5, 0, 0), (6, 0, 0), (6, 0, 2), (5, 0, 2)], [(0, 1, 2, 3)], "WallSurface")
+    door = mesh_obj("door", [(x, y, z) for y in (-0.02, 0.02) for (x, z) in ((0, 0), (1, 0), (1, 2), (0, 2))],
+                    [(0, 1, 2, 3), (4, 7, 6, 5)], "DoorSurface")
+    for ob in (wall_a, wall_b):
+        ob.parent = root
+    door.parent = wall_b
+    door["filling_parent_surface_id"] = "wall_b"
+    moved = gr.rehost_openings(root)
+    check("a door 2 cm off its notch wall (imported prism) moves there from the wrong wall, its link follows",
+          moved == 1 and door.parent is wall_a and door["filling_parent_surface_id"] == "wall_a",
+          f"{moved} {door.parent.name}")
+    check("a door already in its wall stays", gr.rehost_openings(root) == 0)
 
     if FAILURES:
         raise SystemExit(f"{len(FAILURES)} failed")

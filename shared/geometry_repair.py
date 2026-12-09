@@ -205,7 +205,7 @@ def stale_openings(root):
     """Window/Door objects under ``root`` whose object or material names a surface other than their parent."""
     out = []
     for o in root.children_recursive:
-        if o.type != 'MESH' or str(o.get("cgml3_feature") or "") not in ("Window", "Door") or o.parent is None:
+        if not _is_opening(o) or o.parent is None:
             continue
         gid = str(o.parent.get("gml_id") or "")
         names = {str(o[k]) for k in OPENING_HOST_KEYS if k in o}
@@ -213,6 +213,94 @@ def stale_openings(root):
         if gid and names - {gid}:
             out.append(o)
     return out
+
+
+OPENING_FEATURES = ("Window", "Door", "WindowSurface", "DoorSurface")  # authored / imported names
+
+
+def _is_opening(o):
+    return o.type == 'MESH' and str(o.get("cgml3_feature") or "") in OPENING_FEATURES
+
+
+def _ring_index(root):
+    """``(holes, outlines)``: ``[(wall object, [world corners], bbox min, bbox max)]`` of every hole ring face and
+    every outer polygon of the surfaces under ``root``."""
+    holes, outlines = [], []
+    for o in [root, *root.children_recursive]:
+        if o.type != 'MESH' or _is_opening(o):
+            continue
+        mw = o.matrix_world
+        co = [mw @ v.co for v in o.data.vertices]
+        for p in o.data.polygons:
+            ring = [co[i] for i in p.vertices]
+            lo = Vector((min(q.x for q in ring), min(q.y for q in ring), min(q.z for q in ring)))
+            hi = Vector((max(q.x for q in ring), max(q.y for q in ring), max(q.z for q in ring)))
+            (holes if _is_ring_face(o, p) else outlines).append((o, ring, lo, hi))
+    return holes, outlines
+
+
+HOST_TOL_M = 0.002  # in the wall's plane: file corners are mm values, Blender holds float32 offsets
+HOST_DEPTH_M = 0.05  # across it: an imported opening is a prism (cgml_synthetic_opening_depth), the file writes it flat
+
+
+def _hosts(o, holes, outlines):
+    """Walls that hold opening ``o``: a hole whose corners all lie on corners of ``o``, or (a door in a notch at the
+    wall foot) an outer polygon with 4 corners on corners of ``o``; "on" = within ``HOST_TOL_M`` in the ring's
+    plane and ``HOST_DEPTH_M`` across it."""
+    mw = o.matrix_world
+    pts = [mw @ v.co for v in o.data.vertices]
+    if not pts:
+        return []
+    pad = HOST_DEPTH_M
+    lo = Vector((min(p.x for p in pts) - pad, min(p.y for p in pts) - pad, min(p.z for p in pts) - pad))
+    hi = Vector((max(p.x for p in pts) + pad, max(p.y for p in pts) + pad, max(p.z for p in pts) + pad))
+
+    def count_on(ring, rlo, rhi):
+        if any(rhi[k] < lo[k] or rlo[k] > hi[k] for k in range(3)):
+            return 0
+        n = Vector()
+        for a, b in zip(ring, ring[1:] + ring[:1]):
+            n += a.cross(b)
+        if not n.length:
+            return 0
+        n.normalize()
+        hit = 0
+        for q in ring:
+            for x in pts:
+                d = q - x
+                across = d.dot(n)
+                if abs(across) <= HOST_DEPTH_M and (d - n * across).length <= HOST_TOL_M:
+                    hit += 1
+                    break
+        return hit
+
+    fits = [w for w, ring, rlo, rhi in holes if count_on(ring, rlo, rhi) == len(ring)]
+    return fits or [w for w, ring, rlo, rhi in outlines if count_on(ring, rlo, rhi) >= 4]
+
+
+def rehost_openings(root) -> int:
+    """Move every Window/Door whose parent wall does not hold it (no hole, no notch for it) to the wall that does
+    (a file can write a window into the wrong wall; the import then parents it there). Returns how many moved."""
+    holes, outlines = _ring_index(root)
+    by_wall = {}
+    for kind, items in (("h", holes), ("o", outlines)):
+        for it in items:
+            by_wall.setdefault(it[0], ([], []))[0 if kind == "h" else 1].append(it)
+    moved = 0
+    for o in [c for c in root.children_recursive if _is_opening(c)]:
+        own = by_wall.get(o.parent, ([], []))
+        if _hosts(o, *own):  # its own wall holds it: the usual case, checked first
+            continue
+        fits = _hosts(o, holes, outlines)
+        if not fits:
+            continue
+        host = fits[0]
+        keep = o.matrix_world.copy()
+        o.parent = host
+        o.matrix_world = keep
+        relink_opening(o, host)
+        moved += 1
+    return moved
 
 
 def relink_openings(root) -> int:

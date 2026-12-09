@@ -937,8 +937,10 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
     if code == "CGML_FILLING_RELINK":
         stale = gr.stale_openings(root)
         changed = [_gid(o) for o in stale if gr.relink_opening(o, o.parent)]
-        return result(True, message=f"CGML_FILLING_RELINK: {len(changed)} window/door(s) relinked to the wall they sit "
-                                    "in", changed=changed, before=len(stale), after=len(gr.stale_openings(root)))
+        moved = gr.rehost_openings(root)
+        return result(True, message=f"CGML_FILLING_RELINK: {len(changed)} window/door(s) relinked to their wall, "
+                                    f"{moved} moved to the wall that has their hole", changed=changed,
+                      before=len(stale) + moved, after=len(gr.stale_openings(root)), moved=moved)
     before = _count(code, shells, tolerance, angle_deg, inst)
     created, changed, extra = [], [], {}
     if code == "GE_S_SELF_INTERSECTION":

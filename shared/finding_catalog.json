@@ -36,7 +36,7 @@
     "CGML_FILLING_WITHOUT_HOLE": {
       "title": "Window/door without hole",
       "means": "A window or door does not sit in a hole of its wall.",
-      "cause": "Mostly a stale link: the wall was split (Split Bent Surfaces) and the window's material still names the old wall, so the writer puts it there. Else the opening was moved or the wall redrawn after the hole was cut.",
+      "cause": "Mostly a stale link: the wall was split (Split Bent Surfaces) and the window's material still names the old wall, so the writer puts it there; a file written that way imports the window into the wrong wall. Else the opening was moved or the wall redrawn after the hole was cut.",
       "repair": "CGML_FILLING_RELINK",
       "button": "Relink Openings",
       "manual": "If it stays: delete the opening and place it again with the facade tools (Add Opening), so the wall gets its hole."
