@@ -775,7 +775,8 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
 
 
 # =========================================================================== repair (A6, B61)
-REPAIR_CODES = ("GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED", "GE_S_NOT_CLOSED_FILL", "GE_S_SELF_INTERSECTION")
+REPAIR_CODES = ("GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED", "GE_S_NOT_CLOSED_FILL", "GE_REDRAW",
+                "GE_S_SELF_INTERSECTION")
 
 
 def _shells(root):
@@ -863,6 +864,34 @@ def _close_shell(root, shells, version):
                   warnings=warnings, before=before, after=after, inserted=welded)
 
 
+def _redraw(root, shells, version):
+    """GE_REDRAW: what an operator does with a broken building in Blender (see ``shell_redraw``): delete the
+    automatic closures and the broken polygons (needles, self-touching rings, polygons bent beyond flattening),
+    redraw the bent ones as planar pieces, turn flipped polygons, then close the shell with planar polygons."""
+    from . import shell_closure as sc
+    from collections import Counter
+    from . import shell_redraw as sr
+    dropped = sr.remove_auto_closures(root)
+    shells = _shells(root)
+    flipped = sum(sr.fix_flipped(os_) for _b, os_ in shells)
+    reasons, redrawn = Counter(), 0
+    off = sc._file_offset()
+    for owner, os_ in shells:
+        why, n = sr.redraw_broken(owner, os_, off)
+        reasons += why
+        redrawn += n
+    closed = _close_shell(root, _shells(root), version)
+    if not closed["ok"]:
+        return closed
+    what = ", ".join(f"{n} {k}" for k, n in sorted(reasons.items())) or "none"
+    return result(True, message=f"GE_REDRAW: {dropped} automatic closure object(s) removed, broken polygons deleted: "
+                                f"{what}; {redrawn} planar polygon(s) redrawn, {flipped} flipped polygon(s) turned. "
+                                + closed["message"],
+                  created=closed.get("created", []), warnings=closed.get("warnings", []), before=closed["before"],
+                  after=closed["after"], removed_closures=dropped, broken=dict(reasons), redrawn=redrawn,
+                  flipped=flipped)
+
+
 
 @_command
 def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, version="3.0") -> dict:
@@ -871,6 +900,8 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
     in different directions into one surface per direction), GE_S_NOT_CLOSED (weld T-junctions),
     GE_S_NOT_CLOSED_FILL (weld T-junctions, then fill every remaining hole of the shell with a ClosureSurface,
     or a GroundSurface for a face-down loop at the lowest level; see ``shell_closure``),
+    GE_REDRAW (delete broken polygons and earlier automatic closures, redraw them planar, close the shell; see
+    ``shell_redraw``),
     GE_S_SELF_INTERSECTION (diagnosis only: which polygons, nothing changes).
     ``before`` / ``after``: count of the finding on the Blender meshes."""
     from . import geometry_repair as gr
@@ -890,6 +921,8 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
     inst = _installations(root)
     if code == "GE_S_NOT_CLOSED_FILL":
         return _close_shell(root, shells, version)
+    if code == "GE_REDRAW":
+        return _redraw(root, shells, version)
     before = _count(code, shells, tolerance, angle_deg, inst)
     created, changed, extra = [], [], {}
     if code == "GE_S_SELF_INTERSECTION":

@@ -2,7 +2,8 @@
 
 A shell polygon edge that no neighbour uses in the opposite direction is a boundary edge. The boundary edges of a
 shell form loops (a hole under a dormer or balcony, a missing ground face, a gap between two roof parts). Each loop
-is filled by one polygon traversed in the opposite direction, so the solid becomes watertight and keeps its outward
+is filled by planar polygons traversed in the opposite direction (one when the loop is planar, else see
+``shell_redraw.segment_fill``), so the solid becomes watertight and keeps its outward
 normals. CityGML has a surface type for exactly this: ``ClosureSurface`` ("a virtual surface that closes the solid
 where an installation or a part is attached"). A horizontal loop on the building's lowest level facing down becomes a
 ``GroundSurface``.
@@ -135,7 +136,8 @@ def _plane_dev(pts, n):
 
 
 def fill_polygons(loop_points, zmin, min_width=MIN_WIDTH_M):
-    """``[(surface type, [points])]`` for one loop: one polygon when planar, else triangles. The geometry is
+    """``([(surface type, [points])], kind)`` for one loop: one polygon when planar, else one polygon on the plane
+    that holds the most corners plus planar polygons for the rest (``shell_redraw.segment_fill``). The geometry is
     evaluated relative to the loop's first point (absolute UTM coordinates do not fit mathutils' float32), the
     returned points are the original file coordinates, so they match their neighbours' corners exactly."""
     ref = loop_points[0]
@@ -151,10 +153,8 @@ def fill_polygons(loop_points, zmin, min_width=MIN_WIDTH_M):
     stype = "GroundSurface" if ground else "ClosureSurface"
     if _plane_dev(pts, n) <= PLANAR_TOL_M:
         return [(stype, list(loop_points))], "polygon"
-    polys = []
-    for i, j, k in _triangulate_3d(pts):
-        polys.append((stype, [loop_points[i], loop_points[j], loop_points[k]]))
-    return polys, "triangles"
+    from .shell_redraw import segment_fill
+    return [(stype, [loop_points[i] for i in piece]) for piece in segment_fill(pts)], "pieces"
 
 
 DP_MAX = 70
@@ -208,20 +208,22 @@ def _triangulate_3d(pts):
 
 def plan_closure(bldg, min_width=MIN_WIDTH_M):
     """Everything needed to close ``bldg`` (a ``geometry_checks`` building dict):
-    ``{"polygons": [(type, points)], "loops": n, "slivers": n, "stuck": n, "doubled": n}``."""
+    ``{"polygons": [(type, points)], "loops": n, "slivers": n, "thin": [points of each slit], "stuck": n,
+    "doubled": n}``."""
     rings = shell_rings(bldg)
     edges, points, doubled = boundary_edges(rings)
     loops, stuck = loops_from_edges(edges)
     zs = [p[2] for r in rings for p in r]
     zmin = min(zs) if zs else 0.0
-    polys, slivers = [], 0
+    polys, thin = [], []
     for loop in loops:
-        made, kind = fill_polygons([points[k] for k in loop], zmin, min_width)
+        pts = [points[k] for k in loop]
+        made, kind = fill_polygons(pts, zmin, min_width)
         if kind == "sliver":
-            slivers += 1
+            thin.append(pts)
         polys.extend(made)
-    return {"polygons": polys, "loops": len(loops), "slivers": slivers, "stuck": len(stuck), "doubled": doubled,
-            "open_edges": len(edges)}
+    return {"polygons": polys, "loops": len(loops), "slivers": len(thin), "thin": thin, "stuck": len(stuck),
+            "doubled": doubled, "open_edges": len(edges)}
 
 
 # ------------------------------------------------------------------ scene objects
@@ -255,7 +257,7 @@ def check_offset(root, bldg):
     return any(((o.matrix_world @ v.co) - fp).length < 1e-3 for o in objs for v in o.data.vertices)
 
 
-def add_closure_objects(root, polygons):
+def add_closure_objects(root, polygons, note="closure of an open shell (shell_closure.py)"):
     """One ``ClosureSurface`` and one ``GroundSurface`` object under ``root`` holding the new polygons.
     Returns the new objects."""
     from .authoring_core.domain.ids import mint_gml_id
@@ -302,7 +304,7 @@ def add_closure_objects(root, polygons):
         obj["gml_id"] = gid
         src = str(tpl.get("cgml_source_element") or "")
         obj["cgml_source_element"] = src.replace(str(tpl.get("cgml3_feature")), stype) if src else ""
-        obj["hdh_note"] = "closure of an open shell (shell_closure.py)"
+        obj["cgml_repair_note"] = note
         for coll in tpl.users_collection:
             coll.objects.link(obj)
         obj.parent = tpl.parent

@@ -313,6 +313,7 @@ class CGML3_PT_Save(Panel):
         row.operator("cgml.repair_geometry", text="Split Bent Surfaces", icon='MOD_EDGESPLIT').code = 'SE_BS_UNFRAGMENTED'
         row.operator("cgml.repair_geometry", text="Weld T-Junctions", icon='AUTOMERGE_ON').code = 'GE_S_NOT_CLOSED'
         row.operator("cgml.repair_geometry", text="Close Open Shell", icon='MESH_CAPSULE').code = 'GE_S_NOT_CLOSED_FILL'
+        row.operator("cgml.repair_geometry", text="Redraw Broken Faces", icon='MOD_REMESH').code = 'GE_REDRAW'
         # B84: one box for the database: pending changes of the scene and one Commit that writes them
         db_browse_panel.draw_changes(layout, context)
         # expert path (citydb-tool options, permanent delete): writes at once and replaces, red

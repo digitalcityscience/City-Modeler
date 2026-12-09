@@ -181,6 +181,11 @@ class CGML_OT_repair_geometry(Operator):
         ('GE_S_NOT_CLOSED_FILL', "Close Open Shell",
          "Weld T-junctions, then fill every remaining hole of the shell with a ClosureSurface (a GroundSurface for a "
          "face-down loop at the lowest level), so the solid is watertight (GE_S_NOT_CLOSED)"),
+        ('GE_REDRAW', "Redraw Broken Faces",
+         "What an operator does with a broken building: delete earlier automatic closures, needle polygons whose ring "
+         "touches itself and polygons bent more than 5 cm, redraw them as planar polygons on the same outline, turn "
+         "flipped polygons, then close the shell: a skew hole gets one polygon on the plane that holds most of its "
+         "corners plus small planar polygons for the rest; no corner moves"),
         ('GE_S_SELF_INTERSECTION', "Find Self-Intersections",
          "List the polygons that cross each other (GE_S_SELF_INTERSECTION); nothing is changed"),
     ))
@@ -216,12 +221,13 @@ classes = (*classes, CGML_OT_repair_geometry)
 
 
 class CGML_OT_repair_all(Operator):
-    """Repair every finding that has an automatic fix on the selected Buildings (else every Building): flatten non-planar polygons, split bent surfaces, close open shells; then check again"""
+    """Repair every finding that has an automatic fix on the selected Buildings (else every Building): redraw broken polygons planar, flatten non-planar polygons, split bent surfaces, close open shells; then check again"""
     bl_idname = "cgml.repair_all"
     bl_label = "Repair All"
     bl_options = {'REGISTER', 'UNDO'}
 
-    ORDER = ("GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED_FILL")  # closing last: it uses the final polygons
+    # redraw first: it deletes what Flatten would drag far; closing last: it uses the final polygons
+    ORDER = ("GE_REDRAW", "GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED_FILL")
 
     def execute(self, context):
         with in_object_mode(context):
@@ -387,7 +393,7 @@ class CGML_OT_clear_findings(Operator):
 
 
 # finding code -> agent_api.repair code; the rest has no automatic fix
-FIXES = {"GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE": "GE_P_NON_PLANAR",
+FIXES = {"GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE": "GE_P_NON_PLANAR", "GE_R_SELF_INTERSECTION": "GE_REDRAW",
          "GE_S_NOT_CLOSED": "GE_S_NOT_CLOSED_FILL", "CGML_SHELL_OPEN": "GE_S_NOT_CLOSED_FILL",
          "SE_BS_UNFRAGMENTED": "SE_BS_UNFRAGMENTED"}
 

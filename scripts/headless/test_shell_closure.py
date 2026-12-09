@@ -4,9 +4,11 @@
   runs against the side walls' edges (outward normal), the other way round makes every edge doubled
 - a hole ring written in the exterior's direction is turned against it (files do that often)
 - a skew loop is triangulated in 3D (no plane projection): n-2 triangles, winding follows the loop
+- shell_redraw.segment_fill: a stair-house roof hole between stepped walls is ONE polygon on the roof plane plus one
+  vertical triangle per step, closed, planar, no new corner; a bow-tie ring is recognised as touching itself
 - a loop of zero area (a T-junction) is a sliver, not a polygon
 - coord_snap.snap_tree: corners 1e-6 m apart become one text, corners 1 m apart stay
-- agent_api.repair(GE_S_NOT_CLOSED_FILL) is a known repair code, a bad code still raises
+- agent_api.repair(GE_S_NOT_CLOSED_FILL / GE_REDRAW) are known repair codes, a bad code still raises
 
 Usage (isolated profile, see tickets/README.md):
   blender -b --factory-startup --python-use-system-env --python-exit-code 1 \\
@@ -85,6 +87,32 @@ def main():
     check("skew pentagon -> 3 triangles", len(tris) == 3, str(tris))
     check("triangle corners keep the loop order", all(a < b < c for a, b, c in tris), str(tris))
 
+    # a stair-house roof between stepped walls: one roof polygon, one vertical triangle per step
+    sr = import_module(addon + ".shared.shell_redraw")
+    side = [(0, 0, 0)]
+    for k in range(5):
+        side += [(2 * k + 2, 0, k), (2 * k + 2, 0, k + 1)]
+    loop = side + [(10, 4, 5), (0, 4, 0)]
+    pts = [Vector(p) for p in loop]
+    pieces = sr.segment_fill(pts)
+    used = {}
+    for pc in pieces:
+        for a, b in zip(pc, pc[1:] + pc[:1]):
+            used[(a, b)] = used.get((a, b), 0) + 1
+    n = len(loop)
+    border = {(i, (i + 1) % n) for i in range(n)}
+    closed_patch = all(used.get(e) == 1 for e in border) and all(
+        used.get((b, a)) == 1 for (a, b) in used if (a, b) not in border)
+    check("stepped roof hole -> 1 roof polygon of 8 corners + 5 step triangles, closed, planar, no new corner",
+          len(pieces) == 6 and max(len(p) for p in pieces) == 8 and closed_patch and len(pts) == n
+          and all(sr.deviation([pts[i] for i in p]) <= sr.FILL_TOL_M for p in pieces), str(pieces))
+    bow = [Vector(p) for p in ((0, 0, 0), (4, 3, 2), (4, 0, 2), (0, 3, 0))]
+    square = [Vector(p) for p in ((0, 0, 0), (4, 0, 2), (4, 3, 2), (0, 3, 0))]
+    check("a bow-tie ring touches itself, a square does not",
+          sr.ring_touches_itself(bow) and not sr.ring_touches_itself(square))
+    made, kind = sc.fill_polygons([tuple(c + o for c, o in zip(p, (X0, Y0, Z0))) for p in loop], Z0)
+    check("fill_polygons uses the same pieces for a skew hole", kind == "pieces" and len(made) == 6, f"{kind} {len(made)}")
+
     # a collinear loop (T-junction) has no area
     made, kind = sc.fill_polygons([(X0, Y0, Z0), (X0 + 2, Y0, Z0), (X0 + 1, Y0, Z0)], Z0)
     check("zero-area loop is a sliver", kind == "sliver" and not made, kind)
@@ -103,8 +131,10 @@ def main():
     # error codes (a command returns the error, it does not raise)
     bad = api.repair("nothing", "NOPE")
     res = api.repair("nothing", "GE_S_NOT_CLOSED_FILL")
-    check("unknown code is refused, GE_S_NOT_CLOSED_FILL is known (NOT_FOUND for a missing building)",
-          bad.get("error_code") == "BAD_ARGUMENT" and res.get("error_code") == "NOT_FOUND", f"{bad} {res}")
+    red = api.repair("nothing", "GE_REDRAW")
+    check("unknown code is refused, GE_S_NOT_CLOSED_FILL and GE_REDRAW are known (NOT_FOUND for a missing building)",
+          bad.get("error_code") == "BAD_ARGUMENT" and res.get("error_code") == "NOT_FOUND"
+          and red.get("error_code") == "NOT_FOUND", f"{bad} {res} {red}")
 
     if FAILURES:
         raise SystemExit(f"{len(FAILURES)} failed")
