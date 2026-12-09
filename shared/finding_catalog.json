@@ -182,6 +182,38 @@
     "INTERNAL": {
       "means": "The repair crashed (a bug in the add-on).",
       "do": "Undo (Ctrl+Z), report the message with the building id; the other repairs still work."
+    },
+    "BAD_ARGUMENT": {
+      "means": "A command got a value it cannot use (the message names it).",
+      "do": "Fix the call; nothing in the scene changed."
+    },
+    "BAD_FACE": {
+      "means": "The face index does not exist on that surface.",
+      "do": "Run agent_api.inspect again; indices change after an edit."
+    },
+    "NOT_A_BUILDING": {
+      "means": "The id is not a Building or BuildingPart.",
+      "do": "Pass the building's gml_id (agent_api.inspect lists them)."
+    },
+    "NOT_A_WALL": {
+      "means": "Openings and balconies go on wall surfaces only.",
+      "do": "Pick a WallSurface face (agent_api.inspect)."
+    },
+    "NOT_DELETABLE": {
+      "means": "That object cannot be deleted by this command.",
+      "do": "Delete it in the Outliner if you are sure."
+    },
+    "PLACEMENT_REFUSED": {
+      "means": "The opening/balcony would overlap another one or leave the wall.",
+      "do": "Move or shrink it; the message says which one it hits."
+    },
+    "ROOF_REFUSED": {
+      "means": "The roof cannot be built on this footprint with these values.",
+      "do": "Check the footprint is closed and the heights are positive."
+    },
+    "SCOPE_ERROR": {
+      "means": "Nothing to export for this scope.",
+      "do": "Select the buildings or use scope SCENE."
     }
   }
 }

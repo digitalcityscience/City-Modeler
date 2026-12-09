@@ -318,14 +318,26 @@ def _command(fn):
         try:
             res = fn(*args, **kwargs)
         except CommandError as e:
-            return result(False, e.code, str(e), advice=_error_advice(e.code))
+            return result(False, e.code, str(e), advice=_error_advice(e.code),
+                          journal=_journal(fn.__name__, e.code, str(e), traceback.format_exc(), args, kwargs))
         except Exception as e:  # never raise into the agent
             traceback.print_exc()
-            return result(False, "INTERNAL", f"{type(e).__name__}: {e}", advice=_error_advice("INTERNAL"))
+            msg = f"{type(e).__name__}: {e}"
+            return result(False, "INTERNAL", msg, advice=_error_advice("INTERNAL"),
+                          journal=_journal(fn.__name__, "INTERNAL", msg, traceback.format_exc(), args, kwargs))
         if res["ok"] and (res["created"] or res["changed"] or res.get("deleted")):
             _undo_push(fn.__name__)
         return res
     return run
+
+
+def _journal(command, code, message, tb_text, args, kwargs):
+    """Write the failure to the error journal (``error_journal``); what to do next comes back in the result."""
+    try:
+        from . import error_journal
+        return error_journal.record(command, code, message, tb_text, {"args": list(args), **kwargs})
+    except Exception:  # noqa: BLE001 - the journal must never hide the real error
+        return None
 
 
 def _error_advice(code):
@@ -709,6 +721,48 @@ def save_cityjson_source(path=None, dry_run=False) -> dict:
     what = "would be written (dry run, nothing written)" if dry_run else "written"
     return result(True, message=f"{export_scope.summary(rec)}; {what}; self-check {rec['self_check']}; "
                   "not validated with cjval", warnings=warnings + rec["notes"][1:], export=rec)
+
+
+# =========================================================================== error journal
+@_command
+def errors() -> dict:
+    """What failed so far on this machine, one row per error ``signature``, most frequent first (``error_journal``):
+    ``{signature, command, code, message, count, first, last, known}``. ``developer``: the add-on runs from a git
+    checkout (fix errors yourself) or not (report them with ``report_issue``)."""
+    from . import error_journal
+    rows = error_journal.summary()
+    return result(True, message=f"{len(rows)} different error(s), {sum(r['count'] for r in rows)} failure(s) recorded",
+                  errors=rows, developer=error_journal.developer_mode(), journal=error_journal.journal_path())
+
+
+@_command
+def report_issue(signature) -> dict:
+    """The GitHub issue for one recorded error: ``title``, ``body`` (paths removed), ``url`` (pre-filled 'new issue'
+    page), ``search_url`` (check it was not reported already) and a ``gh`` command. Sends nothing: open the url or run
+    the command only after the user agreed; it is posted under their GitHub account."""
+    from . import error_journal
+    draft = error_journal.issue_draft(str(signature or "").strip())
+    if draft is None:
+        raise CommandError("NOT_FOUND", f"no error with signature {signature!r} in the journal (see errors())")
+    return result(True, message=f"issue draft for {draft['signature']}; nothing sent", **draft)
+
+
+@_command
+def findings_file(building_id, path, citydoctor=True, version="3.0") -> dict:
+    """Check one building and write its error file (``city-modeler-findings/1`` JSON at ``path``): every finding with
+    what it means, where it is, and whether a repair button fixes it (``auto``) or it waits for a person or an agent
+    (``operator``). Changes nothing in the scene."""
+    import json
+    import os
+    from . import finding_catalog
+    gid = str(building_id or "").strip()
+    _building(gid)
+    res = validate.__wrapped__([gid], version, citydoctor)
+    rep = finding_catalog.building_findings(gid, res["buildings"].get(gid, {}), source=os.path.basename(str(path)))
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(rep, f, indent=1)
+    return result(True, message=f"{rep['open']} finding(s), {rep['operator']} waiting for an operator; written to "
+                                f"{os.path.basename(str(path))}", report=rep)
 
 
 # =========================================================================== validation (A5, B60)

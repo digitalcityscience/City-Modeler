@@ -246,7 +246,9 @@ class CGML3_PT_Findings(Panel):
         if hasattr(context.window_manager, "cgml_show_findings"):
             row.prop(context.window_manager, "cgml_show_findings", text="", icon='OVERLAY')
         row.operator("cgml.clear_findings", text="", icon='X')
-        layout.operator("cgml.repair_all", icon='TOOL_SETTINGS')  # every finding with an automatic fix, then check again
+        row = layout.row(align=True)
+        row.operator("cgml.repair_all", icon='TOOL_SETTINGS')  # every finding with an automatic fix, then check again
+        row.operator("cgml.report_problem", text="", icon='URL')  # error journal + pre-filled GitHub issue
         rows = last_rows(context.scene)
         if rows is None:
             layout.label(text="Not checked yet", icon='INFO')

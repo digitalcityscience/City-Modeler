@@ -413,6 +413,33 @@ def _refused(op, res, prefix=""):
     op.report({'ERROR'}, f"{prefix}{res['error_code']}: {res['message']}{hint}")
 
 
+class CGML_OT_report_problem(Operator):
+    """List the add-on's recorded errors (Text Editor: city_modeler_error_journal) and open a pre-filled GitHub issue for the latest one; you check it and press Submit yourself"""
+    bl_idname = "cgml.report_problem"
+    bl_label = "Report Problem..."
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        from ..shared import error_journal
+        rows = error_journal.summary()
+        if not rows:
+            self.report({'INFO'}, "No errors recorded")
+            return {'FINISHED'}
+        txt = bpy.data.texts.get("city_modeler_error_journal") or bpy.data.texts.new("city_modeler_error_journal")
+        txt.clear()
+        txt.write("signature  count  known  command / code / message" + chr(10))
+        for r in rows:
+            txt.write(f"{r['signature']}  {r['count']:>5}  {'yes' if r['known'] else 'NEW':>5}  "
+                      f"{r['command']} / {r['code']} / {r['message']}" + chr(10))
+        latest = max(rows, key=lambda r: r["last"])
+        draft = error_journal.issue_draft(latest["signature"])
+        if error_journal.developer_mode():
+            self.report({'INFO'}, f"Developer checkout: fix {latest['signature']} and add it to finding_catalog.json "
+                                  "(issue page opened anyway)")
+        bpy.ops.wm.url_open(url=draft["url"])
+        return {'FINISHED'}
+
+
 class CGML_OT_explain_finding(Operator):
     """What this finding means and what repairs it"""
     bl_idname = "cgml.explain_finding"
@@ -462,7 +489,8 @@ class CGML_OT_fix_finding(Operator):
         return {'FINISHED'}
 
 
-classes = (*classes, CGML_OT_show_finding, CGML_OT_clear_findings, CGML_OT_explain_finding, CGML_OT_fix_finding)
+classes = (*classes, CGML_OT_show_finding, CGML_OT_clear_findings, CGML_OT_explain_finding, CGML_OT_report_problem,
+           CGML_OT_fix_finding)
 
 
 def _draw_findings():

@@ -110,6 +110,8 @@ Pressing a row opens Edit Mode on that building, selects the faces concerned (or
 - **Close Open Shell** (`GE_S_NOT_CLOSED`): removes duplicate faces, merges corners that two surfaces wrote a few mm apart, welds T-junctions, then fills every remaining hole (under a dormer or balcony, a missing ground face, a gap between roof parts) with planar `ClosureSurface` polygons (a `GroundSurface` for a face-down loop at the lowest level), so the solid is watertight. *Weld T-Junctions* does only the weld. What it cannot close it names: edges used twice in one direction (overlapping or flipped polygons) and chains that do not close.
 - Not repaired, only listed: polygons crossing each other (`GE_S_SELF_INTERSECTION`), non-manifold edges and vertices, holes that touch (`GE_P_INTERIOR_DISCONNECTED`, `GE_P_INTERSECTING_RINGS`).
 
+Every finding row has a **?** button: what the finding means, where it usually comes from, which button repairs it, or what to do by hand (`shared/finding_catalog.json`). Every failed command is written to an error journal (`<Blender config>/city_modeler/error_journal.jsonl`, paths removed); **Report Problem** next to Repair All lists it and opens a pre-filled GitHub issue for the latest error, which you check and submit yourself. Agents: see `AGENTS.md`.
+
 The export merges corners closer than 0.1 mm (option **Merge coincident corners** in Export Options): the meshes hold float32 coordinates, so two polygons that share a corner differ in the 6th decimal, which CityDoctor and val3dity read as an open edge.
 
 ## Drawing a building
