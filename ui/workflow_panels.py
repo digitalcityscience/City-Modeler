@@ -262,6 +262,7 @@ class CGML3_PT_Findings(Panel):
                 col.label(text=building, icon='HOME')
             line = col.row(align=True)
             line.operator("cgml.show_finding", text=f"{r['label']}  {r['value']}".strip(), icon='ERROR').index = i
+            line.operator("cgml.explain_finding", text="", icon='QUESTION').code = r["code"]  # finding_catalog.json
             if r["code"] in FIXES:  # repair this kind on the building, then check again
                 line.operator("cgml.fix_finding", text="", icon='TOOL_SETTINGS').index = i
         if len(rows) > self.MAX_ROWS:

@@ -318,14 +318,20 @@ def _command(fn):
         try:
             res = fn(*args, **kwargs)
         except CommandError as e:
-            return result(False, e.code, str(e))
+            return result(False, e.code, str(e), advice=_error_advice(e.code))
         except Exception as e:  # never raise into the agent
             traceback.print_exc()
-            return result(False, "INTERNAL", f"{type(e).__name__}: {e}")
+            return result(False, "INTERNAL", f"{type(e).__name__}: {e}", advice=_error_advice("INTERNAL"))
         if res["ok"] and (res["created"] or res["changed"] or res.get("deleted")):
             _undo_push(fn.__name__)
         return res
     return run
+
+
+def _error_advice(code):
+    """What a refused command means and what to do (``finding_catalog.json``), or None."""
+    from . import finding_catalog
+    return finding_catalog.error(code)
 
 
 def _gid(obj) -> str:
@@ -740,7 +746,8 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
     was written: closed shell (open edges, T-junctions), ring self-intersection, non-planar polygons,
     fillings without a hole; with ``citydoctor`` also run CityDoctor when it is set up. Changes
     nothing in the scene. ``buildings``: ``{gml_id: {"checks": {code: n}, "details", "closed",
-    "citydoctor": {code: n} | None}}``."""
+    "citydoctor": {code: n} | None}}``; ``advice``: ``{code: what it means, the repair code / button, what to do by
+    hand}`` for every code found (``finding_catalog.json``)."""
     import json
     import os
     import tempfile
@@ -766,8 +773,11 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
             except Exception as e:  # noqa: BLE001 - Java / report problems are a warning, the checks stand
                 warnings.append(f"CityDoctor failed: {e}")
     buildings = merge_validation(checks, cd)
+    from . import finding_catalog
+    found = set(geometry_checks.summary(checks)) | set((cd or {}).get("global") or {})
     out = {"path": path, "xsd": res["export"].get("xsd"), "buildings": buildings,
-           "summary": geometry_checks.summary(checks), "citydoctor": cd["global"] if cd else None}
+           "summary": geometry_checks.summary(checks), "citydoctor": cd["global"] if cd else None,
+           "advice": finding_catalog.advice(sorted(found))}
     bpy.context.scene[LAST_VALIDATION_KEY] = json.dumps(out)
     bad = sum(1 for b in buildings.values() if b["checks"] or b["citydoctor"])
     return result(True, message=f"{len(buildings)} building(s) checked, {bad} with findings; XSD {out['xsd']}",
@@ -776,7 +786,7 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
 
 # =========================================================================== repair (A6, B61)
 REPAIR_CODES = ("GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED", "GE_S_NOT_CLOSED_FILL", "GE_REDRAW",
-                "GE_S_SELF_INTERSECTION")
+                "CGML_FILLING_RELINK", "GE_S_SELF_INTERSECTION")
 
 
 def _shells(root):
@@ -901,7 +911,8 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
     GE_S_NOT_CLOSED_FILL (weld T-junctions, then fill every remaining hole of the shell with a ClosureSurface,
     or a GroundSurface for a face-down loop at the lowest level; see ``shell_closure``),
     GE_REDRAW (delete broken polygons and earlier automatic closures, redraw them planar, close the shell; see
-    ``shell_redraw``),
+    ``shell_redraw``), CGML_FILLING_RELINK (a window/door whose object or material still names another surface than
+    the wall it is parented to is written into that other wall: name its parent again),
     GE_S_SELF_INTERSECTION (diagnosis only: which polygons, nothing changes).
     ``before`` / ``after``: count of the finding on the Blender meshes."""
     from . import geometry_repair as gr
@@ -923,6 +934,11 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
         return _close_shell(root, shells, version)
     if code == "GE_REDRAW":
         return _redraw(root, shells, version)
+    if code == "CGML_FILLING_RELINK":
+        stale = gr.stale_openings(root)
+        changed = [_gid(o) for o in stale if gr.relink_opening(o, o.parent)]
+        return result(True, message=f"CGML_FILLING_RELINK: {len(changed)} window/door(s) relinked to the wall they sit "
+                                    "in", changed=changed, before=len(stale), after=len(gr.stale_openings(root)))
     before = _count(code, shells, tolerance, angle_deg, inst)
     created, changed, extra = [], [], {}
     if code == "GE_S_SELF_INTERSECTION":

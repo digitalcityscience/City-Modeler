@@ -22,7 +22,7 @@ def rows(last: dict) -> list[dict]:
     out = []
     for gid, b in sorted((last or {}).get("buildings", {}).items()):
         for code, det in sorted((b.get("details") or {}).items()):
-            label = LABELS.get(code, code)
+            label = LABELS.get(code) or _title(code)
             if isinstance(det, dict):  # the open shell: one row with its edges
                 edges = [(e["a"], e["b"]) for e in det.get("edges", [])]
                 value = f"{det.get('open_edges', len(edges))} edges"
@@ -34,8 +34,14 @@ def rows(last: dict) -> list[dict]:
                 value = f"{d['value_m'] * 1000:.0f} mm" if "value_m" in d else d.get("type", "")
                 out.append(_row(gid, code, label, value, d.get("rings", []), []))
         for code, n in sorted((b.get("citydoctor") or {}).items()):
-            out.append(_row(gid, code, f"CityDoctor {code}", f"x{n}", [], []))
+            out.append(_row(gid, code, f"CityDoctor: {_title(code)}", f"x{n}", [], []))
     return out
+
+
+def _title(code):
+    from .finding_catalog import finding
+    e = finding(code)
+    return e["title"] if e else code
 
 
 def _row(gid, code, label, value, rings, edges):

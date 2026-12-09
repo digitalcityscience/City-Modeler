@@ -9,6 +9,7 @@
 - a loop of zero area (a T-junction) is a sliver, not a polygon
 - coord_snap.snap_tree: corners 1e-6 m apart become one text, corners 1 m apart stay
 - agent_api.repair(GE_S_NOT_CLOSED_FILL / GE_REDRAW) are known repair codes, a bad code still raises
+- finding_catalog.json: its repairs exist, the panel's codes are explained, a refused repair carries advice
 
 Usage (isolated profile, see tickets/README.md):
   blender -b --factory-startup --python-use-system-env --python-exit-code 1 \\
@@ -135,6 +136,19 @@ def main():
     check("unknown code is refused, GE_S_NOT_CLOSED_FILL and GE_REDRAW are known (NOT_FOUND for a missing building)",
           bad.get("error_code") == "BAD_ARGUMENT" and res.get("error_code") == "NOT_FOUND"
           and red.get("error_code") == "NOT_FOUND", f"{bad} {res} {red}")
+
+    # the finding catalog: every repair it names exists, every finding the panel lists has an entry
+    fc = import_module(addon + ".shared.finding_catalog")
+    vf = import_module(addon + ".shared.validation_findings")
+    check("every repair code in finding_catalog.json is an agent_api repair",
+          set(fc.fixes().values()) <= set(api.REPAIR_CODES), str(fc.fixes()))
+    check("the panel's own check codes and the common CityDoctor codes are explained",
+          all(fc.finding(c) for c in [*vf.LABELS, "SE_BS_UNFRAGMENTED", "GE_S_SELF_INTERSECTION",
+                                       "GE_S_NON_MANIFOLD_EDGE", "GE_P_INTERIOR_DISCONNECTED"]))
+    check("a refused repair carries advice", (res.get("advice") or {}).get("do") is not None, str(res))
+    rows = vf.rows({"buildings": {"b": {"details": {}, "citydoctor": {"SE_BS_UNFRAGMENTED": 2}}}})
+    check("a CityDoctor row is labelled with the catalog title", rows[0]["label"] == "CityDoctor: Bent surface",
+          rows[0]["label"])
 
     if FAILURES:
         raise SystemExit(f"{len(FAILURES)} failed")

@@ -32,7 +32,8 @@ from mathutils import Vector
 from .planarity import best_fit_plane, deviation
 
 PLANAR_TOL_M = 0.01      # CityDoctor's planarity distance
-FILL_TOL_M = 0.002       # pieces drawn here are this flat: Flatten (GE_P_NON_PLANAR) then moves their corners at most this
+FILL_TOL_M = 0.01        # a corner this near a plane belongs to it (CityDoctor's planarity distance; source corners are
+                         # noisy by mm-cm, a stricter value cuts a ramp into needles)
 REDRAW_BENT_M = 0.05     # a polygon bent more than this is redrawn as planar pieces, not flattened
 MIN_AREA_M2 = 2e-6       # the exporter refuses polygons of 1e-6 m2 or less (CM-004)
 RANSAC_TRIES = 3000      # plane candidates for a hole of more than RANSAC_ALL corners

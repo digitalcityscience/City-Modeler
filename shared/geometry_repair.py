@@ -167,11 +167,57 @@ def fragment_surfaces(objs, angle_deg=DEFAULT_ANGLE_DEG):
                 mw = child.matrix_world.copy()
                 child.parent = target
                 child.matrix_world = mw
-                for key in ("filling_parent_surface_id", "opening_surface_id", "cgml_parent_id"):
-                    if key in child:
-                        child[key] = target["gml_id"]
+                relink_opening(child, target)
         done.append((obj, [n for n, _f in new_objs]))
     return done
+
+
+OPENING_HOST_KEYS = ("filling_parent_surface_id", "opening_surface_id", "cgml_parent_id")
+
+
+def relink_opening(opening, host) -> bool:
+    """Make ``opening`` (a Window/Door object) name ``host`` as its surface, on the object AND on its materials: the
+    writer puts a filling under the surface its material names, so a stale material id writes the window into a wall
+    that has no hole for it (CGML_FILLING_WITHOUT_HOLE). Returns True when something changed."""
+    gid = str(host.get("gml_id") or "")
+    if not gid:
+        return False
+    changed = False
+    for key in OPENING_HOST_KEYS:
+        if key in opening and str(opening[key]) != gid:
+            opening[key] = gid
+            changed = True
+    mats = opening.data.materials if opening.type == 'MESH' else []
+    for i, m in enumerate(mats):
+        if m is None or not any(k in m and str(m[k]) != gid for k in OPENING_HOST_KEYS[:2]):
+            continue
+        if m.users > 1:  # shared with another opening: give this one its own copy
+            m = m.copy()
+            mats[i] = m
+        for key in OPENING_HOST_KEYS[:2]:
+            if key in m:
+                m[key] = gid
+        changed = True
+    return changed
+
+
+def stale_openings(root):
+    """Window/Door objects under ``root`` whose object or material names a surface other than their parent."""
+    out = []
+    for o in root.children_recursive:
+        if o.type != 'MESH' or str(o.get("cgml3_feature") or "") not in ("Window", "Door") or o.parent is None:
+            continue
+        gid = str(o.parent.get("gml_id") or "")
+        names = {str(o[k]) for k in OPENING_HOST_KEYS if k in o}
+        names |= {str(m[k]) for m in o.data.materials if m for k in OPENING_HOST_KEYS[:2] if k in m}
+        if gid and names - {gid}:
+            out.append(o)
+    return out
+
+
+def relink_openings(root) -> int:
+    """Relink every stale opening under ``root`` to its parent surface. Returns how many changed."""
+    return sum(relink_opening(o, o.parent) for o in stale_openings(root))
 
 
 def _delete_faces(obj, face_indices):

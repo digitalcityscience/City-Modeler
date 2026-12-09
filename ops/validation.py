@@ -184,8 +184,11 @@ class CGML_OT_repair_geometry(Operator):
         ('GE_REDRAW', "Redraw Broken Faces",
          "What an operator does with a broken building: delete earlier automatic closures, needle polygons whose ring "
          "touches itself and polygons bent more than 5 cm, redraw them as planar polygons on the same outline, turn "
-         "flipped polygons, then close the shell: a skew hole gets one polygon on the plane that holds most of its "
-         "corners plus small planar polygons for the rest; no corner moves"),
+         "flipped polygons, then close the shell: a skew hole gets one polygon on the plane that holds most of its corners "
+         "plus small planar polygons for the rest; no corner moves"),
+        ('CGML_FILLING_RELINK', "Relink Openings",
+         "A window/door whose object or material still names another surface than the wall it is parented to is "
+         "written into that other wall (Window/door without hole): name its wall again"),
         ('GE_S_SELF_INTERSECTION', "Find Self-Intersections",
          "List the polygons that cross each other (GE_S_SELF_INTERSECTION); nothing is changed"),
     ))
@@ -204,7 +207,7 @@ class CGML_OT_repair_geometry(Operator):
         for gid in ids:
             res = agent_api.repair(gid, self.code)
             if not res["ok"]:
-                self.report({'ERROR'}, f"{gid}: {res['error_code']} {res['message']}")
+                _refused(self, res, f"{gid}: ")
                 return {'CANCELLED'}
             before += res["before"]
             after += res["after"]
@@ -227,7 +230,7 @@ class CGML_OT_repair_all(Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     # redraw first: it deletes what Flatten would drag far; closing last: it uses the final polygons
-    ORDER = ("GE_REDRAW", "GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED_FILL")
+    ORDER = ("GE_REDRAW", "GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "CGML_FILLING_RELINK", "GE_S_NOT_CLOSED_FILL")
 
     def execute(self, context):
         with in_object_mode(context):
@@ -243,7 +246,9 @@ class CGML_OT_repair_all(Operator):
             for code in self.ORDER:
                 res = agent_api.repair(gid, code, version=_version(context))
                 if not res["ok"]:
-                    failed.append(f"{gid} {code}: {res['error_code']} {res['message']}")
+                    adv = res.get("advice") or {}
+                    failed.append(f"{gid} {code}: {res['error_code']} {res['message']}"
+                                  + (f" -- {adv['do']}" if adv else ""))
                     continue
                 done[code] = done.get(code, 0) + max(0, res["before"] - res["after"])
         again = agent_api.validate(ids, _version(context))  # also refreshes the findings list
@@ -392,10 +397,39 @@ class CGML_OT_clear_findings(Operator):
         return {'FINISHED'}
 
 
-# finding code -> agent_api.repair code; the rest has no automatic fix
-FIXES = {"GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE": "GE_P_NON_PLANAR", "GE_R_SELF_INTERSECTION": "GE_REDRAW",
-         "GE_S_NOT_CLOSED": "GE_S_NOT_CLOSED_FILL", "CGML_SHELL_OPEN": "GE_S_NOT_CLOSED_FILL",
-         "SE_BS_UNFRAGMENTED": "SE_BS_UNFRAGMENTED"}
+# finding code -> agent_api.repair code (shared/finding_catalog.json); the rest has no automatic fix
+def _fixes():
+    from ..shared import finding_catalog
+    return finding_catalog.fixes()
+
+
+FIXES = _fixes()
+
+
+def _refused(op, res, prefix=""):
+    """Report a refused repair with what it means and what to do (finding_catalog.json)."""
+    adv = res.get("advice") or {}
+    hint = f" -- {adv['means']} {adv['do']}" if adv else ""
+    op.report({'ERROR'}, f"{prefix}{res['error_code']}: {res['message']}{hint}")
+
+
+class CGML_OT_explain_finding(Operator):
+    """What this finding means and what repairs it"""
+    bl_idname = "cgml.explain_finding"
+    bl_label = "Explain Finding"
+    bl_options = {'REGISTER'}
+
+    code: bpy.props.StringProperty(options={'HIDDEN'})
+
+    @classmethod
+    def description(cls, context, properties):
+        from ..shared import finding_catalog
+        return finding_catalog.text(properties.code)
+
+    def execute(self, context):
+        from ..shared import finding_catalog
+        self.report({'INFO'}, f"{self.code}: {finding_catalog.text(self.code)}")
+        return {'FINISHED'}
 
 
 class CGML_OT_fix_finding(Operator):
@@ -416,7 +450,7 @@ class CGML_OT_fix_finding(Operator):
         checked = list(json.loads(context.scene[agent_api.LAST_VALIDATION_KEY])["buildings"])
         res = agent_api.repair(row["building"], FIXES[row["code"]])  # leaves Edit Mode itself
         if not res["ok"]:
-            self.report({'ERROR'}, f"{res['error_code']}: {res['message']}")
+            _refused(self, res)
             return {'CANCELLED'}
         again = agent_api.validate(checked, _version(context))  # the same buildings as the list
         if not again["ok"]:
@@ -428,7 +462,7 @@ class CGML_OT_fix_finding(Operator):
         return {'FINISHED'}
 
 
-classes = (*classes, CGML_OT_show_finding, CGML_OT_clear_findings, CGML_OT_fix_finding)
+classes = (*classes, CGML_OT_show_finding, CGML_OT_clear_findings, CGML_OT_explain_finding, CGML_OT_fix_finding)
 
 
 def _draw_findings():
