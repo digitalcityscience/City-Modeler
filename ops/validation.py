@@ -178,6 +178,9 @@ class CGML_OT_repair_geometry(Operator):
          "(CityDoctor SE_BS_UNFRAGMENTED)"),
         ('GE_S_NOT_CLOSED', "Weld T-Junctions",
          "Insert a neighbour's corner into the edge it lies on, so the shell closes (GE_S_NOT_CLOSED)"),
+        ('GE_S_NOT_CLOSED_FILL', "Close Open Shell",
+         "Weld T-junctions, then fill every remaining hole of the shell with a ClosureSurface (a GroundSurface for a "
+         "face-down loop at the lowest level), so the solid is watertight (GE_S_NOT_CLOSED)"),
         ('GE_S_SELF_INTERSECTION', "Find Self-Intersections",
          "List the polygons that cross each other (GE_S_SELF_INTERSECTION); nothing is changed"),
     ))
@@ -210,6 +213,43 @@ class CGML_OT_repair_geometry(Operator):
 
 
 classes = (*classes, CGML_OT_repair_geometry)
+
+
+class CGML_OT_repair_all(Operator):
+    """Repair every finding that has an automatic fix on the selected Buildings (else every Building): flatten non-planar polygons, split bent surfaces, close open shells; then check again"""
+    bl_idname = "cgml.repair_all"
+    bl_label = "Repair All"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    ORDER = ("GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED_FILL")  # closing last: it uses the final polygons
+
+    def execute(self, context):
+        with in_object_mode(context):
+            return self.run(context)
+
+    def run(self, context):
+        from ..shared import agent_api
+        from ..shared.export_scope import top_level_features
+        ids = _building_ids(context) or [g for g, t in top_level_features(context.scene).items()
+                                         if t in ("Building", "BuildingPart")]
+        done, failed = {}, []
+        for gid in ids:
+            for code in self.ORDER:
+                res = agent_api.repair(gid, code, version=_version(context))
+                if not res["ok"]:
+                    failed.append(f"{gid} {code}: {res['error_code']} {res['message']}")
+                    continue
+                done[code] = done.get(code, 0) + max(0, res["before"] - res["after"])
+        again = agent_api.validate(ids, _version(context))  # also refreshes the findings list
+        left = sum(len(b["checks"]) for b in again.get("buildings", {}).values()) if again.get("ok") else -1
+        text = ", ".join(f"{c}: {n} fixed" for c, n in done.items())
+        if failed:
+            self.report({'WARNING'}, f"{len(failed)} repair(s) refused: {failed[0]}")
+        self.report({'WARNING'} if left else {'INFO'}, f"{text or 'nothing to repair'}; checked again: {left} finding(s) left")
+        return {'FINISHED'}
+
+
+classes = (*classes, CGML_OT_repair_all)
 
 
 # ------------------------------------------------- findings in the Edit tab and the viewport
@@ -348,11 +388,12 @@ class CGML_OT_clear_findings(Operator):
 
 # finding code -> agent_api.repair code; the rest has no automatic fix
 FIXES = {"GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE": "GE_P_NON_PLANAR",
-         "GE_S_NOT_CLOSED": "GE_S_NOT_CLOSED", "CGML_SHELL_OPEN": "GE_S_NOT_CLOSED"}
+         "GE_S_NOT_CLOSED": "GE_S_NOT_CLOSED_FILL", "CGML_SHELL_OPEN": "GE_S_NOT_CLOSED_FILL",
+         "SE_BS_UNFRAGMENTED": "SE_BS_UNFRAGMENTED"}
 
 
 class CGML_OT_fix_finding(Operator):
-    """Repair this kind of finding on its building (flatten non-planar polygons, weld T-junctions of an open shell), then check again"""
+    """Repair this kind of finding on its building (flatten non-planar polygons, close an open shell, split bent surfaces), then check again"""
     bl_idname = "cgml.fix_finding"
     bl_label = "Fix Finding"
     bl_options = {'REGISTER', 'UNDO'}

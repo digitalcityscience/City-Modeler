@@ -1760,6 +1760,35 @@ def _mark_display_depth(fill, depth) -> None:
         fill[SYNTHETIC_OPENING_DEPTH_KEY] = float(depth)
 
 
+SNAP_TO_HOST_M = 2e-3  # a moved opening corner this close to a corner of its wall is that corner
+
+
+def _snap_to_host_corners(fill, verts, mw, inv, cache={}):
+    """CM-013: the flat copy of an opening is made by float32 arithmetic (shift or plane projection), so its
+    corners land 1e-8..1e-5 m beside the corners of the wall hole / notch it fills. CityDoctor rounds to 1e-8 m and
+    then calls every such edge open (GE_S_NOT_CLOSED). Put each corner exactly on the nearest corner of the wall
+    (the parent surface) when one is within SNAP_TO_HOST_M."""
+    from mathutils.kdtree import KDTree
+    wall = fill.parent
+    if wall is None or wall.type != 'MESH' or not wall.data.vertices:
+        return
+    key = (wall.as_pointer(), len(wall.data.vertices))
+    tree = cache.get(key)
+    if tree is None:
+        cache.clear()  # one wall at a time is enough: a building's openings arrive grouped by wall
+        wmw = wall.matrix_world
+        tree = KDTree(len(wall.data.vertices))
+        for i, wv in enumerate(wall.data.vertices):
+            tree.insert(wmw @ wv.co, i)
+        tree.balance()
+        cache[key] = tree
+    for v in verts:
+        _co, idx, dist = tree.find(mw @ v.co)
+        if idx is not None and dist <= SNAP_TO_HOST_M:
+            v.co = inv @ (wall.matrix_world @ wall.data.vertices[idx].co)
+
+
+
 @contextmanager
 def flat_synthetic_openings(objects):
     """Export openings whose depth is only synthetic or display-only (``SYNTHETIC_OPENING_DEPTH_KEY``:
@@ -1794,8 +1823,8 @@ def flat_synthetic_openings(objects):
             bmesh.ops.delete(bm, geom=[f for f in bm.faces if f is not cap], context='FACES_ONLY')
             bmesh.ops.delete(bm, geom=[v for v in bm.verts if v not in keep], context='VERTS')
             ring = _host_ring_plane(obj)
+            mw, inv = obj.matrix_world, obj.matrix_world.inverted()
             if ring is not None:  # the hole's own plane wins (an edited prism need not be centred)
-                mw, inv = obj.matrix_world, obj.matrix_world.inverted()
                 pt, n = ring
                 for v in keep:
                     w = mw @ v.co
@@ -1803,6 +1832,7 @@ def flat_synthetic_openings(objects):
             else:
                 for v in keep:
                     v.co -= shift
+            _snap_to_host_corners(obj, keep, mw, inv)
             bm.to_mesh(flat)
             bm.free()
             swapped.append((obj, obj.data))

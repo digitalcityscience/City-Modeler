@@ -583,6 +583,14 @@ class CGML3_Prefs(AddonPreferences):
 # ---------------- Runtime / Scene Props ----------------
 class CGML3_Runtime(PropertyGroup):
     tmp_dir: StringProperty(name="Temp Dir", subtype='DIR_PATH', default="")
+    snap_shell_vertices: BoolProperty(
+        name="Merge coincident corners",
+        default=True,
+        description=(
+            "On export, corners closer than 0.1 mm become one coordinate, so neighbouring polygons share "
+            "their corners exactly (CityDoctor and val3dity compare exactly; float32 meshes differ in the 6th decimal)"
+        ),
+    )
     xsd_validate: BoolProperty(
         name="XSD-Validierung on",
         default=False,

@@ -18,6 +18,7 @@ PRESETS_DIR = Path(__file__).resolve().parent / "presets"
 # (excluding SKIP_SAVE and read-only statistics fields)
 SAVEABLE_PROPS = [
     "xsd_validate",
+    "snap_shell_vertices",
     "xsd_lenient_validation",
     "use_bbox_filter",
     "bbox_min_x",

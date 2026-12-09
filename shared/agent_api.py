@@ -279,6 +279,7 @@ ERRORS = {
     "RECORD_BACKED": "the object is managed by the experimental authoring core (flag); use the UI",
     "SCOPE_ERROR": "the export scope selects nothing (empty selection, unknown ids)",
     "EXPORT_FAILED": "the export did not write a file",
+    "CLOSE_REFUSED": "the shell cannot be closed here (scene and file coordinates differ by more than the origin)",
     "INTERNAL": "unexpected error in the add-on (see message and the console)",
 }
 
@@ -774,7 +775,7 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
 
 
 # =========================================================================== repair (A6, B61)
-REPAIR_CODES = ("GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED", "GE_S_SELF_INTERSECTION")
+REPAIR_CODES = ("GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED", "GE_S_NOT_CLOSED_FILL", "GE_S_SELF_INTERSECTION")
 
 
 def _shells(root):
@@ -803,11 +804,73 @@ def _count(code, shells, tolerance, angle_deg, installations=()):
     return sum(len(gr.self_intersections(objs)) for _b, objs in shells)
 
 
+def _closure_state(gid_by_owner, version):
+    """Export the given buildings to a temp file and read them back: ``{gml_id: building dict}``."""
+    import os
+    import tempfile
+    from . import geometry_checks
+    path = os.path.join(tempfile.mkdtemp(prefix="cgml_close_"), "close.gml")
+    export.__wrapped__(path, version, scope="IDS", gml_ids=list(gid_by_owner), xsd=False)
+    return geometry_checks.read_buildings(path)
+
+
+def _close_shell(root, shells, version):
+    """GE_S_NOT_CLOSED_FILL: weld T-junctions, then close what is still open (see ``shell_closure``)."""
+    from . import geometry_repair as gr
+    from . import shell_closure as sc
+    top = _gid(root)
+    removed = sum(gr.remove_duplicate_faces(os_) for _b, os_ in shells)
+    welded = sum(gr.weld_t_junctions(os_) for _b, os_ in shells)
+    owners = {_gid(b): b for b, _os in shells}
+    state = _closure_state([top], version)
+    created, before, notes = [], 0, []
+    for gid, owner in owners.items():
+        bldg = state.get(gid)
+        if not bldg:
+            continue
+        plan = sc.plan_closure(bldg)
+        before += plan["open_edges"]
+        if plan["doubled"] or plan["stuck"]:
+            notes.append(f"{gid}: {plan['doubled']} edge(s) used twice in one direction, "
+                         f"{plan['stuck']} edge(s) in chains that do not close: not closed here")
+        if not plan["polygons"]:
+            continue
+        if not sc.check_offset(owner, bldg):
+            raise CommandError("CLOSE_REFUSED", "scene and file coordinates differ by more than the scene origin "
+                               "(CRS change or per-object origin); close the shell after exporting in the scene CRS")
+        created += [_gid(o) for o in sc.add_closure_objects(owner, plan["polygons"])]
+    after = before
+    if created:
+        state = _closure_state([top], version)
+        after = sum(sc.plan_closure(b)["open_edges"] for g, b in state.items() if g in owners)
+    if after:  # what is left are loops narrower than 3 mm that the weld could not take: close them as thin polygons
+        state = _closure_state([top], version)
+        extra = 0
+        for gid, owner in owners.items():
+            bldg = state.get(gid)
+            plan = sc.plan_closure(bldg, min_width=0.0) if bldg else None
+            if plan and plan["polygons"]:
+                created += [_gid(o) for o in sc.add_closure_objects(owner, plan["polygons"])]
+                extra += len(plan["polygons"])
+        if extra:
+            notes.append(f"{extra} thin polygon(s) (under 3 mm wide) added to close what was left; CityDoctor may call "
+                         "them self-intersecting rings")
+            state = _closure_state([top], version)
+            after = sum(sc.plan_closure(b)["open_edges"] for g, b in state.items() if g in owners)
+    warnings = notes + ([f"{after} open edge(s) still found"] if after else [])
+    return result(True, message=f"GE_S_NOT_CLOSED_FILL: {before} -> {after} open edge(s), {len(created)} closure "
+                                f"object(s), {welded} T-junction corner(s) welded, {removed} duplicate face(s) removed", created=created,
+                  warnings=warnings, before=before, after=after, inserted=welded)
+
+
+
 @_command
-def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0) -> dict:
+def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, version="3.0") -> dict:
     """Repair one CityDoctor error class on a building, only when asked. ``code``:
     GE_P_NON_PLANAR (flatten polygons), SE_BS_UNFRAGMENTED (split a surface whose polygons point
     in different directions into one surface per direction), GE_S_NOT_CLOSED (weld T-junctions),
+    GE_S_NOT_CLOSED_FILL (weld T-junctions, then fill every remaining hole of the shell with a ClosureSurface,
+    or a GroundSurface for a face-down loop at the lowest level; see ``shell_closure``),
     GE_S_SELF_INTERSECTION (diagnosis only: which polygons, nothing changes).
     ``before`` / ``after``: count of the finding on the Blender meshes."""
     from . import geometry_repair as gr
@@ -825,6 +888,8 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0) -> d
     objs = [o for _b, os_ in shells for o in os_]
     _guard_records([root, *objs], "agent repair")
     inst = _installations(root)
+    if code == "GE_S_NOT_CLOSED_FILL":
+        return _close_shell(root, shells, version)
     before = _count(code, shells, tolerance, angle_deg, inst)
     created, changed, extra = [], [], {}
     if code == "GE_S_SELF_INTERSECTION":
@@ -835,7 +900,10 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0) -> d
     if before:
         if code == "GE_P_NON_PLANAR":
             bad = [o for o in objs if non_planar_faces(o, tolerance)]
-            flatten(objs, tolerance)
+            # the openings go with their wall: a hole corner that moves must move its window/door corner too
+            fillings = [o for o in root.children_recursive if o.type == 'MESH'
+                        and str(o.get("cgml3_feature") or "") in ("Window", "Door")]
+            flatten([*objs, *fillings], tolerance)
             changed = [_gid(o) for o in bad]
         elif code == "SE_BS_UNFRAGMENTED":
             for orig, new in gr.fragment_surfaces(objs, angle_deg):

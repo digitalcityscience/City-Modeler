@@ -6908,6 +6908,17 @@ def export_blender_to_citygml3(
     except Exception:
         pass
     
+    # CM-013: coincident corners are written from different float32 transforms; make them identical (0.1 mm)
+    try:
+        _sc = getattr(context, "scene", None)
+        if _sc is not None and hasattr(_sc, "cgml3") and getattr(_sc.cgml3, "snap_shell_vertices", True):
+            from ...shared.coord_snap import snap_tree
+            _snap = snap_tree(root)
+            if _snap["moved"]:
+                print(f"[CityGML] merged {_snap['moved']} of {_snap['points']} coincident corner(s) (0.1 mm)")
+    except Exception as e:  # a snapping problem must never lose the export
+        print(f"[CityGML] corner merge skipped: {e}")
+
     # Semantische Validierung (optional, bei aktiviertem Debug-Modus)
     validation_warnings = []
     try:

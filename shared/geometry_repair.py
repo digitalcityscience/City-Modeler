@@ -22,6 +22,7 @@ from mathutils.bvhtree import BVHTree
 
 DEFAULT_ANGLE_DEG = 1.0
 _KEY_DIGITS = 4
+THIN_FACE_M = 5e-3  # a face this narrow gets no inserted corner: a corner inserted into a needle makes a spike
 
 
 def _mat(obj, poly):
@@ -198,33 +199,76 @@ def _host_of(child, candidates):
     return best[1] if best else None
 
 
+# ------------------------------------------------------------------ duplicate faces
+def duplicate_faces(objs):
+    """``[(obj, face index)]`` of faces that repeat an earlier face of the shell: same corners, same direction.
+    Two surfaces written on top of each other use every edge twice the same way (the shell can neither close nor be
+    valid). Hole-ring faces are not shell faces."""
+    seen, dup = set(), []
+    for o in objs:
+        mw = o.matrix_world
+        keys = [_key(mw @ v.co) for v in o.data.vertices]
+        for p in o.data.polygons:
+            if _is_ring_face(o, p):
+                continue
+            ring = [keys[i] for i in p.vertices]
+            if len(set(ring)) < 3:
+                continue
+            i = ring.index(min(ring))
+            canon = tuple(ring[i:] + ring[:i])
+            if canon in seen:
+                dup.append((o, p.index))
+            else:
+                seen.add(canon)
+    return dup
+
+
+def remove_duplicate_faces(objs) -> int:
+    """Delete the later copy of every duplicated face (see ``duplicate_faces``). Returns how many were deleted."""
+    by_obj = {}
+    for o, i in duplicate_faces(objs):
+        by_obj.setdefault(o, []).append(i)
+    for o, idx in by_obj.items():
+        _delete_faces(o, idx)
+    return sum(len(v) for v in by_obj.values())
+
+
 # ------------------------------------------------------------------ T-junctions
 def _key(v):
     return tuple(round(c, _KEY_DIGITS) for c in v)
 
 
 def _edge_uses(objs):
-    """``{frozenset(key a, key b): [(obj, vert index a, vert index b)]}`` over the face loops."""
+    """``{frozenset(key a, key b): [(obj, vert index a, vert index b, keys of that face's corners, thin)]}`` over
+    the face loops; ``thin`` marks a needle face (width under ``THIN_FACE_M``)."""
     uses = {}
     for o in objs:
         mw = o.matrix_world
         keys = [_key(mw @ v.co) for v in o.data.vertices]
         for p in o.data.polygons:
+            if _is_ring_face(o, p):
+                continue  # a hole is the absence of surface: its filling polygon is another object, not an open edge
             vs = list(p.vertices)
+            own = frozenset(keys[i] for i in vs)
+            longest = max((Vector(keys[a]) - Vector(keys[b])).length for a, b in zip(vs, vs[1:] + vs[:1]))
+            thin = longest > 0 and p.area / longest < THIN_FACE_M  # a needle: mean width under THIN_FACE_M
             for a, b in zip(vs, vs[1:] + vs[:1]):
                 if keys[a] != keys[b]:
-                    uses.setdefault(frozenset((keys[a], keys[b])), []).append((o, a, b))
+                    uses.setdefault(frozenset((keys[a], keys[b])), []).append((o, a, b, own, thin))
     return uses
 
 
-def t_junctions(objs, tol=1e-3):
+def t_junctions(objs, tol=5e-3):
     """``[(obj, vert a, vert b, [world points inside a-b])]``: open edges with a corner of another
-    open edge lying inside them."""
+    open edge lying inside them. A corner of the edge's own face is never inserted (that would pinch the ring
+    against itself: GE_R_SELF_INTERSECTION)."""
     uses = _edge_uses(objs)
     open_edges = [(e, u[0]) for e, u in uses.items() if len(u) == 1]
     corners = {k for e, _u in open_edges for k in e}
     out = []
-    for e, (o, a, b) in open_edges:
+    for e, (o, a, b, own, thin) in open_edges:
+        if thin:
+            continue
         pa, pb = (Vector(k) for k in sorted(e))
         ab = pb - pa
         ll = ab.length_squared
@@ -232,9 +276,11 @@ def t_junctions(objs, tol=1e-3):
             continue
         inside = []
         for k in corners:
-            if k in e:
+            if k in e or k in own:
                 continue
             p = Vector(k)
+            if (p - pa).length < MERGE_CORNER_M or (p - pb).length < MERGE_CORNER_M:
+                continue  # a corner this near the end is a mm-wide sliver: inserting it makes a spike in the ring
             t = (p - pa).dot(ab) / ll
             if 1e-6 < t < 1 - 1e-6 and (pa + ab * t - p).length <= tol:
                 inside.append(p)
@@ -243,9 +289,69 @@ def t_junctions(objs, tol=1e-3):
     return out
 
 
-def weld_t_junctions(objs, tol=1e-3, passes=5) -> int:
-    """Insert each T-junction corner into the edge it lies on. Returns how many were inserted."""
+MERGE_CORNER_M = 5e-3   # two open corners this close are one corner that two surfaces wrote a few mm apart
+
+
+def merge_open_corners(objs, tol=MERGE_CORNER_M) -> int:
+    """Move open-edge corners that lie within ``tol`` of each other onto one point (the first one), unless two of
+    them are corners of the same face (that would collapse an edge of the face). A T-junction corner 2 mm from the
+    end of the edge it touches would otherwise leave a 2 mm sliver edge after the weld. Returns how many corner
+    positions changed."""
+    uses = _edge_uses(objs)
+    hole_corners = set()  # corners of a wall's hole rings: the opening polygons sit on them, they must not move
+    for o in objs:
+        mw = o.matrix_world
+        for p in o.data.polygons:
+            if _is_ring_face(o, p):
+                hole_corners.update(_key(mw @ o.data.vertices[i].co) for i in p.vertices)
+    for e, u in uses.items():  # corners of needle faces stay too: moving one collapses the face
+        if any(t for *_x, t in u):
+            hole_corners.update(e)
+    open_keys = sorted({k for e, u in uses.items() if len(u) == 1 for k in e if k not in hole_corners})
+    if len(open_keys) < 2:
+        return 0
+    face_of = {}
+    for e, u in uses.items():
+        for o, a, b, own, thin in u:
+            for k in e:
+                face_of.setdefault(k, []).append(own)
+    cell, inv_t = {}, 1.0 / tol
+    for k in open_keys:
+        cell.setdefault(tuple(int(c * inv_t // 1) for c in k), []).append(k)
+    rep = {}
+    for k in open_keys:
+        if k in rep:
+            continue
+        group = [k]
+        ci = tuple(int(c * inv_t // 1) for c in k)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for m in cell.get((ci[0] + dx, ci[1] + dy, ci[2] + dz), ()):
+                        if m != k and m not in rep and max(abs(a - b) for a, b in zip(k, m)) <= tol:
+                            if not any(m in own and k in own for own in face_of.get(k, [])):
+                                group.append(m)
+        for m in group[1:]:
+            rep[m] = k
+    if not rep:
+        return 0
+    moved = 0
+    for o in objs:
+        mw, inv = o.matrix_world, o.matrix_world.inverted()
+        for v in o.data.vertices:
+            k = _key(mw @ v.co)
+            if k in rep:
+                v.co = inv @ Vector(rep[k])
+                moved += 1
+        o.data.update()
+    return moved
+
+
+def weld_t_junctions(objs, tol=5e-3, passes=5) -> int:
+    """Merge open corners a few mm apart, then insert each T-junction corner into the edge it lies on.
+    Returns how many corners were inserted (merged corners are not counted)."""
     total = 0
+    merge_open_corners(objs)
     for _ in range(passes):
         found = t_junctions(objs, tol)
         if not found:
@@ -259,6 +365,7 @@ def weld_t_junctions(objs, tol=1e-3, passes=5) -> int:
             bm.from_mesh(o.data)
             bm.verts.ensure_lookup_table()
             for a, b, pts in items:
+                bm.verts.ensure_lookup_table()  # CM-014: edge_split below appends vertices, the table goes stale
                 va, vb = bm.verts[a], bm.verts[b]
                 edge = bm.edges.get((va, vb))
                 if edge is None:

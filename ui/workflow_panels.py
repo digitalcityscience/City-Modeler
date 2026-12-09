@@ -246,6 +246,7 @@ class CGML3_PT_Findings(Panel):
         if hasattr(context.window_manager, "cgml_show_findings"):
             row.prop(context.window_manager, "cgml_show_findings", text="", icon='OVERLAY')
         row.operator("cgml.clear_findings", text="", icon='X')
+        layout.operator("cgml.repair_all", icon='TOOL_SETTINGS')  # every finding with an automatic fix, then check again
         rows = last_rows(context.scene)
         if rows is None:
             layout.label(text="Not checked yet", icon='INFO')
@@ -311,6 +312,7 @@ class CGML3_PT_Save(Panel):
         row = layout.row(align=True)  # B61: repairs only when pressed
         row.operator("cgml.repair_geometry", text="Split Bent Surfaces", icon='MOD_EDGESPLIT').code = 'SE_BS_UNFRAGMENTED'
         row.operator("cgml.repair_geometry", text="Weld T-Junctions", icon='AUTOMERGE_ON').code = 'GE_S_NOT_CLOSED'
+        row.operator("cgml.repair_geometry", text="Close Open Shell", icon='MESH_CAPSULE').code = 'GE_S_NOT_CLOSED_FILL'
         # B84: one box for the database: pending changes of the scene and one Commit that writes them
         db_browse_panel.draw_changes(layout, context)
         # expert path (citydb-tool options, permanent delete): writes at once and replaces, red
@@ -332,6 +334,7 @@ class CGML3_PT_ExportOptions(Panel):
         cg = context.scene.cgml3
         col = layout.column()
         col.prop(cg, "xsd_validate", text="XSD Validation")
+        col.prop(cg, "snap_shell_vertices", text="Merge coincident corners (0.1 mm)")
         sub = col.row()
         sub.enabled = cg.xsd_validate
         sub.prop(cg, "xsd_lenient_validation", text="Tolerant (3DCityDB)")

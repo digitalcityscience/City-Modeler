@@ -102,7 +102,14 @@ Every source ends up in the same internal model, the CityGML 3.0 feature tree. A
 - **Shell not closed** and **Shell open (no solid):** with the number of open edges and T-junctions.
 - **CityDoctor results:** also listed when [CityDoctor](#citydoctor-optional-geometry-validation) is set up.
 
-Pressing a row opens Edit Mode on that building, selects the faces concerned (or the vertices of an open edge) and frames the view. The viewport draws the findings: red rings for polygons, yellow lines for open edges. A toggle on the panel turns this drawing off. Rows for non-planar polygons and open shells have a wrench button that repairs that kind of problem on the building (flatten polygons, or weld T-junctions) and checks it again.
+Pressing a row opens Edit Mode on that building, selects the faces concerned (or the vertices of an open edge) and frames the view. The viewport draws the findings: red rings for polygons, yellow lines for open edges. A toggle on the panel turns this drawing off. Rows for non-planar polygons, bent surfaces and open shells have a wrench button that repairs that kind of problem on the building and checks it again; **Repair All** (top of the panel) runs every automatic repair on the selected buildings, or on all of them:
+
+- **Flatten polygons** (non-planar): the polygon's corners move onto its best-fit plane; neighbours and the window/door sitting in it move with them.
+- **Split bent surfaces** (CityDoctor `SE_BS_UNFRAGMENTED`): one surface per direction.
+- **Close Open Shell** (`GE_S_NOT_CLOSED`): removes duplicate faces, merges corners that two surfaces wrote a few mm apart, welds T-junctions, then fills every remaining hole (under a dormer or balcony, a missing ground face, a gap between roof parts) with a `ClosureSurface` (a `GroundSurface` for a face-down loop at the lowest level), so the solid is watertight. *Weld T-Junctions* does only the weld. What it cannot close it names: edges used twice in one direction (overlapping or flipped polygons) and chains that do not close.
+- Not repaired, only listed: polygons crossing each other (`GE_S_SELF_INTERSECTION`), non-manifold edges and vertices, holes that touch (`GE_P_INTERIOR_DISCONNECTED`, `GE_P_INTERSECTING_RINGS`).
+
+The export merges corners closer than 0.1 mm (option **Merge coincident corners** in Export Options): the meshes hold float32 coordinates, so two polygons that share a corner differ in the 6th decimal, which CityDoctor and val3dity read as an open edge.
 
 ## Drawing a building
 
