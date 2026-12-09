@@ -87,7 +87,7 @@
       "cause": "Windows placed edge to edge or on the wall's border.",
       "repair": null,
       "button": null,
-      "manual": "Move or shrink one of the openings so a strip of wall stays between them."
+      "manual": "Move or shrink one of the openings so a strip of wall stays between them. A hole narrower than 1 cm running along the outline (LGV LoD3 roofs: the seam between a mansard face and a dormer cheek) is not an opening: delete the hole face, then Weld T-Junctions."
     },
     "GE_P_INTERSECTING_RINGS": {
       "title": "Holes cross",

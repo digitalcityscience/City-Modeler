@@ -501,7 +501,7 @@ import numpy as np
 from .crs_transform import GeoTransformer
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
 from ...shared.attribute_utils import set_code_space
-from ...shared.export_helpers import is_export_helper, object_is_viewport_visible
+from ...shared.export_helpers import is_export_helper, object_is_viewport_visible, restoring_semantic_merge
 from ...shared.export_scope import is_plain_blender_object
 from ...shared.semantic_types import CANONICAL_TYPE_INSTALLATION_CODE, INSTALLATION_FUNCTION_CODESPACE
 from ...shared.authoring_core.blender import display_regen as cac_display_regen
@@ -760,6 +760,7 @@ def _iter_attr_values(val):
     else:
         yield val
 
+@restoring_semantic_merge
 def export_blender_to_citygml3(
     filepath: str,
     context,

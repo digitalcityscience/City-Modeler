@@ -74,3 +74,27 @@ def object_is_viewport_visible(obj, ctx=None) -> bool:
             return True
     except Exception:
         return True
+
+
+SEMANTIC_MERGE_SUFFIX = "__semantic_merge"
+
+
+def restoring_semantic_merge(export_fn):
+    """Wrap a writer so a Building/BuildingPart never keeps the temporary merged mesh the writer points it at,
+    even when the export is cancelled half-way (CM-019: a refused degenerate polygon left the merged copy on the
+    Building; every later export wrote that stale copy and dropped all repairs made on the surface objects)."""
+    import functools
+
+    @functools.wraps(export_fn)
+    def wrapper(*args, **kwargs):
+        own = {o.as_pointer(): o.data for o in bpy.data.objects if o.type == 'MESH'}
+        try:
+            return export_fn(*args, **kwargs)
+        finally:
+            for o in bpy.data.objects:
+                d = own.get(o.as_pointer())
+                if d is not None and o.data is not d and SEMANTIC_MERGE_SUFFIX in o.data.name:
+                    o.data = d
+            for m in [m for m in bpy.data.meshes if SEMANTIC_MERGE_SUFFIX in m.name and m.users == 0]:
+                bpy.data.meshes.remove(m)
+    return wrapper
