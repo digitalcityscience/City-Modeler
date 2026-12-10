@@ -147,26 +147,38 @@ def repair_class(code: str) -> str:
     return "verified" if r["status"] == "verified" else "unverified"
 
 
-def permission(repair: str, approved: bool = False) -> dict:
-    """May ``request_targeted_repair`` run ``repair`` now? ``{"allowed", "decision", "reasons", "class"}``;
-    ``decision`` is ``ALLOWED`` or ``NEEDS_REVIEW``. Unsafe/rejected/deprecated: never (a person uses the Blender
-    button knowingly). Diagnosis: always. Verified + auto_safe: without approval. Anything else: only when
-    ``approved`` - a person confirmed it in a Blender dialog (``agent_api`` checks the one-time token; a text an
+def permission(repair: str, approved: bool = False, mode: str = "manual") -> dict:
+    """May ``request_targeted_repair`` run ``repair`` now? ``{"allowed", "decision", "reasons", "class", "mode"}``;
+    ``decision`` is ``ALLOWED`` or ``NEEDS_REVIEW``. Unsafe/rejected/deprecated: never, in any mode. Diagnosis:
+    always.
+
+    ``mode="autonomous"`` (an agent alone, deferred human review): only procedures with ``autonomous: true``
+    (status investigating or verified, preconditions and expected changes stated; schema-enforced). They run on a
+    working copy and their result waits for a person's review afterwards.
+
+    ``mode="manual"`` (a person present): verified + auto_safe without approval; anything else only when
+    ``approved`` - the person pressed OK in a Blender dialog (``agent_api`` checks its one-time token; a text an
     agent writes never counts)."""
     r, cls, reasons = repair_entry(repair), repair_class(repair), []
-    if not r:
+    if mode not in ("manual", "autonomous"):
+        reasons.append(f"mode must be 'manual' or 'autonomous' (got {mode!r})")
+    elif not r:
         reasons.append(f"{repair} is not a repair procedure of the knowledge base")
     elif cls == "unsafe":
         reasons.append(f"{repair} is {r['status']}: " + "; ".join(f"{a['approach']} -> {a['result']}"
                                                                    for a in r["failed_approaches"])[:400])
     elif cls in ("diagnosis",) or (cls == "verified" and r["auto_safe"]):
         pass
+    elif mode == "autonomous":
+        if not r.get("autonomous"):
+            reasons.append(f"{repair} is not allowed unattended ({r['preservation']}); it waits for a person "
+                           "(review queue, or the Approve Repair dialog in manual mode)")
     elif not approved:
-        reasons.append(f"{repair} is {r['status']} (not verified) and changes the model: a person must approve it "
-                       "in Blender (bpy.ops.cgml.approve_repair('INVOKE_DEFAULT', building=..., repair=...) opens the "
-                       "dialog; only their OK grants it)")
+        reasons.append(f"{repair} is {r['status']} (not verified) and changes the model: in manual mode a person must "
+                       "approve it in Blender (bpy.ops.cgml.approve_repair('INVOKE_DEFAULT', building=..., repair=...) "
+                       "opens the dialog; only their OK grants it). Unattended work uses mode='autonomous'.")
     return {"allowed": not reasons, "decision": "NEEDS_REVIEW" if reasons else "ALLOWED", "reasons": reasons,
-            "class": cls}
+            "class": cls, "mode": mode}
 
 
 def guidance(code: str) -> dict:
@@ -183,7 +195,8 @@ def guidance(code: str) -> dict:
         r = repair_entry(rc) or {}
         reps.append({"repair": rc, "kb_id": r.get("kb_id"), "title": r.get("title"), "status": r.get("status"),
                      "class": repair_class(rc), "approved_method": repair_class(rc) == "verified",
-                     "requires_approval": r.get("requires_approval", True), "preconditions": r.get("preconditions", []),
+                     "requires_approval": r.get("requires_approval", True), "autonomous": bool(r.get("autonomous")),
+                     "preconditions": r.get("preconditions", []),
                      "may_modify": r.get("may_modify", []), "preservation": r.get("preservation")})
     failed = [{"repair": rc, **a} for rc in e["repairs"] for a in (repair_entry(rc) or {}).get("failed_approaches", [])]
     usable = [r for r in reps if r["class"] in ("verified", "diagnosis")]
@@ -191,9 +204,11 @@ def guidance(code: str) -> dict:
         nxt = f"Run {usable[0]['repair']} ({usable[0]['class']}), then validate again."
     elif any(r["class"] == "unverified" for r in reps):
         r0 = next(r for r in reps if r["class"] == "unverified")
-        nxt = (f"No verified repair. preview_geometry_repair(building, '{r0['repair']}'), check the preconditions, "
-               f"and ask a person to approve it in the Approve Repair dialog; or by hand: "
-               f"{e['manual'] or 'see the explanation'}")
+        auto = next((r for r in reps if r["class"] == "unverified" and r["autonomous"]), None)
+        nxt = (f"No verified repair. Unattended: request_targeted_repair(building, '{auto['repair']}', "
+               f"mode='autonomous', workdir=...) on a working copy; the result waits for a person's review. "
+               if auto else f"No verified repair and none allowed unattended ({r0['repair']} needs a person). ")
+        nxt += f"By hand: {e['manual'] or 'see the explanation'}"
     else:
         nxt = f"No automatic repair is allowed. By hand with a person: {e['manual'] or 'document the finding'}"
     return {"match": m, "title": e["title"], "means": e["means"], "category": e["category"],
@@ -235,14 +250,19 @@ def incidents() -> list:
     return out
 
 
+def new_id() -> str:
+    """Id of an incident / repair attempt (``INC-<UTC time>-<6 hex>``)."""
+    return f"INC-{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
+
+
 def record_incident(*, kind, building_id=None, finding_code=None, repair=None, decision="RECORDED", approval=None,
-                    raw=None, evidence=None, note="") -> dict:
+                    raw=None, evidence=None, note="", incident_id=None) -> dict:
     """Append one ``candidate`` incident (schema ``runtime_incident``) and return it. Never sets another status."""
     from . import error_journal
     now = datetime.datetime.now(datetime.timezone.utc)
     m = match(finding_code) if finding_code else {"match": "unknown"}
     rec = {"schema": "city-modeler-incident/1",
-           "incident_id": f"INC-{now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}", "time": now.isoformat(timespec="seconds"),
+           "incident_id": incident_id or new_id(), "time": now.isoformat(timespec="seconds"),
            "kind": kind, "status": "candidate", "building_id": building_id, "finding_code": finding_code,
            "kb_match": m["match"], "repair": repair, "decision": decision, "approval": approval,
            "raw": raw, "evidence": evidence or {}, "note": str(note or ""), "versions": error_journal._versions()}
@@ -251,6 +271,56 @@ def record_incident(*, kind, building_id=None, finding_code=None, repair=None, d
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, default=str) + "\n")
     return rec
+
+
+# ----------------------------------------------------------------------------- review queue (append-only)
+REVIEW_FILE = "geometry_review.jsonl"
+REVIEW_STATES = ("NOT_ATTEMPTED", "REPAIR_RUNNING", "AUTO_VALIDATED", "AUTO_REJECTED", "NEEDS_HUMAN_REVIEW",
+                 "HUMAN_APPROVED", "HUMAN_REJECTED")
+PENDING_STATES = ("REPAIR_RUNNING", "AUTO_VALIDATED", "NEEDS_HUMAN_REVIEW")  # not a usable result yet
+
+
+def review_path() -> str:
+    """The review queue lives next to the incident log (so ``CITY_MODELER_INCIDENTS`` moves both)."""
+    return os.path.join(os.path.dirname(incidents_path()) or ".", REVIEW_FILE)
+
+
+def review_event(attempt_id: str, state: str, by: str, **fields) -> dict:
+    """Append one state change of a repair attempt (schema ``review_event``). The file is the persistent record:
+    a crash, a closed Blender or another session lose nothing."""
+    if state not in REVIEW_STATES:
+        raise ValueError(f"state must be one of {REVIEW_STATES} (got {state!r})")
+    ev = {"schema": "city-modeler-review/1", "attempt_id": attempt_id,
+          "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "state": state,
+          "by": str(by), **fields}
+    path = review_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(ev, default=str) + "\n")
+        f.flush()
+        os.fsync(f.fileno())  # REPAIR_RUNNING must be on disk before the repair can crash
+    return ev
+
+
+def review_queue(building_id=None, state=None) -> list:
+    """One item per repair attempt: its current ``state``, every field ever recorded for it (later events win) and its
+    ``history`` (all events). Newest attempt first. A damaged line is skipped."""
+    items, path = {}, review_path()
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                it = items.setdefault(ev["attempt_id"], {"history": []})
+                it["history"].append({k: ev[k] for k in ("time", "state", "by") if k in ev}
+                                     | ({"note": ev["note"]} if ev.get("note") else {}))
+                it.update({k: v for k, v in ev.items() if k not in ("schema", "time", "by")})
+                it["updated"] = ev["time"]
+    out = [it for it in items.values() if (building_id is None or it.get("building_id") == building_id)
+           and (state is None or it["state"] == state)]
+    return sorted(out, key=lambda it: it["history"][0]["time"], reverse=True)
 
 
 # ----------------------------------------------------------------------------- protected state (pure comparisons)
@@ -266,3 +336,11 @@ def association_changes(before: dict, after: dict) -> list:
     """``{window/door id: wall id}`` before and after. Openings that changed wall, appeared or disappeared."""
     out = [f"{k}: wall {before[k]} -> {after.get(k, 'removed')}" for k in sorted(before) if after.get(k) != before[k]]
     return out + [f"{k}: new opening on {after[k]}" for k in sorted(set(after) - set(before))]
+
+
+def identity_changes(before: dict, after: dict) -> list:
+    """``{surface / installation / part id: type}`` before and after. A source object that disappeared or changed
+    type, or a new object other than a ClosureSurface, changes the building's identity."""
+    out = [f"{k}: {before[k]} removed" for k in sorted(set(before) - set(after)) if before[k] != "ClosureSurface"]
+    out += [f"{k}: {before[k]} -> {after[k]}" for k in sorted(set(before) & set(after)) if before[k] != after[k]]
+    return out + [f"{k}: new {after[k]}" for k in sorted(set(after) - set(before)) if after[k] != "ClosureSurface"]

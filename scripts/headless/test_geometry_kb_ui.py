@@ -127,6 +127,57 @@ def step():
             REPORT["auth_incidents"] = [{k: x[k] for k in ("decision", "approval", "repair")}
                                         for x in fc.incidents() if x["building_id"] == STATE["bid"]]
             return 0.5
+        if i == 6 and SIMULATE:  # autonomous repair in a windowed Blender: returns, no popup, waits for review
+            import bmesh
+            import tempfile
+            api = STATE["api"]
+            win, area, region = view3d()
+            with bpy.context.temp_override(window=win, area=area, region=region):
+                bpy.ops.cgml.building_new(points=json.dumps([[24, -4, 0], [36, -4, 0], [36, 4, 0], [24, 4, 0]]))
+            bid = str(bpy.context.active_object["gml_id"])
+            api.add_roof(bid, "3100")
+            wall = api.find_object(next(s["gml_id"] for s in api.inspect(bid)["buildings"][0]["surfaces"]
+                                        if s["type"] == "WallSurface"))
+            bm = bmesh.new()
+            bm.from_mesh(wall.data)
+            e = next(e for e in bm.edges if all(abs((wall.matrix_world @ v.co).z) < 1e-6 for v in e.verts))
+            bmesh.utils.edge_split(e, e.verts[0], 0.5)
+            bm.to_mesh(wall.data)
+            bm.free()
+            r = api.autonomous_repair_building(bid, tempfile.mkdtemp(prefix="kb_ui_work_"))
+            REPORT["autonomous_in_gui"] = {"outcome": r.get("outcome"), "attempts": r.get("attempts")}
+            STATE["review_attempt"] = (r.get("attempts") or [{}])[0].get("attempt_id")
+            return 1.0
+        if i == 7 and SIMULATE:
+            shot("kb_ui_repair_review_panel.png")
+            win, area, region = view3d()
+            with bpy.context.temp_override(window=win, area=area, region=region):
+                bpy.ops.cgml.repair_review_details('INVOKE_DEFAULT', attempt_id=STATE["review_attempt"])
+            return 1.0
+        if i == 8 and SIMULATE:
+            shot("kb_ui_repair_details.png")
+            w = bpy.context.window_manager.windows[0]
+            w.event_simulate(type='ESC', value='PRESS')
+            w.event_simulate(type='ESC', value='RELEASE')
+            return 1.0
+        if i == 9 and SIMULATE:
+            win, area, region = view3d()
+            with bpy.context.temp_override(window=win, area=area, region=region):
+                REPORT["review_dialog_opened"] = list(bpy.ops.cgml.review_repair(
+                    'INVOKE_DEFAULT', attempt_id=STATE["review_attempt"], decision='ACCEPT'))
+            return 1.0
+        if i == 10 and SIMULATE:
+            shot("kb_ui_review_dialog.png")
+            w = bpy.context.window_manager.windows[0]
+            w.event_simulate(type='RET', value='PRESS')
+            w.event_simulate(type='RET', value='RELEASE')
+            return 2.0
+        if i == 11 and SIMULATE:
+            fc = import_module(STATE["api"].__name__.rsplit(".", 1)[0] + ".finding_catalog")
+            it = next((x for x in fc.review_queue() if x["attempt_id"] == STATE["review_attempt"]), {})
+            REPORT["review_after_ok"] = {"state": it.get("state"),
+                                         "history": [(h["state"], h["by"]) for h in it.get("history", [])]}
+            return 0.5
         with open(os.path.join(OUT, "kb_ui_report.json"), "w", encoding="utf-8") as f:
             json.dump(REPORT, f, indent=1)
         bpy.ops.wm.quit_blender()

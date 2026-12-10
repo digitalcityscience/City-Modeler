@@ -281,6 +281,8 @@ ERRORS = {
     "EXPORT_FAILED": "the export did not write a file",
     "CLOSE_REFUSED": "the shell cannot be closed here (scene and file coordinates differ by more than the origin)",
     "INTERNAL": "unexpected error in the add-on (see message and the console)",
+    "REPAIR_NEEDS_REVIEW": "the knowledge base does not allow this repair or review as asked (unsafe, not unattended, no person)",
+    "REPAIR_REJECTED": "the repair changed something protected or made a check worse; the building was restored",
 }
 
 OPENING_KINDS = ("Window", "Door")
@@ -1582,20 +1584,51 @@ def preview_geometry_repair(building_id, repair_code, tolerance=DEFAULT_TOLERANC
                   preconditions=entry["preconditions"], failed_approaches=entry["failed_approaches"])
 
 
+def _identity(root) -> dict:
+    """``{id: type}`` of the building's surfaces, installations and parts (what a repair must not remove or retype)."""
+    out = {}
+
+    def walk(info):
+        out[info["gml_id"]] = info["type"] or "Building"
+        for s in info["surfaces"]:
+            if s["type"] != "merged":
+                out[s["gml_id"]] = s["type"]
+        for i in info["installations"]:
+            out[i["gml_id"]] = i["type"] or "BuildingInstallation"
+        for p in info["parts"]:
+            walk(p)
+    walk(inspect_building(root))
+    return out
+
+
+def _sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 @_command
 def request_targeted_repair(building_id, repair_code, approval=None, finding_code=None, citydoctor=False,
-                            version="3.0", evidence_dir=None, protect_roofs=True, note="") -> dict:
-    """Run one repair procedure on one building under the knowledge base's rules, and record it as an incident.
+                            version="3.0", evidence_dir=None, protect_roofs=True, note="", mode="manual",
+                            workdir=None, source_path=None) -> dict:
+    """Run one repair procedure on one building under the knowledge base's rules; record the attempt as an incident
+    and in the review queue (``geometry_review.jsonl``).
 
-    1. ``permission``: unsafe/rejected/deprecated -> refused; not verified -> needs ``approval`` = the one-time token
-       of a confirm dialog a person pressed OK in (``cgml.approve_repair``, ``cgml.fix_finding``), for this building
-       and repair. Any other value (a name, "approved", an old token) is refused: an agent cannot approve itself.
-    2. Check before (``validate``), keep the pre-repair state (and with ``evidence_dir`` write ``before.gml``).
-    3. ``repair`` (City Modeler's own operation).
-    4. Measure: official roofs unchanged (``protect_roofs``), no window/door changed wall, no check got worse.
-       Any violation puts the building back exactly as it was (``REPAIR_REJECTED``).
-    5. Geometry difference, before/after counts and the decision go into the incident log (status candidate).
-    Returns ``decision``: APPLIED, REJECTED, NEEDS_REVIEW or FAILED, and ``incident_id``."""
+    ``mode="autonomous"`` (unattended agent, no dialog): only procedures the catalog allows unattended
+    (``autonomous: true``), only on a working copy: ``workdir`` is required and receives
+    ``<building>/<attempt>/before.gml`` (the snapshot, written first) and ``after.gml``. ``source_path`` (the original
+    file) must lie outside ``workdir``; its hash is checked before and after. A kept result is a draft:
+    ``NEEDS_HUMAN_REVIEW`` until a person accepts or rejects it later (``review_repair``).
+    ``mode="manual"``: a repair that is not verified needs ``approval`` = the one-time token of a confirm dialog a
+    person pressed OK in (``cgml.approve_repair``, ``cgml.fix_finding``). Agent text is never an approval.
+
+    Both modes: City Modeler check before -> in-memory snapshot -> ``repair`` (City Modeler's own operation) ->
+    measure official roofs (``protect_roofs``), building identity, window/door walls and the checks -> any violation
+    restores the building exactly (``AUTO_REJECTED``). Returns ``decision`` (APPLIED, REJECTED, NEEDS_REVIEW, FAILED),
+    ``review_state`` and ``incident_id`` (= the attempt id)."""
     import os
     from . import finding_catalog as fc
     _leave_edit_mode()
@@ -1603,27 +1636,46 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
     gid, code = _gid(root), str(repair_code or "").upper()
     if code.startswith("GE_P_NON_PLANAR"):
         code = "GE_P_NON_PLANAR"
-    grant = _take_approval(approval, gid, code) if approval else None
-    perm = fc.permission(code, approved=grant is not None)
+    attempt = fc.new_id()
+    grant = _take_approval(approval, gid, code) if approval and mode == "manual" else None
+    perm = fc.permission(code, approved=grant is not None, mode=mode)
     if approval and grant is None and perm["decision"] == "NEEDS_REVIEW":
         perm["reasons"].append("the approval given is not a valid one-time token of the Approve Repair dialog for "
                                "this building and repair (text, reused, expired or for another repair)")
+    workdir = os.path.abspath(workdir) if workdir else None
+    src = os.path.abspath(source_path) if source_path else None
+    if mode == "autonomous" and perm["allowed"]:
+        if not workdir:
+            perm["reasons"].append("autonomous repairs run on a working copy only: give workdir=<folder for versions>")
+        elif src and os.path.commonpath([src, workdir]) == workdir:
+            perm["reasons"].append("the source file lies inside workdir: keep working copies apart from sources")
+        elif src and not os.path.isfile(src):
+            perm["reasons"].append(f"source_path does not exist: {src}")
+        perm["allowed"] = not perm["reasons"]
+        perm["decision"] = "ALLOWED" if perm["allowed"] else "NEEDS_REVIEW"
     claimed = None if approval is None else str(approval)[:80]
     approval = f"{grant['via']} at {grant['granted']}" if grant else None
+    kb = fc.match(finding_code) if finding_code else {"kb_id": None}
+    base = {"building_id": gid, "repair": code, "repair_kb_id": (fc.repair_entry(code) or {}).get("kb_id"),
+            "finding_code": finding_code, "kb_id": kb["kb_id"], "mode": mode, "incident_id": attempt}
+    who = "agent (autonomous)" if mode == "autonomous" else (approval or "manual call")
     shown = bpy.context.scene.get(LAST_VALIDATION_KEY)  # the findings list; put back unless the model changed
 
-    def done(ok, decision, message, err="", evidence=None, **extra):
+    def done(ok, decision, message, err="", evidence=None, review=None, **extra):
         if decision != "APPLIED":
             if shown is None:
                 bpy.context.scene.pop(LAST_VALIDATION_KEY, None)
             else:
                 bpy.context.scene[LAST_VALIDATION_KEY] = shown
-        inc = fc.record_incident(kind="repair", building_id=gid, finding_code=finding_code, repair=code,
-                                 decision=decision, approval=approval,
-                                 raw={"permission": perm, "approval_given": claimed},
-                                 evidence=evidence or {}, note=note or message)
-        return result(ok, err, message, advice=None if ok else fc.error(err), decision=decision,
-                      incident_id=inc["incident_id"], permission=perm, evidence=evidence or {}, **extra)
+        fc.record_incident(kind="repair", building_id=gid, finding_code=finding_code, repair=code,
+                           decision=decision, approval=approval, raw={"permission": perm, "approval_given": claimed},
+                           evidence=evidence or {}, note=note or message, incident_id=attempt)
+        state = review or {"APPLIED": "NEEDS_HUMAN_REVIEW", "NEEDS_REVIEW": "NOT_ATTEMPTED"}.get(decision, "AUTO_REJECTED")
+        if state == "NEEDS_HUMAN_REVIEW":
+            fc.review_event(attempt, "AUTO_VALIDATED", who, **base)
+        fc.review_event(attempt, state, who, note=message[:300], **base, **_review_fields(evidence or {}))
+        return result(ok, err, message, advice=None if ok else fc.error(err), decision=decision, review_state=state,
+                      incident_id=attempt, permission=perm, evidence=evidence or {}, **extra)
 
     if not perm["allowed"]:
         return done(False, "NEEDS_REVIEW", "; ".join(perm["reasons"]), "REPAIR_NEEDS_REVIEW")
@@ -1631,12 +1683,15 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
         before, _res = _check_counts(gid, citydoctor, version)
     except CommandError as e:
         return done(False, "NEEDS_REVIEW", f"no baseline check: {e.code} {e}", "REPAIR_NEEDS_REVIEW")
-    ev = {"before": before}
-    if evidence_dir:
-        os.makedirs(evidence_dir, exist_ok=True)
-        ev["before_gml"] = os.path.join(evidence_dir, f"{gid}_before.gml")
+    ev = {"before": before, "source_path": src, "source_sha256": _sha256(src) if src else None}
+    folder = os.path.join(workdir, gid, attempt) if workdir else evidence_dir
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+        ev["before_gml"] = os.path.join(folder, "before.gml" if workdir else f"{gid}_before.gml")
         export.__wrapped__(ev["before_gml"], version, scope="IDS", gml_ids=[gid], xsd=False)
-    roofs, links, snap = _roof_state(root), _associations(root), _snapshot(root)
+    fc.review_event(attempt, "REPAIR_RUNNING", who, pid=os.getpid(), before_gml=ev.get("before_gml"),
+                    source_path=src, **base)
+    roofs, links, ident, snap = _roof_state(root), _associations(root), _identity(root), _snapshot(root)
     try:
         rep = repair(gid, code, version=version)
         root = _building(gid)
@@ -1644,9 +1699,11 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
         if not rep["ok"]:
             problems.append(f"repair refused: {rep['error_code']} {rep['message']}")
         else:
-            if protect_roofs:
-                problems += fc.roof_changes(roofs, _roof_state(root))
-            problems += fc.association_changes(links, _associations(root))
+            ev["roof_check"] = fc.roof_changes(roofs, _roof_state(root)) if protect_roofs else ["not checked"]
+            ev["association_check"] = fc.association_changes(links, _associations(root))
+            ev["identity_check"] = fc.identity_changes(ident, _identity(root))
+            problems += [p for p in ev["roof_check"] if p != "not checked"] + ev["association_check"] \
+                + ev["identity_check"]
         ev["geometry_diff"] = _geometry_diff(snap, root)
         if not problems:
             try:
@@ -1656,6 +1713,8 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
                 problems += [f"{k}: {a} -> {b}" for k, (a, b) in worse.items()]
             except CommandError as e:
                 problems.append(f"check after the repair failed: {e.code} {e}")
+        if src and _sha256(src) != ev["source_sha256"]:
+            problems.append(f"the source file changed: {src}")
         ev["repair_result"] = {k: rep.get(k) for k in ("ok", "error_code", "message", "before", "after")}
         if problems:
             _restore(snap)
@@ -1664,14 +1723,195 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
             return done(False, decision, f"{code} on {gid} {decision.lower()}, building restored: "
                         + "; ".join(problems[:6]), "REPAIR_REJECTED" if rep["ok"] else rep["error_code"],
                         evidence=ev, problems=problems)
-        if evidence_dir:
-            ev["after_gml"] = os.path.join(evidence_dir, f"{gid}_after.gml")
+        if folder:
+            ev["after_gml"] = os.path.join(folder, "after.gml" if workdir else f"{gid}_after.gml")
             export.__wrapped__(ev["after_gml"], version, scope="IDS", gml_ids=[gid], xsd=False)
         changed = [c["gml_id"] or c["object"] for c in ev["geometry_diff"]["changed"]]
-        return done(True, "APPLIED", f"{code} on {gid}: {rep['message']}; roofs and window/door walls unchanged, "
-                    "no check got worse", evidence=ev, changed=changed, created=ev["geometry_diff"]["created"])
+        return done(True, "APPLIED", f"{code} on {gid}: {rep['message']}; roofs, identity and window/door walls "
+                    "unchanged, no check got worse; draft waits for a person's review", evidence=ev, changed=changed,
+                    created=ev["geometry_diff"]["created"])
     finally:
         _drop_snapshot(snap)
+
+
+def _review_fields(ev) -> dict:
+    """What the review dashboard shows of an attempt (the incident keeps the rest)."""
+    d = ev.get("geometry_diff") or {}
+    return {"findings_before": ev.get("before"), "findings_after": ev.get("after"),
+            "roof_check": ev.get("roof_check"), "association_check": ev.get("association_check"),
+            "identity_check": ev.get("identity_check"), "before_gml": ev.get("before_gml"),
+            "after_gml": ev.get("after_gml"), "restored": bool(ev.get("restored")),
+            "geometry_changes": {"created": d.get("created", []), "deleted": d.get("deleted", []),
+                                 "changed": [{k: c.get(k) for k in ("gml_id", "feature", "moved", "max_move_m",
+                                                                    "vertices", "faces")}
+                                             for c in d.get("changed", [])]},
+            "previews": None}  # shortcut: no before/after images; headless runs have no viewport
+
+
+def _findings_codes(res) -> list:
+    return sorted({c for b in res["buildings"].values() for c in list(b.get("checks") or {})
+                   + list(b.get("citydoctor") or {})})
+
+
+@_command
+def autonomous_repair_building(building_id, workdir, citydoctor=False, version="3.0", source_path=None) -> dict:
+    """The unattended loop for one building, without any dialog: check -> for each finding the knowledge base's
+    first repair that is allowed unattended (each procedure at most once) -> ``request_targeted_repair(mode=
+    "autonomous")`` -> check again. Findings without such a repair (unknown, unsafe only, manual only) are recorded
+    ``NOT_ATTEMPTED`` in the review queue. ``outcome``: ``CLEAN`` (nothing found), ``NEEDS_HUMAN_REVIEW`` (repaired
+    drafts, nothing left), ``BLOCKED_GEOMETRY`` (findings left that could not be repaired safely, or the building
+    cannot be checked). Always returns; a summary is written to ``workdir/<building>/autonomous_summary.json``."""
+    import json
+    import os
+    from . import finding_catalog as fc
+    root = _building(building_id)
+    gid = _gid(root)
+    os.makedirs(os.path.join(workdir, gid), exist_ok=True)
+    summary = {"building_id": gid, "attempts": [], "not_attempted": [], "found": [], "left": []}
+
+    def finish(outcome, message):
+        summary.update(outcome=outcome, reason=message)
+        with open(os.path.join(workdir, gid, "autonomous_summary.json"), "w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=1, default=str)
+        return result(True, message=f"{gid}: {outcome} - {message}", **summary)
+
+    try:
+        summary["found"] = _findings_codes(validate.__wrapped__([gid], version, citydoctor))
+    except CommandError as e:
+        return finish("BLOCKED_GEOMETRY", f"cannot be checked: {e.code} {e}")
+    if not summary["found"]:
+        return finish("CLEAN", "no findings")
+    plan = {}
+    for code in summary["found"]:
+        g = fc.guidance(code)
+        pick = next((r["repair"] for r in g["repairs"] if r["class"] != "diagnosis"
+                     and fc.permission(r["repair"], mode="autonomous")["allowed"]), None)
+        if pick:
+            plan.setdefault(pick, []).append(code)
+            continue
+        why = g["next_step"] if g["match"]["match"] == "known" else f"{g['match']['match']} finding: {g['next_step']}"
+        attempt = fc.new_id()
+        fc.record_incident(kind="finding", building_id=gid, finding_code=code, decision="RECORDED",
+                           note=f"not attempted unattended: {why}", incident_id=attempt)
+        fc.review_event(attempt, "NOT_ATTEMPTED", "agent (autonomous)", building_id=gid, finding_code=code,
+                        kb_id=g["match"]["kb_id"], repair=None, mode="autonomous", incident_id=attempt,
+                        note=why[:300])
+        summary["not_attempted"].append({"finding_code": code, "attempt_id": attempt, "reason": why})
+    for rep_code, codes in plan.items():
+        r = request_targeted_repair.__wrapped__(gid, rep_code, finding_code=codes[0], citydoctor=citydoctor,
+                                                version=version, mode="autonomous", workdir=workdir,
+                                                source_path=source_path)
+        summary["attempts"].append({"repair": rep_code, "finding_codes": codes, "attempt_id": r["incident_id"],
+                                    "review_state": r["review_state"], "message": r["message"][:300]})
+    try:
+        summary["left"] = _findings_codes(validate.__wrapped__([gid], version, citydoctor))
+    except CommandError as e:
+        return finish("BLOCKED_GEOMETRY", f"cannot be checked after the repairs: {e.code} {e}")
+    if summary["left"]:
+        return finish("BLOCKED_GEOMETRY", f"left after the safe repairs: {summary['left']} (evidence kept, "
+                                          "see review queue)")
+    return finish("NEEDS_HUMAN_REVIEW", f"{len(summary['attempts'])} repair(s) kept as drafts for review")
+
+
+@_command
+def list_repair_reviews(building_id=None, state=None) -> dict:
+    """The review queue: one item per repair attempt with its state (``finding_catalog.REVIEW_STATES``), building,
+    finding, repair, knowledge-base case, geometry changes, before/after findings, roof / window-door / identity
+    checks, snapshot files and the full history. Reading it needs no conversation and no running repair."""
+    from . import finding_catalog as fc
+    items = fc.review_queue(building_id, state)
+    return result(True, message=f"{len(items)} attempt(s); "
+                                f"{sum(1 for i in items if i['state'] == 'NEEDS_HUMAN_REVIEW')} waiting for review",
+                  reviews=items)
+
+
+def _review_item(attempt_id):
+    from . import finding_catalog as fc
+    it = next((i for i in fc.review_queue() if i["attempt_id"] == attempt_id), None)
+    if it is None:
+        raise CommandError("NOT_FOUND", f"no repair attempt {attempt_id!r} in the review queue")
+    return it
+
+
+@_command
+def review_repair(attempt_id, decision, approval=None, note="", restore=True) -> dict:
+    """A person's decision on a finished attempt (``NEEDS_HUMAN_REVIEW``): ``accept`` -> ``HUMAN_APPROVED``,
+    ``reject`` -> ``HUMAN_REJECTED`` (with ``restore`` the building in the scene goes back to ``before.gml``).
+    ``approval`` must be the one-time token of the review dialog (``cgml.review_repair``); an agent cannot review
+    its own repairs. Accepting never changes a procedure's status in the catalog."""
+    from . import finding_catalog as fc
+    it = _review_item(str(attempt_id))
+    decision = str(decision or "").lower()
+    if decision not in ("accept", "reject"):
+        raise CommandError("BAD_ARGUMENT", "decision must be 'accept' or 'reject'")
+    grant = _take_approval(approval, it["attempt_id"], "REVIEW")
+    if grant is None:
+        raise CommandError("REPAIR_NEEDS_REVIEW", "only a person can review a repair: use the review dialog "
+                                                  "(bpy.ops.cgml.review_repair('INVOKE_DEFAULT', attempt_id=...))")
+    if it["state"] != "NEEDS_HUMAN_REVIEW":
+        raise CommandError("BAD_ARGUMENT", f"{attempt_id} is {it['state']}, not waiting for review")
+    restored = None
+    if decision == "reject" and restore:
+        restored = _restore_version(it)
+    state = "HUMAN_APPROVED" if decision == "accept" else "HUMAN_REJECTED"
+    fc.review_event(it["attempt_id"], state, f"{grant['via']} at {grant['granted']}", note=str(note or "")[:500],
+                    retained=decision == "accept" or not restored, restored_from=restored)
+    return result(True, message=f"{attempt_id}: {state}" + (f", building restored from {restored}" if restored else ""),
+                  state=state, changed=[it["building_id"]] if restored else [])
+
+
+@_command
+def restore_repair_version(attempt_id, approval=None) -> dict:
+    """Put the building of an attempt back to its ``before.gml`` (the snapshot written before the repair): the
+    building's objects in the scene are replaced by City Modeler's import of that file. Needs the review dialog's
+    token (a person)."""
+    from . import finding_catalog as fc
+    it = _review_item(str(attempt_id))
+    grant = _take_approval(approval, it["attempt_id"], "REVIEW")
+    if grant is None:
+        raise CommandError("REPAIR_NEEDS_REVIEW", "only a person can restore a version: use the review dialog")
+    path = _restore_version(it)
+    fc.review_event(it["attempt_id"], it["state"], f"{grant['via']} at {grant['granted']}", restored_from=path,
+                    retained=False, note=f"restored from {path}")
+    return result(True, message=f"{it['building_id']} restored from {path}", changed=[it["building_id"]])
+
+
+def _restore_version(it):
+    import os
+    path = it.get("before_gml")
+    if not path or not os.path.isfile(path):
+        raise CommandError("NOT_FOUND", f"no snapshot file for {it['attempt_id']} (before_gml {path!r})")
+    root = find_object(it["building_id"])
+    if root is not None:
+        for o in reversed([root, *root.children_recursive]):
+            mesh = o.data if o.type == 'MESH' else None
+            bpy.data.objects.remove(o)
+            if mesh is not None and mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
+    bpy.ops.cgml3.import_gml_file(filepath=path)
+    if find_object(it["building_id"]) is None:
+        raise CommandError("INTERNAL", f"import of {path} did not bring back {it['building_id']}")
+    return path
+
+
+@_command
+def recover_interrupted_repairs() -> dict:
+    """After a crash: every attempt still ``REPAIR_RUNNING`` from another process becomes ``AUTO_REJECTED``
+    (interrupted). The source was never written; the snapshot ``before.gml`` and the record stay; the half-repaired
+    scene of the dead process is gone. Call it when a session starts, while no other Blender is repairing."""
+    import os
+    from . import finding_catalog as fc
+    done_ = []
+    for it in fc.review_queue(state="REPAIR_RUNNING"):
+        if it.get("pid") == os.getpid():
+            continue
+        fc.record_incident(kind="repair", building_id=it.get("building_id"), finding_code=it.get("finding_code"),
+                           repair=it.get("repair"), decision="FAILED", note="interrupted: the process ended during "
+                           "the repair; recovered in a later session", incident_id=f"{it['attempt_id']}")
+        fc.review_event(it["attempt_id"], "AUTO_REJECTED", "recover_interrupted_repairs", interrupted=True,
+                        retained=False, note="interrupted; previous version: before.gml; source untouched")
+        done_.append(it["attempt_id"])
+    return result(True, message=f"{len(done_)} interrupted repair(s) marked AUTO_REJECTED", recovered=done_)
 
 
 @_command

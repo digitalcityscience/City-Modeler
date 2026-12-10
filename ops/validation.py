@@ -612,6 +612,122 @@ class CGML_OT_approve_repair(Operator):
         return {'FINISHED'} if res["ok"] else {'CANCELLED'}
 
 
+class CGML_OT_review_repair(Operator):
+    """Your decision on a repair made earlier (often by an agent, unattended): accept keeps it; reject marks it
+    rejected and (with Restore) puts the building back to the snapshot taken before the repair"""
+    bl_idname = "cgml.review_repair"
+    bl_label = "Review Repair"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    attempt_id: bpy.props.StringProperty(options={'HIDDEN'})
+    decision: bpy.props.EnumProperty(name="Decision", items=(('ACCEPT', "Accept", "Keep the repaired geometry"),
+                                                             ('REJECT', "Reject", "Do not keep it")))
+    restore: bpy.props.BoolProperty(name="Restore the previous version", default=True,
+                                    description="On reject, put the building back to before.gml")
+    note: bpy.props.StringProperty(name="Note")
+
+    def invoke(self, context, event):
+        self._asked = True
+        return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def draw(self, context):
+        _draw_review(self.layout, self.attempt_id, short=True)
+        self.layout.prop(self, "decision", expand=True)
+        if self.decision == 'REJECT':
+            self.layout.prop(self, "restore")
+        self.layout.prop(self, "note")
+
+    def execute(self, context):
+        from ..shared import agent_api
+        if not _confirmed_by_person(self):
+            return {'CANCELLED'}
+        token = agent_api._grant_approval(self.attempt_id, "REVIEW", "Review Repair dialog")
+        res = agent_api.review_repair(self.attempt_id, self.decision.lower(), approval=token, note=self.note,
+                                      restore=self.restore)
+        self.report({'INFO'} if res["ok"] else {'ERROR'}, res["message"])
+        return {'FINISHED'} if res["ok"] else {'CANCELLED'}
+
+
+class CGML_OT_restore_repair_version(Operator):
+    """Put the building back to the snapshot taken before this repair (before.gml, imported by City Modeler)"""
+    bl_idname = "cgml.restore_repair_version"
+    bl_label = "Restore Previous Version"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    attempt_id: bpy.props.StringProperty(options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        self._asked = True
+        return context.window_manager.invoke_confirm(self, event, title="Restore the version before this repair?",
+                                                     message=self.attempt_id)
+
+    def execute(self, context):
+        from ..shared import agent_api
+        if not _confirmed_by_person(self):
+            return {'CANCELLED'}
+        token = agent_api._grant_approval(self.attempt_id, "REVIEW", "Restore Previous Version dialog")
+        res = agent_api.restore_repair_version(self.attempt_id, approval=token)
+        self.report({'INFO'} if res["ok"] else {'ERROR'}, res["message"])
+        return {'FINISHED'} if res["ok"] else {'CANCELLED'}
+
+
+def _draw_review(layout, attempt_id, short=False):
+    from ..shared import finding_catalog as fc
+    it = next((i for i in fc.review_queue() if i["attempt_id"] == attempt_id), None)
+    col = layout.column(align=True)
+    if it is None:
+        col.label(text=f"{attempt_id}: not in the review queue", icon='ERROR')
+        return
+    col.label(text=f"{it['attempt_id']}  {it['state']}", icon='BOOKMARKS')
+    col.label(text=f"Building {it.get('building_id')}  -  finding {it.get('finding_code')} ({it.get('kb_id')})")
+    col.label(text=f"Repair {it.get('repair')} ({it.get('repair_kb_id')}), mode {it.get('mode')}")
+    gc = it.get("geometry_changes") or {}
+    changed = ", ".join(f"{c.get('feature') or ''} {c.get('gml_id')} ("
+                        + (f"{c['moved']} corner(s) moved, max {c.get('max_move_m')} m" if c.get("moved") is not None
+                           else f"vertices {(c.get('vertices') or ['?', '?'])[0]} -> {(c.get('vertices') or ['?', '?'])[1]}")
+                        + ")" for c in gc.get("changed", []))
+    col.label(text=f"Geometry changes: {changed or 'none'}"[:120])
+    if gc.get("created") or gc.get("deleted"):
+        col.label(text=f"Created {len(gc.get('created', []))}, deleted {len(gc.get('deleted', []))} object(s)")
+    col.label(text=f"Findings before {it.get('findings_before')}  after {it.get('findings_after')}"[:120])
+    for key, name in (("roof_check", "Roof preservation"), ("association_check", "Window/door walls"),
+                      ("identity_check", "Building identity")):
+        v = it.get(key)
+        col.label(text=f"{name}: {'unchanged' if v == [] else ('not run' if v is None else '; '.join(v)[:90])}",
+                  icon='CHECKMARK' if v == [] else 'ERROR' if v else 'DOT')
+    col.label(text=f"Snapshot: {it.get('before_gml') or '-'}"[:120], icon='FILE')
+    if it.get("after_gml"):
+        col.label(text=f"Result: {it['after_gml']}"[:120], icon='FILE')
+    if it.get("note"):
+        col.label(text=it["note"][:120], icon='INFO')
+    if not short:
+        col.label(text=f"Previews: {it.get('previews') or 'not available (headless run)'}")
+        for h in it["history"]:
+            col.label(text=f"{h['time']}  {h['state']}  by {h['by']}"[:120], icon='TIME')
+
+
+class CGML_OT_repair_review_details(Operator):
+    """Everything recorded about this repair attempt: building, finding, knowledge-base case, repair, geometry
+    changes, findings before/after, roof / window-door / identity checks, snapshot files, history"""
+    bl_idname = "cgml.repair_review_details"
+    bl_label = "Repair Details"
+    bl_options = {'REGISTER'}
+
+    attempt_id: bpy.props.StringProperty(options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_popup(self, width=640)
+
+    def draw(self, context):
+        _draw_review(self.layout, self.attempt_id)
+
+    def execute(self, context):
+        from ..shared import finding_catalog as fc
+        it = next((i for i in fc.review_queue() if i["attempt_id"] == self.attempt_id), None)
+        self.report({'INFO'}, f"{self.attempt_id}: {it['state'] if it else 'not found'}")
+        return {'FINISHED'}
+
+
 class CGML_OT_fix_finding(Operator):
     """Repair this kind of finding on its building through the knowledge base: only a repair that is not unsafe,
     with you as the approving person; official roofs and window/door walls are guarded (a change to them is undone);
@@ -657,7 +773,8 @@ class CGML_OT_fix_finding(Operator):
 
 
 classes = (*classes, CGML_OT_show_finding, CGML_OT_clear_findings, CGML_OT_explain_finding, CGML_OT_report_problem,
-           CGML_OT_fix_finding, CGML_OT_record_incident, CGML_OT_kb_browse, CGML_OT_approve_repair)
+           CGML_OT_fix_finding, CGML_OT_record_incident, CGML_OT_kb_browse, CGML_OT_approve_repair,
+           CGML_OT_review_repair, CGML_OT_restore_repair_version, CGML_OT_repair_review_details)
 
 
 def _draw_findings():

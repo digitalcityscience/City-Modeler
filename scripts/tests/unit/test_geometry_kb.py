@@ -161,3 +161,53 @@ def test_building_findings_file_names_the_case():
     rep = fc.building_findings("B1", {"details": {}, "citydoctor": {"GE_S_NOT_CLOSED": 2, "XX_NEW": 1}})
     kb = {i["code"]: i["kb"] for i in rep["findings"]}
     assert kb["GE_S_NOT_CLOSED"]["kb_id"] == "KB-F-003" and kb["XX_NEW"]["match"] == "unknown"
+
+
+# ---- autonomous mode and deferred review (no Blender)
+def test_autonomous_permission_follows_the_catalog():
+    assert fc.permission("GE_P_NON_PLANAR", mode="autonomous")["allowed"]  # investigating + autonomous: true
+    assert fc.permission("GE_S_NOT_CLOSED", mode="autonomous")["allowed"]
+    for code in ("GE_S_NOT_CLOSED_FILL", "SE_BS_UNFRAGMENTED", "CGML_FILLING_RELINK", "REPAIR_ALL", "INVENTED"):
+        p = fc.permission(code, mode="autonomous", approved=True)
+        assert not p["allowed"] and p["decision"] == "NEEDS_REVIEW", code
+    assert not fc.permission("GE_P_NON_PLANAR", mode="sudo")["allowed"]
+
+
+def test_schema_refuses_autonomous_unsafe_or_candidate():
+    for code, change in (("SE_BS_UNFRAGMENTED", {"autonomous": True}), ("REPAIR_ALL", {"autonomous": True}),
+                         ("GE_P_NON_PLANAR", {"status": "candidate"}), ("GE_REDRAW", {"preconditions": []})):
+        kb = copy.deepcopy(fc.catalog())
+        kb["repairs"][code].update(change)
+        assert list(_validator().iter_errors(kb)), code
+
+
+def test_review_queue_folds_events_and_survives_a_new_session(log):
+    a = fc.new_id()
+    fc.review_event(a, "REPAIR_RUNNING", "agent", building_id="B1", repair="GE_S_NOT_CLOSED", pid=1)
+    fc.review_event(a, "AUTO_VALIDATED", "agent", building_id="B1")
+    fc.review_event(a, "NEEDS_HUMAN_REVIEW", "agent", building_id="B1", roof_check=[])
+    fresh = importlib.reload(fc)
+    try:
+        it = fresh.review_queue("B1")[0]
+        assert it["state"] == "NEEDS_HUMAN_REVIEW" and it["repair"] == "GE_S_NOT_CLOSED" and it["roof_check"] == []
+        assert [h["state"] for h in it["history"]] == ["REPAIR_RUNNING", "AUTO_VALIDATED", "NEEDS_HUMAN_REVIEW"]
+        fresh.review_event(a, "HUMAN_APPROVED", "person")
+        assert fresh.review_queue(state="HUMAN_APPROVED")[0]["attempt_id"] == a
+        with open(fresh.review_path(), encoding="utf-8") as f:
+            lines = [json.loads(x) for x in f]
+        v = _validator("review_event")
+        assert all(not list(v.iter_errors(x)) for x in lines)
+        with pytest.raises(ValueError):
+            fresh.review_event(a, "APPROVED_BY_AGENT", "agent")
+    finally:
+        importlib.reload(fresh)
+
+
+def test_identity_changes():
+    before = {"B": "Building", "W1": "WallSurface", "R1": "RoofSurface", "C1": "ClosureSurface"}
+    assert fc.identity_changes(before, dict(before)) == []
+    assert fc.identity_changes(before, {**before, "C2": "ClosureSurface"}) == []  # closures may come and go
+    assert fc.identity_changes(before, {k: v for k, v in before.items() if k != "C1"}) == []
+    assert fc.identity_changes(before, {**before, "R1": "WallSurface"}) == ["R1: RoofSurface -> WallSurface"]
+    assert fc.identity_changes(before, {k: v for k, v in before.items() if k != "W1"}) == ["W1: WallSurface removed"]
+    assert fc.identity_changes(before, {**before, "X": "RoofSurface"}) == ["X: new RoofSurface"]

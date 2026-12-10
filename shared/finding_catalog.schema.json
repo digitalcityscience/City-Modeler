@@ -87,7 +87,7 @@
     "repair": {
       "type": "object",
       "required": ["kb_id", "title", "operator", "changes_geometry", "changes_semantics", "may_modify", "status",
-                   "auto_safe", "requires_approval", "preconditions", "expected_changes", "preservation",
+                   "auto_safe", "requires_approval", "autonomous", "preconditions", "expected_changes", "preservation",
                    "failed_approaches", "regression_tests", "verification", "history"],
       "additionalProperties": false,
       "allOf": [
@@ -95,7 +95,11 @@
         {"if": {"properties": {"changes_geometry": {"const": true}}},
          "then": {"properties": {"auto_safe": {"const": false}, "requires_approval": {"const": true}}}},
         {"if": {"properties": {"status": {"enum": ["unsafe", "rejected", "deprecated"]}}},
-         "then": {"properties": {"auto_safe": {"const": false}}}}
+         "then": {"properties": {"auto_safe": {"const": false}}}},
+        {"if": {"properties": {"status": {"enum": ["candidate", "unsafe", "rejected", "deprecated"]}}},
+         "then": {"properties": {"autonomous": {"const": false}}}},
+        {"if": {"properties": {"autonomous": {"const": true}}},
+         "then": {"properties": {"preconditions": {"minItems": 1}, "expected_changes": {"minLength": 1}}}}
       ],
       "properties": {
         "kb_id": {"type": "string", "pattern": "^KB-R-[0-9]{3}$"},
@@ -107,6 +111,7 @@
         "status": {"$ref": "#/$defs/status"},
         "auto_safe": {"type": "boolean"},
         "requires_approval": {"type": "boolean"},
+        "autonomous": {"type": "boolean", "description": "an agent may try it unattended on a working copy (deferred human review)"},
         "preconditions": {"$ref": "#/$defs/strings"},
         "expected_changes": {"type": "string"},
         "preservation": {"type": "string"},
@@ -143,6 +148,19 @@
         "outcome": {"enum": ["open", "fixed", "partially_fixed", "worsened", "worsened_then_fixed"]},
         "summary": {"type": "string"},
         "evidence": {"$ref": "#/$defs/nonempty_strings"}
+      }
+    },
+    "review_event": {
+      "description": "One line of the review queue (geometry_review.jsonl): a state change of one repair attempt.",
+      "type": "object",
+      "required": ["schema", "attempt_id", "time", "state", "by"],
+      "properties": {
+        "schema": {"const": "city-modeler-review/1"},
+        "attempt_id": {"type": "string", "pattern": "^INC-[0-9]{8}T[0-9]{6}-[0-9a-f]{6}$"},
+        "time": {"type": "string"},
+        "state": {"enum": ["NOT_ATTEMPTED", "REPAIR_RUNNING", "AUTO_VALIDATED", "AUTO_REJECTED", "NEEDS_HUMAN_REVIEW",
+                           "HUMAN_APPROVED", "HUMAN_REJECTED"]},
+        "by": {"type": "string"}
       }
     },
     "runtime_incident": {

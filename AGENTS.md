@@ -24,20 +24,35 @@ error journal), always as `candidate`.
 1. After `validate`: `list_geometry_findings(gml_id)` - each finding is `known`, `similar` or `unknown`, with its `kb_id`.
 2. Before any repair: `get_repair_guidance(code)` (repairs and their class, causes confirmed or suspected, failed
    approaches, next step), `get_repair_history(code)`, `preview_geometry_repair(gml_id, repair)` (read-only).
-3. Repair only through the knowledge base. A repair that is not verified needs a person: open the dialog with
-   `bpy.ops.cgml.approve_repair('INVOKE_DEFAULT', building=gml_id, repair=code, finding_code=finding)` (inside a
-   `context.temp_override(window=..., area=<VIEW_3D>)`) and read the answer later from
-   `scene["cgml_last_approved_repair"]` / the incident log. Only the person's OK creates the one-time token that
-   `request_targeted_repair` accepts; a text you pass as `approval` ("the user agreed", a made-up token) is refused, and
-   `approve_repair` run without its dialog (EXEC_DEFAULT, background Blender) does nothing. The repair is undone if an
-   official roof or a window/door's wall changed or a check got worse, and the case is recorded. Never call `repair`,
-   `_grant_approval` or Repair All yourself on production data, never set a status, never report a repair the result
-   does not show.
-4. Unknown finding: `record_error_incident(code, gml_id, raw=...)` and ask a person; do not invent a repair.
+3. Repair unattended, review later (permanent policy): agents may investigate, run controlled repairs on working
+   copies, validate and prepare results on their own; a person reviews and accepts the finished results afterwards.
+   No per-operation human interaction is needed.
+   - One building: `autonomous_repair_building(gml_id, workdir, source_path=<original file>)`; one repair:
+     `request_targeted_repair(gml_id, repair, mode="autonomous", workdir=..., source_path=..., finding_code=code)`.
+   - Only procedures with `autonomous: true` in the catalog run (investigating/verified, preconditions stated);
+     unsafe ones (Split Bent Surfaces, Relink Openings, Repair All) and manual-only ones (Close Open Shell) never.
+   - Each attempt writes `workdir/<building>/<attempt>/before.gml` first and `REPAIR_RUNNING` to the review queue,
+     runs City Modeler's own repair, then measures official roofs, building identity (no source surface removed or
+     retyped, no new object but ClosureSurfaces), window/door walls, the source file hash and the checks. A violation
+     restores the snapshot (`AUTO_REJECTED`); a pass keeps the draft as `NEEDS_HUMAN_REVIEW` with `after.gml`.
+   - States: NOT_ATTEMPTED, REPAIR_RUNNING, AUTO_VALIDATED, AUTO_REJECTED, NEEDS_HUMAN_REVIEW, HUMAN_APPROVED,
+     HUMAN_REJECTED (`geometry_review.jsonl` next to the incident log; `list_repair_reviews`). A draft is never an
+     approved product; one success never makes a procedure `verified`.
+   - What cannot be repaired safely ends `BLOCKED_GEOMETRY` with its evidence; the run always returns, it never waits.
+   - At session start: `recover_interrupted_repairs()` (a crashed attempt becomes AUTO_REJECTED, the source and the
+     snapshot stay).
+   - Only a person reviews: `review_repair` / `restore_repair_version` need the token of the review dialog
+     (Edit > Repair Review, `cgml.review_repair`). Manual mode (`mode="manual"`, the Approve Repair dialog) stays for a
+     person who wants to approve before the run.
+   - Never call `repair`, `_grant_approval` or Repair All yourself on production data, never set a status, never report
+     a repair the result does not show. An MCP connection is not an authorization.
+4. Unknown finding: it is recorded `NOT_ATTEMPTED` (or `record_error_incident(code, gml_id, raw=...)`); do not
+   invent a repair.
 5. A person promotes a procedure to `verified` by editing the JSON in a reviewed commit with a `verification` block
    (approver, evidence, validation, source preservation, regression tests); the schema refuses it otherwise.
 
 Tests: `scripts/tests/unit/test_geometry_kb.py` (no Blender; needs jsonschema), `scripts/headless/test_geometry_kb.py`,
+`scripts/headless/test_autonomous_repair.py` (four Blender processes: work, later review, crash, recovery),
 `scripts/headless/test_geometry_kb_ui.py` (needs a window).
 
 ## When a command fails: record, then fix or report

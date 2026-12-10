@@ -285,6 +285,44 @@ class CGML3_PT_Findings(Panel):
             layout.label(text=f"{len(rows) - self.MAX_ROWS} more: Text Editor > citygml_geometry_check", icon='INFO')
 
 
+class CGML3_PT_RepairReview(Panel):
+    """Repairs an agent made unattended (or anyone made through the knowledge base), waiting for a person's review
+    afterwards: accept, reject (and restore), details. Read from geometry_review.jsonl, so it survives sessions."""
+    bl_label = "Repair Review"
+    bl_idname = "CGML3_PT_RepairReview"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Tool"
+    bl_parent_id = "CGML3_PT_Edit"
+    bl_order = 7
+    MAX_ROWS = 15
+    ICONS = {"NEEDS_HUMAN_REVIEW": 'TIME', "HUMAN_APPROVED": 'CHECKMARK', "HUMAN_REJECTED": 'LOOP_BACK',
+             "AUTO_REJECTED": 'CANCEL', "NOT_ATTEMPTED": 'DOT', "REPAIR_RUNNING": 'SORTTIME', "AUTO_VALIDATED": 'TIME'}
+
+    def draw(self, context):
+        from ..shared import finding_catalog as fc
+        layout = self.layout
+        items = fc.review_queue()
+        if not items:
+            layout.label(text="No repair attempts recorded", icon='INFO')
+            return
+        waiting = [i for i in items if i["state"] == "NEEDS_HUMAN_REVIEW"]
+        layout.label(text=f"{len(waiting)} waiting for review, {len(items)} attempt(s) in total", icon='TIME')
+        col = layout.column(align=True)
+        for it in (waiting + [i for i in items if i["state"] != "NEEDS_HUMAN_REVIEW"])[:self.MAX_ROWS]:
+            row = col.row(align=True)
+            what = it.get("repair") or it.get("finding_code") or "?"
+            row.operator("cgml.repair_review_details", text=f"{it.get('building_id')}  {what}  {it['state']}",
+                         icon=self.ICONS.get(it["state"], 'DOT')).attempt_id = it["attempt_id"]
+            if it["state"] == "NEEDS_HUMAN_REVIEW":
+                op = row.operator("cgml.review_repair", text="", icon='CHECKMARK')
+                op.attempt_id, op.decision = it["attempt_id"], 'ACCEPT'
+                op = row.operator("cgml.review_repair", text="", icon='X')
+                op.attempt_id, op.decision = it["attempt_id"], 'REJECT'
+            elif it.get("before_gml") and it["state"] in ("HUMAN_APPROVED", "AUTO_REJECTED"):
+                row.operator("cgml.restore_repair_version", text="", icon='LOOP_BACK').attempt_id = it["attempt_id"]
+
+
 class CGML3_PT_Save(Panel):
     bl_label = "Save"
     bl_idname = "CGML3_PT_Save"
@@ -408,4 +446,4 @@ def draw_object_context_menu(self, context):
 
 operator_classes = (CGML_OT_facade_edit_start, CGML_OT_make_citygml, CGML_MT_object_context)
 # Parents before children: CGML3_PT_Tools must be registered before the panels that attach to it.
-panel_classes = (CGML3_PT_Edit, CGML3_PT_AssignSurface, CGML3_PT_Findings, CGML3_PT_Save, CGML3_PT_ExportOptions, CGML3_PT_Tools)
+panel_classes = (CGML3_PT_Edit, CGML3_PT_AssignSurface, CGML3_PT_Findings, CGML3_PT_RepairReview, CGML3_PT_Save, CGML3_PT_ExportOptions, CGML3_PT_Tools)
