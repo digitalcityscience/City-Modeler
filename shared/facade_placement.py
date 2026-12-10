@@ -480,6 +480,9 @@ def _classify_rect_vs_polygon(rect_uv, polygon_uv) -> str:
     return "inside" if _point_in_or_on_polygon(rect_uv[0], polygon_uv) else "outside"
 
 
+_HOST_PLANE_M = 0.10  # a ring farther than this from the host face's plane belongs to another face (CM-023)
+
+
 def _validate_new_opening_rect(wall, face_index, surface: SurfaceContext, corners_world) -> None:
     mesh = wall.data
     if not (0 <= face_index < len(mesh.polygons)):
@@ -513,8 +516,14 @@ def _validate_new_opening_rect(wall, face_index, surface: SurfaceContext, corner
             f"exterior boundary (face {face_index} of {wall.name!r})"
         )
 
+    # CM-023: a multi-polygon WallSurface holds the rings of every one of its faces; only rings in the host face's
+    # own plane can collide (a window on the opposite side of the same wing projects onto this face otherwise)
+    h_n = Vector(surface.horizontal_axis_world).normalized().cross(Vector(surface.vertical_axis_world).normalized())
+    h_o = host_world[0]
     for ring_face_index, ring_world_verts, _link in wall_interior_ring_faces(wall):
         if ring_face_index == face_index or len(ring_world_verts) < 3:
+            continue
+        if h_n.length and max(abs((Vector(p) - h_o).dot(h_n)) for p in ring_world_verts) > _HOST_PLANE_M:
             continue
         ring_uv = _project_to_surface_uv(surface, ring_world_verts)
         ring_verdict = _classify_rect_vs_polygon(rect_uv, ring_uv)

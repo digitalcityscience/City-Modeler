@@ -32,7 +32,7 @@
       ],
       "match": {"aliases": ["GE_P_NON_PLANAR_POLYGON_NORMALS_DEVIATION", "GE_P_NON_PLANAR"], "conditions": ["a polygon corner is farther from the best-fit plane than the tolerance"]},
       "citygml": "gml:Polygon of any thematic surface; on RoofSurface the official roof is protected (do not flatten it to silence the warning).",
-      "repairs": ["GE_P_NON_PLANAR", "GE_REDRAW"],
+      "repairs": ["GE_P_NON_PLANAR_SPLIT", "GE_P_NON_PLANAR", "GE_REDRAW"],
       "status": "investigating",
       "incidents": ["CM-016", "CM-020"]
     },
@@ -53,7 +53,7 @@
       ],
       "match": {"aliases": [], "conditions": ["a ring touches or crosses itself"]},
       "citygml": "gml:LinearRing of a gml:Polygon.",
-      "repairs": ["GE_REDRAW"],
+      "repairs": ["GE_P_NEEDLE_HOLE", "GE_REDRAW"],
       "status": "investigating",
       "incidents": ["CM-015", "CM-021"]
     },
@@ -224,7 +224,7 @@
       ],
       "match": {"aliases": [], "conditions": ["an interior ring touches another ring or the exterior"]},
       "citygml": "gml:Polygon interior rings; on a RoofSurface the hole is part of the official roof (manual change needs approval).",
-      "repairs": [],
+      "repairs": ["GE_P_NEEDLE_HOLE"],
       "status": "investigating",
       "incidents": ["CM-021"]
     },
@@ -281,7 +281,7 @@
       ],
       "match": {"aliases": [], "conditions": ["a ring has fewer than three distinct corners or zero area"]},
       "citygml": "gml:LinearRing (at least four positions, three distinct).",
-      "repairs": ["GE_REDRAW"],
+      "repairs": ["GE_DEGENERATE_POLYGON", "GE_REDRAW"],
       "status": "investigating",
       "incidents": ["CM-004", "CM-020", "CM-021"]
     },
@@ -412,13 +412,77 @@
       "expected_changes": "Corners of polygons over the tolerance move onto the best-fit plane; windows/doors of a flattened wall move with it.",
       "preservation": "Official roofs must not move. Never flatten roof polygons to silence a warning.",
       "failed_approaches": [
-        {"approach": "Project every face deviating more than 10 micrometres and move shared corners with all neighbours (before 1c66f18).", "result": "non-planar 14 -> 208 on one building; mm triangles squashed to lines, export refused", "incidents": ["CM-016", "CM-020"]}
+        {"approach": "Project every face deviating more than 10 micrometres and move shared corners with all neighbours (before 1c66f18).", "result": "non-planar 14 -> 208 on one building; mm triangles squashed to lines, export refused", "incidents": ["CM-016", "CM-020"]},
+        {"approach": "Flatten (after 1c66f18) on an LGV LoD3 building whose 25 non-planar roof/wall polygons share corners with ~800 neighbours (DEHHALKAJ0000yxy, autonomous pilot 2026-12-10).", "result": "shared-corner propagation: 289 polygons that were not defective moved, 176 changed shape, a 49-corner wall bent 8.6 cm moved 86 mm; classify_surface_changes: UNEXPECTED/UNSUPPORTED, rolled back", "incidents": ["CM-022"]}
       ],
       "regression_tests": ["scripts/headless/test_cm016_flatten_guard.py", "scripts/headless/test_b61_geometry_repair.py", "scripts/headless/test_geometry_kb.py"],
       "verification": null,
       "history": [
         {"date": "2026-12-09", "status": "unsafe", "note": "CM-016: multiplied non-planar polygons", "by": "issue log"},
         {"date": "2026-12-09", "status": "investigating", "note": "1c66f18 guard: only faces over tolerance; no change when writer-degenerate faces increase; DEHHALKAJ0000yxy CM 19 -> 1, CD 23 -> 7", "by": "issue log CM-020"}
+      ]
+    },
+    "GE_P_NON_PLANAR_SPLIT": {
+      "kb_id": "KB-R-009",
+      "title": "Split non-planar polygons in place",
+      "operator": "agent_api.repair(building_id, 'GE_P_NON_PLANAR_SPLIT')",
+      "changes_geometry": true,
+      "changes_semantics": false,
+      "may_modify": ["WallSurface", "RoofSurface", "GroundSurface", "OuterCeilingSurface", "OuterFloorSurface", "ClosureSurface"],
+      "status": "investigating",
+      "auto_safe": false,
+      "requires_approval": true,
+      "autonomous": true,
+      "preconditions": ["the polygon is off its plane by more than the tolerance and by at most 20 cm", "the polygon holds no hole ring (hole hosts are skipped)", "roof polygons only under roof_policy 'justified': every piece lies on the polygon's own outline (classify_surface_changes)"],
+      "expected_changes": "Each non-planar polygon is replaced, in its own surface, by the fewest planar pieces on its own corners (Fill, Limited Dissolve, Split Non-Planar Faces); no corner moves, no neighbour changes; the extra pieces get polygon ids <id>_p<k>.",
+      "preservation": "Keeps every corner, every surface id and type, the outline and the area; adds polygon ids for the extra pieces.",
+      "failed_approaches": [],
+      "regression_tests": ["scripts/tests/unit/test_geometry_kb.py", "scripts/headless/test_autonomous_repair.py"],
+      "verification": null,
+      "history": [
+        {"date": "2026-12-10", "status": "investigating", "note": "added after GE_P_NON_PLANAR flatten on DEHHALKAJ0000yxy moved 289 sound polygons (max 86 mm) and was rolled back (CM-022)", "by": "autonomous LoD3 pilot"}
+      ]
+    },
+    "GE_P_NEEDLE_HOLE": {
+      "kb_id": "KB-R-010",
+      "title": "Remove needle holes along roof seams",
+      "operator": "agent_api.repair(building_id, 'GE_P_NEEDLE_HOLE')",
+      "changes_geometry": true,
+      "changes_semantics": false,
+      "may_modify": ["RoofSurface", "WallSurface"],
+      "status": "investigating",
+      "auto_safe": false,
+      "requires_approval": true,
+      "autonomous": true,
+      "preconditions": ["the hole ring is narrower than 1 cm (2 x area / longest edge): not a window or door opening (KB-F-011)", "roof polygons only under roof_policy 'justified' (every removed polygon is a needle narrower than 1 cm)"],
+      "expected_changes": "Hole rings narrower than 1 cm and any polygon drawn on exactly their corners are deleted; T-junctions are welded (corners inserted on edges, none moves).",
+      "preservation": "Keeps every other polygon, every surface id and type; window/door holes are wider and untouched.",
+      "failed_approaches": [],
+      "regression_tests": ["scripts/tests/unit/test_geometry_kb.py"],
+      "verification": null,
+      "history": [
+        {"date": "2026-12-10", "status": "investigating", "note": "CM-021's manual fix (delete hole/needle face, Weld T-Junctions) as a procedure; autonomous pilot DEHHALKAJ0000yxy", "by": "autonomous LoD3 pilot"}
+      ]
+    },
+    "GE_DEGENERATE_POLYGON": {
+      "kb_id": "KB-R-011",
+      "title": "Remove polygons the writer refuses",
+      "operator": "agent_api.repair(building_id, 'GE_DEGENERATE_POLYGON')",
+      "changes_geometry": true,
+      "changes_semantics": false,
+      "may_modify": ["WallSurface", "RoofSurface", "GroundSurface", "ClosureSurface", "BuildingInstallation"],
+      "status": "investigating",
+      "auto_safe": false,
+      "requires_approval": true,
+      "autonomous": true,
+      "preconditions": ["the polygon has fewer than 3 distinct corners or an area of at most 1e-6 m2 (writer_geometry.validate_ring): it cannot be written and carries no geometry"],
+      "expected_changes": "Only polygons the CityGML writer refuses are deleted, in the building's shells and in its source installations imported without a parent link; nothing else changes.",
+      "preservation": "Keeps every polygon with area; a removed polygon had no area to keep.",
+      "failed_approaches": [],
+      "regression_tests": ["scripts/tests/unit/test_geometry_kb.py"],
+      "verification": null,
+      "history": [
+        {"date": "2026-12-10", "status": "investigating", "note": "CM-021 (import keeps a 1e-6 m2 installation triangle; SCENE export refused): autonomous pilot DEHHALKAJ0000yxy, installation roof triangle 9.8e-7 m2", "by": "autonomous LoD3 pilot"}
       ]
     },
     "SE_BS_UNFRAGMENTED": {
@@ -581,7 +645,8 @@
     "CM-018": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000z3x"], "finding_codes": ["CGML_FILLING_WITHOUT_HOLE", "GE_S_NOT_CLOSED", "Unknown_error"], "error_codes": [], "repair": "CGML_FILLING_RELINK", "commit": "ed65654", "outcome": "open", "summary": "Relink Openings moved 22 imported notched doors to the right wall (City Modeler clean) but the export left door corners 1e-5 m off the notch: CityDoctor GE_S_NOT_CLOSED 1, Unknown_error 3. The file was not written.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-018"]},
     "CM-019": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000yxy"], "finding_codes": ["GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE"], "error_codes": ["EXPORT_FAILED"], "repair": null, "commit": "1c66f18", "outcome": "fixed", "summary": "A cancelled export left the Building with a stale merged mesh; later exports wrote that copy, so repairs never reached the file (Blender 31 -> 19, file 23 -> 23). Before 1c66f18 repair results in such a scene are unreliable.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-019", "scripts/headless/test_cm019_cancelled_export_restores_mesh.py"]},
     "CM-020": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000yxy"], "finding_codes": ["GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE", "GE_R_TOO_FEW_POINTS"], "error_codes": ["EXPORT_FAILED"], "repair": "GE_P_NON_PLANAR", "commit": "1c66f18", "outcome": "fixed", "summary": "Flatten squashed a 4 mm triangle to a line and the writer refused the export. Fixed: only faces over tolerance, no change when writer-degenerate faces increase. Result on yxy: non-planar CM 19 -> 1, CD 23 -> 7 (roofs were flattened too: not acceptable under the Hamburg production contract).", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-020", "scripts/headless/test_cm016_flatten_guard.py"]},
-    "CM-021": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000yxy"], "finding_codes": ["GE_P_INTERIOR_DISCONNECTED", "SE_BS_NOT_WALL", "GE_R_SELF_INTERSECTION", "GE_R_TOO_FEW_POINTS"], "error_codes": ["EXPORT_FAILED"], "repair": "GE_REDRAW", "commit": "1c66f18", "outcome": "open", "summary": "Redraw Broken Faces misses needle holes 1-8 mm wide on mansard roofs, 0.3-0.6 mm strips and mm triangles. By hand (delete hole/needle face, Weld T-Junctions, dissolve degenerate) all were fixed; those manual edits changed official roof polygons.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-021"]}
+    "CM-021": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000yxy"], "finding_codes": ["GE_P_INTERIOR_DISCONNECTED", "SE_BS_NOT_WALL", "GE_R_SELF_INTERSECTION", "GE_R_TOO_FEW_POINTS"], "error_codes": ["EXPORT_FAILED"], "repair": "GE_REDRAW", "commit": "1c66f18", "outcome": "open", "summary": "Redraw Broken Faces misses needle holes 1-8 mm wide on mansard roofs, 0.3-0.6 mm strips and mm triangles. By hand (delete hole/needle face, Weld T-Junctions, dissolve degenerate) all were fixed; those manual edits changed official roof polygons.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-021"]},
+    "CM-022": {"date": "2026-12-10", "kind": "historical", "building_ids": ["DEHHALKAJ0000yxy"], "finding_codes": ["GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE"], "error_codes": [], "repair": "GE_P_NON_PLANAR", "commit": "83fc29d", "outcome": "open", "summary": "Autonomous pilot: flatten on the LGV source (25 non-planar roof/wall polygons) moved shared corners into 289 sound polygons (max 86 mm, a 49-corner wall bent 8.6 cm); the justified-roof classifier rejected it and the building was restored. Replacement procedure GE_P_NON_PLANAR_SPLIT (planar pieces on own corners, no corner moves).", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-022", "hamburg_data_heaven/reports/autonomous_lod3_pilot/REPAIR_ITERATIONS.jsonl"]}
   },
   "errors": {
     "EXPORT_FAILED": {

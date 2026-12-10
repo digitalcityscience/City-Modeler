@@ -157,6 +157,106 @@ def test_roof_and_association_comparisons():
     assert fc.association_changes({"W1": "wallA"}, {"W1": "wallA", "W2": "wallA"}) == ["W2: new opening on wallA"]
 
 
+# Roof policy "justified" (2026-12-10): corrections of defective polygons may stay, architecture changes roll back
+def _poly(ring, t="RoofSurface", sid="R1"):
+    return {"surface_id": sid, "type": t, "ring": [tuple(p) for p in ring]}
+
+
+def _flatten(ring):
+    """the ring's corners projected onto its Newell plane (what City Modeler's flatten does to one polygon)"""
+    n = fc.ring_normal(ring)
+    ln = sum(c * c for c in n) ** 0.5
+    n = [c / ln for c in n]
+    c = [sum(p[k] for p in ring) / len(ring) for k in range(3)]
+    return [tuple(p[k] - n[k] * sum((p[j] - c[j]) * n[j] for j in range(3)) for k in range(3)) for p in ring]
+
+
+BENT = [(0, 0, 10.0), (4, 0, 10.0), (4, 4, 10.06), (0, 4, 10.0)]  # 1.5 cm off its plane: defective roof polygon
+FLAT = _flatten(BENT)
+
+
+def test_justified_flatten_of_a_defective_roof_polygon_is_allowed():
+    sound = _poly([(10, 0, 0), (12, 0, 0), (12, 2, 0)], sid="R2")
+    r = fc.classify_surface_changes([_poly(BENT), sound], [_poly(FLAT), sound])
+    assert r["ok"] and r["counts"]["JUSTIFIED_GEOMETRY_REPAIR"] == 1 and r["counts"]["UNCHANGED"] == 1
+    c = r["changes"][0]
+    assert c["deviation_before_m"] > 0.01 and c["deviation_after_m"] < 1e-6 and c["max_move_m"] < 0.03
+    assert c["before"][0][2] == [4, 4, 10.06]  # original coordinates are kept in the record
+
+
+def test_weld_inserting_a_corner_on_an_edge_is_justified():
+    sq = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)]
+    welded = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)]
+    r = fc.classify_surface_changes([_poly(sq)], [_poly(welded)])
+    assert r["ok"] and r["changes"][0]["inserted_corners"] == 1 and r["changes"][0]["max_move_m"] == 0
+
+
+def test_needle_removal_is_justified_but_removing_a_real_roof_polygon_is_unsupported():
+    needle = _poly([(0, 0, 0), (3, 0, 0), (3, 0.001, 0)])
+    assert fc.classify_surface_changes([needle], [])["ok"]
+    real = _poly([(0, 0, 0), (3, 0, 0), (3, 3, 0)])
+    r = fc.classify_surface_changes([real], [])
+    assert not r["ok"] and r["changes"][0]["class"] == "UNSUPPORTED_ARCHITECTURAL_CHANGE"
+
+
+def test_new_roof_polygon_or_move_of_a_sound_roof_is_rolled_back():
+    sq = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)]
+    r = fc.classify_surface_changes([_poly(sq)], [_poly(sq), _poly([(5, 5, 3), (6, 5, 3), (6, 6, 4)], sid="X")])
+    assert not r["ok"] and r["counts"]["UNSUPPORTED_ARCHITECTURAL_CHANGE"] >= 1  # e.g. an invented dormer face
+    lifted = [(0, 0, 0), (2, 0, 0), (2, 2, 0.02), (0, 2, 0)]
+    r = fc.classify_surface_changes([_poly(sq)], [_poly(lifted)])
+    assert not r["ok"] and r["changes"][0]["class"] == "UNEXPECTED_GEOMETRY_CHANGE"
+
+
+def test_flatten_beyond_the_bound_or_of_a_strongly_bent_polygon_is_unexpected():
+    bent = [(0, 0, 10.0), (4, 0, 10.0), (4, 4, 10.3), (0, 4, 10.0)]  # 7.5 cm off its plane: redraw, never flatten
+    flat = _flatten(bent)
+    r = fc.classify_surface_changes([_poly(bent)], [_poly(flat)])
+    assert not r["ok"] and r["changes"][0]["class"] == "UNEXPECTED_GEOMETRY_CHANGE"
+
+
+def test_bent_polygon_redrawn_as_planar_pieces_on_its_outline_is_justified():
+    bent = [(0, 0, 0), (4, 0, 0), (4, 4, 0.2), (0, 4, 0)]
+    pieces = [_poly([(0, 0, 0), (4, 0, 0), (0, 4, 0)]), _poly([(4, 0, 0), (4, 4, 0.2), (0, 4, 0)])]  # same surface
+    r = fc.classify_surface_changes([_poly(bent)], pieces)
+    assert r["ok"] and r["changes"][0]["class"] == "JUSTIFIED_GEOMETRY_REPAIR" and len(r["changes"][0]["after"]) == 2
+
+
+def test_a_needle_next_to_a_split_polygon_does_not_claim_its_pieces():
+    # real case (DEHHALKAJ0000yxy iteration 7): a 1-3 mm needle lies along a bent polygon; the bent polygon's
+    # triangle piece is within 5 mm of the needle's edges but not made of the needle's corners
+    bent = [(0, 0, 0), (4, 0, 0), (4, 4, 0.2), (0, 4, 0)]
+    needle = _poly([(0, 0, 0), (4, 0, 0), (4, -0.002, 0), (0, -0.002, 0)], sid="N")
+    pieces = [_poly([(0, 0, 0), (4, 0, 0), (0, 4, 0)]), _poly([(4, 0, 0), (4, 4, 0.2), (0, 4, 0)])]
+    r = fc.classify_surface_changes([_poly(bent), needle], pieces)
+    assert r["ok"], [c["reason"] for c in r["changes"]]
+    redraw = next(c for c in r["changes"] if "redrawn" in c["reason"])
+    assert len(redraw["after"]) == 2
+
+
+def test_split_needle_with_an_identical_hole_ring_twin():
+    # real case (DEHHALKAJ0000yxy iteration 10): needle UUID_2211c0fa lies on exactly the corners of hole ring
+    # UUID_357c2de3_2; after the split only the ring is left with those corners
+    q = [(0, 0, 0), (3, 0, 0), (3, 0.001, 0.0), (0, 0.001, 0)]
+    needle = {**_poly(q), "polygon_id": "N"}
+    ring = {**_poly(q), "polygon_id": "H_2"}
+    tri1 = {**_poly([q[0], q[1], q[3]]), "polygon_id": "N"}
+    tri2 = {**_poly([q[1], q[2], q[3]]), "polygon_id": "N_p1"}
+    r = fc.classify_surface_changes([needle, ring], [ring, tri1, tri2])
+    assert r["ok"] and r["unchanged"] == 1, [c["reason"] for c in r["changes"]]
+
+
+def test_pieces_belong_to_the_surface_they_were_split_in():
+    # real case (DEHHALKAJ0000yxy): a 31-corner polygon of the other roof surface shares 3 corners with a split piece
+    bent = _poly([(0, 0, 0), (4, 0, 0), (4, 4, 0.2), (0, 4, 0)], sid="R1")
+    other = _poly([(0, 0, 0), (4, 0, 0), (4, 4, 0.2), (0, 4, 0), (-1, 2, 0.05)], sid="R2")
+    other_split = [_poly([(0, 0, 0), (4, 0, 0), (0, 4, 0)], sid="R2"), _poly([(4, 0, 0), (4, 4, 0.2), (0, 4, 0)], sid="R2"),
+                   _poly([(0, 4, 0), (-1, 2, 0.05), (0, 0, 0)], sid="R2")]
+    pieces = [_poly([(0, 0, 0), (4, 0, 0), (0, 4, 0)], sid="R1"), _poly([(4, 0, 0), (4, 4, 0.2), (0, 4, 0)], sid="R1")]
+    r = fc.classify_surface_changes([other, bent], other_split + pieces)
+    assert r["ok"], [c["reason"] for c in r["changes"]]
+
+
 def test_building_findings_file_names_the_case():
     rep = fc.building_findings("B1", {"details": {}, "citydoctor": {"GE_S_NOT_CLOSED": 2, "XX_NEW": 1}})
     kb = {i["code"]: i["kb"] for i in rep["findings"]}

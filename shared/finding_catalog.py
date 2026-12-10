@@ -323,6 +323,252 @@ def review_queue(building_id=None, state=None) -> list:
     return sorted(out, key=lambda it: it["history"][0]["time"], reverse=True)
 
 
+# ----------------------------------------------------------------------------- justified surface repair (pure)
+# Roof policy "justified" (2026-12-10, replaces "no roof polygon may change" for autonomous repairs): a repair may
+# correct a DEFECTIVE polygon (off its plane, needle) by the smallest change, never invent or remove architecture.
+# Every changed polygon gets one class; only the first two may stay, the other two make the guard roll back.
+SURFACE_CHANGE_CLASSES = ("UNCHANGED", "JUSTIFIED_GEOMETRY_REPAIR", "UNSUPPORTED_ARCHITECTURAL_CHANGE",
+                          "UNEXPECTED_GEOMETRY_CHANGE")
+SURFACE_REPAIR_LIMITS = {
+    "planar_m": 0.01,           # CityDoctor's planarity distance: above it a polygon is defective
+    "max_move_m": 0.05,         # shell_redraw.REDRAW_BENT_M: a bend larger than this is redrawn, never flattened
+    "move_per_deviation": 2.0,  # a flattened corner moves at most this times the polygon's own deviation (+ slack)
+    "move_slack_m": 0.002,
+    "on_edge_m": 0.005,         # an inserted corner must lie this close to an old edge: geometry_repair.t_junctions
+                                # tolerance (5 mm); measured on DEHHALKAJ0000yxy: welded neighbour corners 0.7-3.7 mm off
+    "max_area_change": 0.01,    # relative area change of one polygon
+    "area_slack_m2": 0.01,
+    "max_normal_deg": 2.0,      # orientation change of a polygon larger than this is not a correction
+    "sliver_m": 0.005,          # shell_redraw.SLIVER_M: narrower polygons are needles (degenerate)
+}
+
+
+def _v(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _dist(a, b):
+    return sum(c * c for c in _v(a, b)) ** 0.5
+
+
+def ring_normal(ring):
+    """Newell normal (not normalised; its length is twice the area)."""
+    n = [0.0, 0.0, 0.0]
+    for a, b in zip(ring, list(ring[1:]) + list(ring[:1])):
+        n[0] += (a[1] - b[1]) * (a[2] + b[2])
+        n[1] += (a[2] - b[2]) * (a[0] + b[0])
+        n[2] += (a[0] - b[0]) * (a[1] + b[1])
+    return n
+
+
+def ring_area(ring):
+    return sum(c * c for c in ring_normal(ring)) ** 0.5 / 2.0
+
+
+def ring_deviation(ring):
+    """Largest corner distance from the Newell plane through the centroid (CityDoctor's planarity distance)."""
+    if len(ring) < 4:
+        return 0.0
+    n = ring_normal(ring)
+    ln = sum(c * c for c in n) ** 0.5
+    if not ln:
+        return 0.0
+    n = [c / ln for c in n]
+    c = [sum(p[k] for p in ring) / len(ring) for k in range(3)]
+    return max(abs(sum((p[k] - c[k]) * n[k] for k in range(3))) for p in ring)
+
+
+def _normal_angle(a, b):
+    import math
+    na, nb = ring_normal(a), ring_normal(b)
+    la, lb = sum(c * c for c in na) ** 0.5, sum(c * c for c in nb) ** 0.5
+    if not la or not lb:
+        return 0.0
+    return math.degrees(math.acos(max(-1.0, min(1.0, sum(x * y for x, y in zip(na, nb)) / (la * lb)))))
+
+
+def _seg_dist(p, a, b):
+    ab, ap = _v(b, a), _v(p, a)
+    L = sum(c * c for c in ab)
+    t = 0.0 if not L else max(0.0, min(1.0, sum(x * y for x, y in zip(ab, ap)) / L))
+    return _dist(p, (a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]))
+
+
+def _edges(ring):
+    return list(zip(ring, list(ring[1:]) + list(ring[:1])))
+
+
+def _sliver(ring, limits):
+    if len(ring) < 3:
+        return True
+    longest = max(_dist(a, b) for a, b in _edges(ring))
+    return not longest or 2.0 * ring_area(ring) / longest < limits["sliver_m"]
+
+
+def _ckey(p, nd=4):
+    return tuple(round(c, nd) for c in p)
+
+
+def _key_ring(ring, nd=5):
+    return tuple(sorted(_ckey(p, nd) for p in ring))
+
+
+def _pair(b, a, limits):
+    """``b`` (before) and ``a`` (after) are the same polygon if every old corner has its own new corner within
+    2 x max_move and every extra new corner lies on an old edge. Returns (max corner move, inserted corners) or None."""
+    if len(a) < len(b):
+        return None
+    moves, used = [], set()
+    for p in b:
+        j = min(range(len(a)), key=lambda k: _dist(p, a[k]))
+        d = _dist(p, a[j])
+        if d > limits["max_move_m"] * 2 or j in used:
+            return None
+        used.add(j)
+        moves.append(d)
+    edges = _edges(b)
+    offsets = [min(_seg_dist(q, e0, e1) for e0, e1 in edges) for k, q in enumerate(a) if k not in used]
+    if any(o > limits["on_edge_m"] + max(moves) for o in offsets):
+        return None
+    return max(moves), len(a) - len(b), max(offsets, default=0.0)
+
+
+def classify_surface_changes(before: list, after: list, limits: dict | None = None) -> dict:
+    """``before``/``after``: ``[{"surface_id", "type", "ring": [(x, y, z), ...]}]`` (one entry per polygon, ordered
+    corners, world metres) of the surfaces a repair may touch. Every polygon that differs gets a class:
+
+    - ``JUSTIFIED_GEOMETRY_REPAIR``: corners inserted on existing edges (T-junction weld, nothing moves); or a
+      defective polygon (off-plane > planar_m) whose corners moved by at most ``move_per_deviation`` x its deviation
+      (<= max_move_m), area and orientation kept; or a corner move inherited from a defective neighbour that shares
+      the corner; or a removed needle (narrower than sliver_m); or a defective polygon replaced by planar pieces on
+      its own outline with the same area.
+    - ``UNEXPECTED_GEOMETRY_CHANGE``: a polygon that was not defective moved, or moved more than the bound, or
+      changed area or orientation.
+    - ``UNSUPPORTED_ARCHITECTURAL_CHANGE``: a sound polygon removed, a new polygon not on a removed defective
+      polygon's outline, or the total area changed beyond the limit.
+
+    Returns ``{"ok", "counts", "changes": [...], "unchanged": n, "limits"}``; ``ok`` is False when any change is in
+    the last two classes."""
+    from collections import Counter
+    L = dict(SURFACE_REPAIR_LIMITS, **(limits or {}))
+    by_key = {}
+    for i, x in enumerate(after):
+        by_key.setdefault(_key_ring(x["ring"]), []).append(i)
+    unchanged, taken, done = 0, set(), set()
+    # identical twins (a hole ring and a polygon on the same corners) pair by polygon id first, then by corners only
+    for same_id in (True, False):
+        for j, x in enumerate(before):
+            if j in done:
+                continue
+            cand = [i for i in by_key.get(_key_ring(x["ring"]), []) if i not in taken
+                    and (not same_id or after[i].get("polygon_id", "") == x.get("polygon_id", ""))]
+            if cand:
+                taken.add(cand[0])
+                done.add(j)
+                unchanged += 1
+    kept_b = [x for j, x in enumerate(before) if j not in done]
+    pool = [x for i, x in enumerate(after) if i not in taken]
+    defective = [x for x in before if ring_deviation(x["ring"]) > L["planar_m"] or _sliver(x["ring"], L)]
+    defective_corners = {_ckey(p, 3) for x in defective for p in x["ring"]}
+    changes = []
+
+    def rec(cls, why, b=(), a=(), **m):
+        ref = (list(b) + list(a) + [{}])[0]
+        changes.append({"class": cls, "reason": why, "surface_id": ref.get("surface_id"), "type": ref.get("type"),
+                        "polygon_ids": sorted({x.get("polygon_id") or "" for x in list(b) + list(a)} - {""}),
+                        "before": [[list(p) for p in x["ring"]] for x in b],
+                        "after": [[list(p) for p in x["ring"]] for x in a], **m})
+
+    removed = []
+    for b in kept_b:
+        best = None
+        for a in pool:
+            if a.get("type") != b.get("type"):
+                continue
+            pr = _pair(b["ring"], a["ring"], L)
+            if pr and (best is None or pr[0] < best[1][0]):
+                best = (a, pr)
+        if best is None:
+            removed.append(b)
+            continue
+        a, (move, inserted, offset) = best
+        pool.remove(a)
+        dev_b, dev_a = ring_deviation(b["ring"]), ring_deviation(a["ring"])
+        ab, aa = ring_area(b["ring"]), ring_area(a["ring"])
+        ang = _normal_angle(b["ring"], a["ring"]) if ab > 0.01 else 0.0
+        m = dict(max_move_m=round(move, 6), inserted_corners=inserted, insert_offset_m=round(offset, 6),
+                 deviation_before_m=round(dev_b, 6),
+                 deviation_after_m=round(dev_a, 6), area_before_m2=round(ab, 6), area_after_m2=round(aa, 6),
+                 normal_change_deg=round(ang, 4))
+        shape_ok = abs(aa - ab) <= max(L["max_area_change"] * ab, L["area_slack_m2"]) and ang <= L["max_normal_deg"]
+        if move <= 1e-6:
+            if shape_ok and dev_a <= max(L["planar_m"], dev_b):
+                rec("JUSTIFIED_GEOMETRY_REPAIR", f"{inserted} corner(s) inserted on existing edges ({offset * 1000:.1f} "
+                    "mm off at most), no corner moved", [b], [a], **m)
+            else:
+                rec("UNEXPECTED_GEOMETRY_CHANGE", "corners inserted but area/orientation changed", [b], [a], **m)
+            continue
+        own = dev_b > L["planar_m"]
+        bound = min(L["max_move_m"], L["move_per_deviation"] * dev_b + L["move_slack_m"])
+        moved = [p for p in b["ring"] if min(_dist(p, q) for q in a["ring"]) > 1e-6]
+        induced = bool(moved) and all(_ckey(p, 3) in defective_corners for p in moved)
+        if not shape_ok:
+            rec("UNEXPECTED_GEOMETRY_CHANGE", "area or orientation changed beyond the correction limits", [b], [a], **m)
+        elif move > L["max_move_m"]:
+            rec("UNEXPECTED_GEOMETRY_CHANGE", f"corner moved {move:.3f} m > {L['max_move_m']} m (bent polygons are "
+                "redrawn, not flattened)", [b], [a], **m)
+        elif own and move <= bound:
+            rec("JUSTIFIED_GEOMETRY_REPAIR", f"non-planar polygon ({dev_b * 1000:.1f} mm) flattened, corners moved "
+                f"<= {move * 1000:.1f} mm", [b], [a], **m)
+        elif induced:
+            rec("JUSTIFIED_GEOMETRY_REPAIR", "shared corner moved with a flattened defective neighbour", [b], [a],
+                induced=True, **m)
+        else:
+            rec("UNEXPECTED_GEOMETRY_CHANGE", "a polygon that was not defective moved" if not own else
+                f"corner moved {move * 1000:.1f} mm > {bound * 1000:.1f} mm allowed for a {dev_b * 1000:.1f} mm "
+                "deviation", [b], [a], **m)
+    for b in sorted(removed, key=lambda x: -ring_area(x["ring"])):  # pieces first, the needle rule only without
+        corners = b["ring"]
+        # planar pieces use the polygon's own corners only (a 5 mm edge tolerance would let a needle claim them) and,
+        # when the repair names them, carry its polygon id (<id> / <id>_p<k>)
+        pid = b.get("polygon_id") or ""
+        pieces = [a for a in pool if a.get("type") == b.get("type") and a.get("surface_id") == b.get("surface_id")
+                  and (not pid or not a.get("polygon_id") or a["polygon_id"] == pid
+                       or a["polygon_id"].startswith(pid + "_p"))
+                  and all(min(_dist(q, p) for p in corners) <= 1e-6 for q in a["ring"])]
+        ab, ap = ring_area(corners), sum(ring_area(a["ring"]) for a in pieces)
+        if (pieces and (ring_deviation(corners) > L["planar_m"] or _sliver(corners, L))
+                and abs(ap - ab) <= max(L["max_area_change"] * ab, L["area_slack_m2"])
+                and all(ring_deviation(a["ring"]) <= L["planar_m"] for a in pieces)):
+            for a in pieces:
+                pool.remove(a)
+            rec("JUSTIFIED_GEOMETRY_REPAIR", f"{'needle' if _sliver(corners, L) else 'bent'} polygon redrawn as "
+                f"{len(pieces)} planar piece(s) on its own corners", [b], pieces, area_before_m2=round(ab, 6), area_after_m2=round(ap, 6))
+        elif _sliver(corners, L) and not pieces:
+            rec("JUSTIFIED_GEOMETRY_REPAIR", "needle polygon (degenerate) removed", [b], [],
+                area_before_m2=round(ab, 6))
+        else:
+            rec("UNSUPPORTED_ARCHITECTURAL_CHANGE", "a polygon that was not a needle was removed without planar "
+                "pieces on its outline", [b], [], area_before_m2=round(ab, 6))
+    for a in pool:
+        rec("UNSUPPORTED_ARCHITECTURAL_CHANGE", "new polygon that does not redraw a removed defective polygon",
+            [], [a], area_after_m2=round(ring_area(a["ring"]), 6))
+    tb = sum(ring_area(x["ring"]) for x in before)
+    ta = sum(ring_area(x["ring"]) for x in after)
+    if tb and abs(ta - tb) > max(L["max_area_change"] * tb, L["area_slack_m2"]):
+        rec("UNSUPPORTED_ARCHITECTURAL_CHANGE", f"total area {tb:.3f} -> {ta:.3f} m2")
+    counts = Counter(c["class"] for c in changes)
+    counts["UNCHANGED"] = unchanged
+    bad = counts["UNSUPPORTED_ARCHITECTURAL_CHANGE"] + counts["UNEXPECTED_GEOMETRY_CHANGE"]
+    return {"ok": not bad, "counts": dict(counts), "changes": changes, "unchanged": unchanged, "limits": L}
+
+
+def surface_change_problems(cls: dict) -> list:
+    """The guard's problem lines of ``classify_surface_changes`` (empty = the change may stay)."""
+    return [f"{c['type']} {c['surface_id']}: {c['class']}: {c['reason']}" for c in cls["changes"]
+            if c["class"] in ("UNSUPPORTED_ARCHITECTURAL_CHANGE", "UNEXPECTED_GEOMETRY_CHANGE")]
+
+
 # ----------------------------------------------------------------------------- protected state (pure comparisons)
 def roof_changes(before: dict, after: dict) -> list:
     """``before``/``after``: ``{roof surface id: sorted polygon corner tuples}``. What changed (empty = nothing)."""

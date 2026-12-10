@@ -305,6 +305,113 @@ def fix_flipped(objs) -> int:
     return sum(len(v) for v in flip.values())
 
 
+def split_non_planar(objs, tol=PLANAR_TOL_M, bent=REDRAW_BENT_M * 4):
+    """GE_P_NON_PLANAR_SPLIT: every polygon off its plane by more than ``tol`` (and at most ``bent``) is replaced, IN
+    ITS OWN OBJECT (same surface, same gml surface id), by ``planar_pieces`` on its own corners: no corner moves, so no
+    neighbour changes and shared edges stay (unlike flatten, CM-016 / iteration 4 on DEHHALKAJ0000yxy). Each piece
+    after the first gets a copy of the polygon's material with its own ``gml_polygon_id`` / ``gml_ring_id``
+    (``<id>_p<k>``; the writer groups faces by polygon id). Loop UVs are copied corner by corner, so a source texture
+    stays where it was. Hole rings and polygons holding a hole are left alone (their ring would lose its host).
+    Returns ``(polygons split, pieces written, polygons skipped: hole hosts or pieces that would be needles or
+    self-touching rings)``."""
+    hosts = hole_hosts(objs)
+    split = pieces_n = skipped = 0
+    for o in objs:
+        mw = o.matrix_world
+        todo = []
+        for p in o.data.polygons:
+            pts = [mw @ o.data.vertices[i].co for i in p.vertices]
+            dev = deviation(pts)
+            if dev <= tol or dev > bent:
+                continue
+            if _protected(o, p, hosts):
+                skipped += 1
+                continue
+            pieces = planar_pieces(pts, tol)
+            # a piece that is a needle or touches itself is a new GE_R_SELF_INTERSECTION (iteration 11 on
+            # DEHHALKAJ0000yxy: CityDoctor 4 -> 9): such a polygon stays as it is (an inherited finding)
+            if any(_needle([pts[i] for i in pc]) or ring_touches_itself([pts[i] for i in pc]) for pc in pieces):
+                skipped += 1
+                continue
+            if len(pieces) > 1:
+                todo.append((p.index, pieces))
+        if not todo:
+            continue
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        bm.faces.ensure_lookup_table()
+        uv_layers = list(bm.loops.layers.uv.values())
+        face_layers = [lay for coll in (bm.faces.layers.int, bm.faces.layers.float, bm.faces.layers.string,
+                                        bm.faces.layers.bool if hasattr(bm.faces.layers, "bool") else ())
+                       for lay in coll.values()]
+        dead = []
+        for f, pieces in [(bm.faces[fi], pieces) for fi, pieces in todo]:  # resolve before adding faces (CM-014)
+            verts = list(f.verts)
+            uvs = {lp.vert: [lp[L].uv.copy() for L in uv_layers] for lp in f.loops}
+            mat = o.data.materials[f.material_index] if 0 <= f.material_index < len(o.data.materials) else None
+            for k, piece in enumerate(pieces):
+                try:
+                    nf = bm.faces.new([verts[i] for i in piece])
+                except ValueError:  # the piece already exists as a face: leave the polygon as it is
+                    nf = None
+                if nf is None:
+                    continue
+                # BMFace.copy_from invalidates the new face in Blender 5.2: copy what the writer reads by hand
+                nf.material_index, nf.smooth = f.material_index, f.smooth
+                for lay in face_layers:
+                    nf[lay] = f[lay]
+                for lp in nf.loops:
+                    for L, uv in zip(uv_layers, uvs[lp.vert]):
+                        lp[L].uv = uv
+                if k and mat is not None:
+                    m2 = mat.copy()
+                    for key in ("gml_polygon_id", "gml_ring_id"):
+                        if m2.get(key):
+                            m2[key] = f"{mat[key]}_p{k}"
+                    o.data.materials.append(m2)
+                    nf.material_index = len(o.data.materials) - 1
+                pieces_n += 1
+            dead.append(f)
+            split += 1
+        bmesh.ops.delete(bm, geom=dead, context='FACES_ONLY')
+        bm.to_mesh(o.data)
+        bm.free()
+        o.data.update()
+    return split, pieces_n, skipped
+
+
+NEEDLE_HOLE_M = 0.01  # KB-F-011 / CM-021: a hole narrower than 1 cm along an LGV roof seam is not an opening
+
+
+def remove_needle_holes(objs, width=NEEDLE_HOLE_M):
+    """GE_P_NEEDLE_HOLE (CM-021's manual fix as a procedure): delete hole-ring faces narrower than ``width``
+    (2 x area / longest edge) and any polygon drawn on exactly the same corners (the needle that covers the hole and
+    makes its edges used four times), then weld T-junctions so the host's outline takes the corners. Holes of windows
+    and doors (wider) are never touched. Returns ``(rings removed, covering needles removed, corners welded)``."""
+    from .geometry_repair import _delete_faces, weld_t_junctions
+    rings = covers = 0
+    for o in objs:
+        mw = o.matrix_world
+        vs = [mw @ v.co for v in o.data.vertices]
+        key = lambda p: tuple(sorted(tuple(round(c, 5) for c in vs[i]) for i in p.vertices))
+        thin = set()
+        for p in o.data.polygons:
+            if not _ring_face(o, p):
+                continue
+            pts = [vs[i] for i in p.vertices]
+            longest = max((a - b).length for a, b in zip(pts, pts[1:] + pts[:1]))
+            if longest and 2.0 * _area(pts) / longest < width:
+                thin.add(key(p))
+        if not thin:
+            continue
+        dead = [p.index for p in o.data.polygons if key(p) in thin]
+        rings += sum(1 for i in dead if _ring_face(o, o.data.polygons[i]))
+        covers += sum(1 for i in dead if not _ring_face(o, o.data.polygons[i]))
+        _delete_faces(o, dead)
+    welded = weld_t_junctions(objs) if rings or covers else 0
+    return rings, covers, welded
+
+
 def remove_auto_closures(root) -> int:
     """Delete the closure objects an earlier automatic closing made (fans of triangles, needles); they are drawn
     again, planar. Closure surfaces that came with the data stay. Returns how many objects were deleted."""

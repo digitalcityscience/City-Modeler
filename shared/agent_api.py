@@ -842,7 +842,8 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
 
 # =========================================================================== repair (A6, B61)
 REPAIR_CODES = ("GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED", "GE_S_NOT_CLOSED_FILL", "GE_REDRAW",
-                "CGML_FILLING_RELINK", "GE_S_SELF_INTERSECTION")
+                "CGML_FILLING_RELINK", "GE_S_SELF_INTERSECTION", "GE_P_NON_PLANAR_SPLIT", "GE_P_NEEDLE_HOLE",
+                "GE_DEGENERATE_POLYGON")
 
 
 def _shells(root):
@@ -862,7 +863,7 @@ def _installations(root):
 
 def _count(code, shells, tolerance, angle_deg, installations=()):
     from . import geometry_repair as gr
-    if code == "GE_P_NON_PLANAR":
+    if code in ("GE_P_NON_PLANAR", "GE_P_NON_PLANAR_SPLIT"):
         return sum(len(non_planar_faces(o, tolerance)) for _b, objs in shells for o in objs)
     if code == "SE_BS_UNFRAGMENTED":  # building surfaces are objects, installation surfaces materials (B40)
         return sum(len(gr.unfragmented(objs, angle_deg)) for _b, objs in shells) +             sum(len(gr.unfragmented_material_surfaces(i, angle_deg)) for i in installations)
@@ -974,7 +975,7 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
     from . import geometry_repair as gr
     from .planarity import flatten
     code = str(code or "").upper()
-    if code.startswith("GE_P_NON_PLANAR"):
+    if code.startswith("GE_P_NON_PLANAR") and code != "GE_P_NON_PLANAR_SPLIT":
         code = "GE_P_NON_PLANAR"
     if code not in REPAIR_CODES:
         raise CommandError("BAD_ARGUMENT", f"code must be one of {REPAIR_CODES} (got {code!r})")
@@ -990,6 +991,39 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
         return _close_shell(root, shells, version)
     if code == "GE_REDRAW":
         return _redraw(root, shells, version)
+    if code == "GE_P_NON_PLANAR_SPLIT":
+        from . import shell_redraw as sr
+        before = _count(code, shells, tolerance, angle_deg, inst)
+        n, pieces, skipped = sr.split_non_planar(objs, tolerance)
+        after = _count(code, _shells(root), tolerance, angle_deg, inst)
+        return result(True, message=f"GE_P_NON_PLANAR_SPLIT: {before} -> {after}; {n} polygon(s) split into {pieces} "
+                                    f"planar piece(s) on their own corners, {skipped} left alone (hole hosts, or pieces that "
+                                    "would be needles / self-touching rings)",
+                      changed=[_gid(o) for o in objs], before=before, after=after, split=n, pieces=pieces,
+                      skipped_hole_hosts=skipped, warnings=[f"{after} still found"] if after else [])
+    if code == "GE_DEGENERATE_POLYGON":
+        from .geometry_repair import _delete_faces
+        from .writer_geometry import validate_ring
+        targets = [*objs, *loose_installations(root)]
+        gone = {}
+        for o in targets:
+            mw = o.matrix_world
+            bad = [p.index for p in o.data.polygons
+                   if not validate_ring([tuple(mw @ o.data.vertices[i].co) for i in p.vertices]).valid]
+            if bad:
+                _delete_faces(o, bad)
+                gone[_gid(o)] = len(bad)
+        n = sum(gone.values())
+        return result(True, message=f"GE_DEGENERATE_POLYGON: {n} polygon(s) the writer refuses (fewer than 3 distinct "
+                                    f"corners or area <= 1e-6 m2) removed from {sorted(gone)}",
+                      changed=sorted(gone), before=n, after=0, removed=gone)
+    if code == "GE_P_NEEDLE_HOLE":
+        from . import shell_redraw as sr
+        rings, covers, welded = sr.remove_needle_holes(objs)
+        return result(True, message=f"GE_P_NEEDLE_HOLE: {rings} hole ring(s) narrower than {sr.NEEDLE_HOLE_M * 100:.0f} cm "
+                                    f"and {covers} needle(s) drawn on them removed, {welded} T-junction corner(s) welded",
+                      changed=[_gid(o) for o in objs], before=rings + covers, after=0, rings=rings, covers=covers,
+                      inserted=welded)
     if code == "CGML_FILLING_RELINK":
         stale = gr.stale_openings(root)
         changed = [_gid(o) for o in stale if gr.relink_opening(o, o.parent)]
@@ -1328,8 +1362,31 @@ def _take_approval(token, gid, code):
     return g if g and g["building"] == gid and g["repair"] == code and g["expires"] >= time.time() else None
 
 
+def loose_installations(root, margin=0.5):
+    """Top-level BuildingInstallations that the importer left without a parent link (LGV LoD3: id-less
+    ``bldg:outerBuildingInstallation`` children of the Building) and that lie inside ``root``'s bounding box
+    (+``margin`` m). shortcut: membership by bounding box; a multi-building scene with touching buildings could
+    claim a neighbour's installation - the importer should keep the parent link instead (logged gap)."""
+    from mathutils import Vector
+    objs = [o for o in [root, *root.children_recursive] if o.type == 'MESH']
+    if not objs:
+        return []
+    pts = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
+    lo = [min(p[i] for p in pts) - margin for i in range(3)]
+    hi = [max(p[i] for p in pts) + margin for i in range(3)]
+    out = []
+    for o in bpy.data.objects:
+        if (o.parent is None and o.type == 'MESH' and str(o.get("cgml3_feature") or "") == "BuildingInstallation"
+                and str(o.get("cgml_source_role") or "") == "outer"):
+            bb = [o.matrix_world @ Vector(c) for c in o.bound_box]
+            if all(lo[i] <= p[i] <= hi[i] for p in bb for i in range(3)):
+                out.append(o)
+    return out
+
+
 def _hierarchy(root):
-    return [root, *root.children_recursive]
+    """the building's objects for snapshot / restore / diff: its hierarchy and its loose source installations"""
+    return [root, *root.children_recursive, *loose_installations(root)]
 
 
 def _props(idb) -> dict:
@@ -1359,6 +1416,35 @@ def _roof_state(root) -> dict:
             walk(p)
     walk(inspect_building(root))
     return {k: sorted(v) for k, v in out.items()}
+
+
+def _surface_polygons(root, types=("RoofSurface", "WallSurface", "GroundSurface", "OuterCeilingSurface",
+                                     "OuterFloorSurface", "ClosureSurface")) -> list:
+    """Every polygon of the building's boundary surfaces as ``{"surface_id", "type", "face", "ring"}`` (ordered
+    corners, world metres): the input of ``finding_catalog.classify_surface_changes`` (roof policy "justified")."""
+    out = []
+    for _b, objs in _shells(root):
+        for o in objs:
+            stype = str(o.get("cgml3_feature") or "")
+            if o.type != 'MESH' or stype not in types:
+                continue
+            mw = o.matrix_world
+            vs = [tuple(mw @ v.co) for v in o.data.vertices]
+            gid, mats = _gid(o), o.data.materials
+            for p in o.data.polygons:
+                m = mats[p.material_index] if 0 <= p.material_index < len(mats) else None
+                out.append({"surface_id": gid, "type": stype, "face": p.index, "ring": [vs[i] for i in p.vertices],
+                            "polygon_id": str(m.get("gml_polygon_id") or "") if m else ""})
+    for o in loose_installations(root):  # installation surfaces are materials (B40): type from the material
+        mw, mats, gid = o.matrix_world, o.data.materials, _gid(o)
+        vs = [tuple(mw @ v.co) for v in o.data.vertices]
+        for p in o.data.polygons:
+            m = mats[p.material_index] if 0 <= p.material_index < len(mats) else None
+            st = str((m.get("SurfaceTyp") or m.get("surface_type") or "") if m else "")
+            out.append({"surface_id": gid, "type": f"BuildingInstallation:{st}", "face": p.index,
+                        "ring": [vs[i] for i in p.vertices],
+                        "polygon_id": str(m.get("gml_polygon_id") or "") if m else ""})
+    return out
 
 
 def _associations(root) -> dict:
@@ -1563,7 +1649,8 @@ def preview_geometry_repair(building_id, repair_code, tolerance=DEFAULT_TOLERANC
     roofs = _roof_state(root)
     shells = _shells(root)
     found, roof_hits = None, []
-    if code in ("GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED", "GE_S_SELF_INTERSECTION"):
+    if code in ("GE_P_NON_PLANAR", "GE_P_NON_PLANAR_SPLIT", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED",
+                "GE_S_SELF_INTERSECTION"):
         found = _count(code, shells, tolerance, angle_deg, _installations(root))
     if code == "GE_P_NON_PLANAR":
         roof_hits = [_gid(o) for _b, os_ in shells for o in os_ if _gid(o) in roofs and non_planar_faces(o, tolerance)]
@@ -1613,7 +1700,7 @@ def _sha256(path):
 @_command
 def request_targeted_repair(building_id, repair_code, approval=None, finding_code=None, citydoctor=False,
                             version="3.0", evidence_dir=None, protect_roofs=True, note="", mode="manual",
-                            workdir=None, source_path=None) -> dict:
+                            workdir=None, source_path=None, roof_policy=None) -> dict:
     """Run one repair procedure on one building under the knowledge base's rules; record the attempt as an incident
     and in the review queue (``geometry_review.jsonl``).
 
@@ -1628,13 +1715,20 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
     Both modes: City Modeler check before -> in-memory snapshot -> ``repair`` (City Modeler's own operation) ->
     measure official roofs (``protect_roofs``), building identity, window/door walls and the checks -> any violation
     restores the building exactly (``AUTO_REJECTED``). Returns ``decision`` (APPLIED, REJECTED, NEEDS_REVIEW, FAILED),
-    ``review_state`` and ``incident_id`` (= the attempt id)."""
+    ``review_state`` and ``incident_id`` (= the attempt id).
+
+    ``roof_policy`` (default ``"justified"`` in autonomous mode, ``"strict"`` in manual mode): ``strict`` rejects any
+    roof change; ``justified`` classifies every changed Roof/Wall/Ground polygon
+    (``finding_catalog.classify_surface_changes``): corrections of defective polygons within the limits
+    (JUSTIFIED_GEOMETRY_REPAIR) may stay, UNSUPPORTED_ARCHITECTURAL_CHANGE / UNEXPECTED_GEOMETRY_CHANGE roll back.
+    The full per-polygon record (original and corrected corners, moves, areas, normals) is in
+    ``evidence["surface_changes"]``."""
     import os
     from . import finding_catalog as fc
     _leave_edit_mode()
     root = _building(building_id)
     gid, code = _gid(root), str(repair_code or "").upper()
-    if code.startswith("GE_P_NON_PLANAR"):
+    if code.startswith("GE_P_NON_PLANAR") and code != "GE_P_NON_PLANAR_SPLIT":
         code = "GE_P_NON_PLANAR"
     attempt = fc.new_id()
     grant = _take_approval(approval, gid, code) if approval and mode == "manual" else None
@@ -1644,6 +1738,9 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
                                "this building and repair (text, reused, expired or for another repair)")
     workdir = os.path.abspath(workdir) if workdir else None
     src = os.path.abspath(source_path) if source_path else None
+    roof_policy = roof_policy or ("justified" if mode == "autonomous" else "strict")
+    if roof_policy not in ("strict", "justified"):
+        raise CommandError("BAD_ARGUMENT", f"roof_policy must be 'strict' or 'justified' (got {roof_policy!r})")
     if mode == "autonomous" and perm["allowed"]:
         if not workdir:
             perm["reasons"].append("autonomous repairs run on a working copy only: give workdir=<folder for versions>")
@@ -1657,7 +1754,8 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
     approval = f"{grant['via']} at {grant['granted']}" if grant else None
     kb = fc.match(finding_code) if finding_code else {"kb_id": None}
     base = {"building_id": gid, "repair": code, "repair_kb_id": (fc.repair_entry(code) or {}).get("kb_id"),
-            "finding_code": finding_code, "kb_id": kb["kb_id"], "mode": mode, "incident_id": attempt}
+            "finding_code": finding_code, "kb_id": kb["kb_id"], "mode": mode, "incident_id": attempt,
+            "roof_policy": roof_policy}
     who = "agent (autonomous)" if mode == "autonomous" else (approval or "manual call")
     shown = bpy.context.scene.get(LAST_VALIDATION_KEY)  # the findings list; put back unless the model changed
 
@@ -1692,6 +1790,7 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
     fc.review_event(attempt, "REPAIR_RUNNING", who, pid=os.getpid(), before_gml=ev.get("before_gml"),
                     source_path=src, **base)
     roofs, links, ident, snap = _roof_state(root), _associations(root), _identity(root), _snapshot(root)
+    polys = _surface_polygons(root) if roof_policy == "justified" else None
     try:
         rep = repair(gid, code, version=version)
         root = _building(gid)
@@ -1699,7 +1798,16 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
         if not rep["ok"]:
             problems.append(f"repair refused: {rep['error_code']} {rep['message']}")
         else:
-            ev["roof_check"] = fc.roof_changes(roofs, _roof_state(root)) if protect_roofs else ["not checked"]
+            if not protect_roofs:
+                ev["roof_check"] = ["not checked"]
+            elif roof_policy == "justified":
+                # a needle hole is narrower than 1 cm (KB-F-011); every other repair keeps the 5 mm needle width
+                cls = fc.classify_surface_changes(polys, _surface_polygons(root),
+                                                  {"sliver_m": 0.01} if code == "GE_P_NEEDLE_HOLE" else None)
+                ev["surface_changes"] = cls
+                ev["roof_check"] = [p for p in fc.surface_change_problems(cls)]
+            else:
+                ev["roof_check"] = fc.roof_changes(roofs, _roof_state(root))
             ev["association_check"] = fc.association_changes(links, _associations(root))
             ev["identity_check"] = fc.identity_changes(ident, _identity(root))
             problems += [p for p in ev["roof_check"] if p != "not checked"] + ev["association_check"] \
