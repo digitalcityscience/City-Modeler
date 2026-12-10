@@ -147,11 +147,12 @@ def repair_class(code: str) -> str:
     return "verified" if r["status"] == "verified" else "unverified"
 
 
-def permission(repair: str, approval: str | None = None) -> dict:
+def permission(repair: str, approved: bool = False) -> dict:
     """May ``request_targeted_repair`` run ``repair`` now? ``{"allowed", "decision", "reasons", "class"}``;
     ``decision`` is ``ALLOWED`` or ``NEEDS_REVIEW``. Unsafe/rejected/deprecated: never (a person uses the Blender
-    button knowingly). Diagnosis: always. Verified + auto_safe: without approval. Anything else: only with a
-    person's ``approval`` (who and why; it is written into the incident log)."""
+    button knowingly). Diagnosis: always. Verified + auto_safe: without approval. Anything else: only when
+    ``approved`` - a person confirmed it in a Blender dialog (``agent_api`` checks the one-time token; a text an
+    agent writes never counts)."""
     r, cls, reasons = repair_entry(repair), repair_class(repair), []
     if not r:
         reasons.append(f"{repair} is not a repair procedure of the knowledge base")
@@ -160,9 +161,10 @@ def permission(repair: str, approval: str | None = None) -> dict:
                                                                    for a in r["failed_approaches"])[:400])
     elif cls in ("diagnosis",) or (cls == "verified" and r["auto_safe"]):
         pass
-    elif not str(approval or "").strip():
-        reasons.append(f"{repair} is {r['status']} (not verified) and changes the model: a person must approve "
-                       "it (approval='<who>: <why>')")
+    elif not approved:
+        reasons.append(f"{repair} is {r['status']} (not verified) and changes the model: a person must approve it "
+                       "in Blender (bpy.ops.cgml.approve_repair('INVOKE_DEFAULT', building=..., repair=...) opens the "
+                       "dialog; only their OK grants it)")
     return {"allowed": not reasons, "decision": "NEEDS_REVIEW" if reasons else "ALLOWED", "reasons": reasons,
             "class": cls}
 
@@ -190,7 +192,8 @@ def guidance(code: str) -> dict:
     elif any(r["class"] == "unverified" for r in reps):
         r0 = next(r for r in reps if r["class"] == "unverified")
         nxt = (f"No verified repair. preview_geometry_repair(building, '{r0['repair']}'), check the preconditions, "
-               f"and ask a person to approve; or by hand: {e['manual'] or 'see the explanation'}")
+               f"and ask a person to approve it in the Approve Repair dialog; or by hand: "
+               f"{e['manual'] or 'see the explanation'}")
     else:
         nxt = f"No automatic repair is allowed. By hand with a person: {e['manual'] or 'document the finding'}"
     return {"match": m, "title": e["title"], "means": e["means"], "category": e["category"],

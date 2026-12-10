@@ -1300,6 +1300,30 @@ def place_city_furniture(source_gml_id, point, rotation_deg=0.0, function=None) 
 # The knowledge base explains and remembers; Blender/City Modeler measures and changes. Agents (MCP
 # execute_blender_code or a headless script) call these; the Edit > Geometry Findings panel calls the same ones.
 GUARD_ROUND = 6  # metres to 1 micrometre: any corner move of a protected roof counts
+APPROVAL_TTL_S = 900
+_APPROVALS: dict = {}  # one-time tokens; only the confirm dialogs (ops/validation.py) put one here
+
+
+def _grant_approval(building_id, repair_code, via) -> str:
+    """A person pressed OK in a confirm dialog (cgml.approve_repair / cgml.fix_finding): a one-time token for this
+    building and repair, valid APPROVAL_TTL_S seconds. Not an agent command: agents open the dialog instead.
+    Tests call it to stand in for the click."""
+    import datetime
+    import secrets
+    import time
+    tok = "APPROVAL-" + secrets.token_hex(16)
+    _APPROVALS[tok] = {"building": str(building_id), "repair": str(repair_code).upper(), "via": str(via),
+                       "expires": time.time() + APPROVAL_TTL_S,
+                       "granted": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+    return tok
+
+
+def _take_approval(token, gid, code):
+    """The grant behind ``token`` if it is a dialog token for exactly this building and repair and not expired
+    (used up either way), else None."""
+    import time
+    g = _APPROVALS.pop(token, None) if isinstance(token, str) else None
+    return g if g and g["building"] == gid and g["repair"] == code and g["expires"] >= time.time() else None
 
 
 def _hierarchy(root):
@@ -1563,7 +1587,9 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
                             version="3.0", evidence_dir=None, protect_roofs=True, note="") -> dict:
     """Run one repair procedure on one building under the knowledge base's rules, and record it as an incident.
 
-    1. ``permission``: unsafe/rejected/deprecated -> refused; not verified -> needs ``approval`` (a person: who, why).
+    1. ``permission``: unsafe/rejected/deprecated -> refused; not verified -> needs ``approval`` = the one-time token
+       of a confirm dialog a person pressed OK in (``cgml.approve_repair``, ``cgml.fix_finding``), for this building
+       and repair. Any other value (a name, "approved", an old token) is refused: an agent cannot approve itself.
     2. Check before (``validate``), keep the pre-repair state (and with ``evidence_dir`` write ``before.gml``).
     3. ``repair`` (City Modeler's own operation).
     4. Measure: official roofs unchanged (``protect_roofs``), no window/door changed wall, no check got worse.
@@ -1577,7 +1603,13 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
     gid, code = _gid(root), str(repair_code or "").upper()
     if code.startswith("GE_P_NON_PLANAR"):
         code = "GE_P_NON_PLANAR"
-    perm = fc.permission(code, approval)
+    grant = _take_approval(approval, gid, code) if approval else None
+    perm = fc.permission(code, approved=grant is not None)
+    if approval and grant is None and perm["decision"] == "NEEDS_REVIEW":
+        perm["reasons"].append("the approval given is not a valid one-time token of the Approve Repair dialog for "
+                               "this building and repair (text, reused, expired or for another repair)")
+    claimed = None if approval is None else str(approval)[:80]
+    approval = f"{grant['via']} at {grant['granted']}" if grant else None
     shown = bpy.context.scene.get(LAST_VALIDATION_KEY)  # the findings list; put back unless the model changed
 
     def done(ok, decision, message, err="", evidence=None, **extra):
@@ -1587,7 +1619,8 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
             else:
                 bpy.context.scene[LAST_VALIDATION_KEY] = shown
         inc = fc.record_incident(kind="repair", building_id=gid, finding_code=finding_code, repair=code,
-                                 decision=decision, approval=approval, raw={"permission": perm},
+                                 decision=decision, approval=approval,
+                                 raw={"permission": perm, "approval_given": claimed},
                                  evidence=evidence or {}, note=note or message)
         return result(ok, err, message, advice=None if ok else fc.error(err), decision=decision,
                       incident_id=inc["incident_id"], permission=perm, evidence=evidence or {}, **extra)

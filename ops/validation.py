@@ -565,6 +565,53 @@ class CGML_OT_kb_browse(Operator):
         return {'FINISHED'}
 
 
+def _confirmed_by_person(op) -> bool:
+    """True only when the operator ran through its confirm dialog in Blender's window (invoke, then OK). Called
+    without the dialog (EXEC_DEFAULT, a script, background Blender) nobody approved anything."""
+    if bpy.app.background or not getattr(op, "_asked", False):
+        op.report({'ERROR'}, "This repair needs a person's approval: run it with its dialog in Blender's window "
+                             "(bpy.ops.cgml.approve_repair('INVOKE_DEFAULT', ...)) and press OK; nothing changed")
+        return False
+    return True
+
+
+class CGML_OT_approve_repair(Operator):
+    """Approve one repair on one building (asked for by you or by an agent): shows what the knowledge base says and
+    runs it only when you press OK; official roofs and window/door walls stay guarded, the case is recorded"""
+    bl_idname = "cgml.approve_repair"
+    bl_label = "Approve Repair"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    building: bpy.props.StringProperty(name="Building")
+    repair: bpy.props.StringProperty(name="Repair")
+    finding_code: bpy.props.StringProperty(name="Finding")
+
+    def invoke(self, context, event):
+        from ..shared import agent_api
+        p = agent_api.preview_geometry_repair(self.building, self.repair)
+        if not p["ok"]:
+            self.report({'ERROR'}, f"{p['error_code']}: {p['message']}")
+            return {'CANCELLED'}
+        self._asked = True
+        text = p["message"] + ("; " + "; ".join(p["warnings"]) if p["warnings"] else "")
+        return context.window_manager.invoke_confirm(
+            self, event, title=f"Approve {self.repair} on {self.building}?", message=text[:400], confirm_text="Approve")
+
+    def execute(self, context):
+        import json
+        from ..shared import agent_api
+        if not _confirmed_by_person(self):
+            return {'CANCELLED'}
+        token = agent_api._grant_approval(self.building, self.repair, "Approve Repair dialog")
+        res = agent_api.request_targeted_repair(self.building, self.repair, approval=token,
+                                                finding_code=self.finding_code or None, version=_version(context))
+        # what an agent reads back after the person answered (it never sees the token)
+        context.scene["cgml_last_approved_repair"] = json.dumps(
+            {k: res.get(k) for k in ("ok", "error_code", "message", "decision", "incident_id")})
+        self.report({'INFO'} if res["ok"] else {'WARNING'}, f"{res['decision']}: {res['message'][:200]}")
+        return {'FINISHED'} if res["ok"] else {'CANCELLED'}
+
+
 class CGML_OT_fix_finding(Operator):
     """Repair this kind of finding on its building through the knowledge base: only a repair that is not unsafe,
     with you as the approving person; official roofs and window/door walls are guarded (a change to them is undone);
@@ -576,6 +623,7 @@ class CGML_OT_fix_finding(Operator):
     index: bpy.props.IntProperty(options={'HIDDEN'})
 
     def invoke(self, context, event):
+        self._asked = True  # execute grants an approval only after this dialog (a person pressed OK)
         return context.window_manager.invoke_confirm(
             self, event, title="Apply a repair that is not verified?",
             message="The knowledge base has no verified repair for this finding. You approve it; a change to an "
@@ -583,15 +631,17 @@ class CGML_OT_fix_finding(Operator):
 
     def execute(self, context):
         from ..shared import agent_api
+        if not _confirmed_by_person(self):
+            return {'CANCELLED'}
         rows = last_rows(context.scene) or []
         if not 0 <= self.index < len(rows) or rows[self.index]["code"] not in FIXES:
             self.report({'WARNING'}, "Run Check Geometry again: the list is out of date")
             return {'CANCELLED'}
         row = rows[self.index]
         checked = list(json.loads(context.scene[agent_api.LAST_VALIDATION_KEY])["buildings"])
+        token = agent_api._grant_approval(row["building"], FIXES[row["code"]], "Fix Finding dialog")
         res = agent_api.request_targeted_repair(row["building"], FIXES[row["code"]], finding_code=row["code"],
-                                                approval="Blender UI: the user pressed Fix Finding",
-                                                version=_version(context))
+                                                approval=token, version=_version(context))
         if not res["ok"]:
             _refused(self, res)
             return {'CANCELLED'}
@@ -607,7 +657,7 @@ class CGML_OT_fix_finding(Operator):
 
 
 classes = (*classes, CGML_OT_show_finding, CGML_OT_clear_findings, CGML_OT_explain_finding, CGML_OT_report_problem,
-           CGML_OT_fix_finding, CGML_OT_record_incident, CGML_OT_kb_browse)
+           CGML_OT_fix_finding, CGML_OT_record_incident, CGML_OT_kb_browse, CGML_OT_approve_repair)
 
 
 def _draw_findings():

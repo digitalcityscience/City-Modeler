@@ -104,15 +104,17 @@ def test_match_known_alias_similar_unknown():
 # T05: a documented unsafe repair is flagged, never a routine fix, even with an approval
 def test_t05_unsafe_repair_needs_review_even_with_approval():
     for code in ("SE_BS_UNFRAGMENTED", "CGML_FILLING_RELINK", "REPAIR_ALL"):
-        p = fc.permission(code, approval="someone: please")
+        p = fc.permission(code, approved=True)
         assert not p["allowed"] and p["decision"] == "NEEDS_REVIEW" and p["class"] == "unsafe", code
 
 
 def test_unverified_needs_a_person_diagnosis_does_not():
     assert fc.permission("GE_P_NON_PLANAR")["decision"] == "NEEDS_REVIEW"
-    assert fc.permission("GE_P_NON_PLANAR", approval="test person: fixture")["allowed"]
+    assert fc.permission("GE_P_NON_PLANAR", approved=True)["allowed"]  # approved = a dialog token checked by agent_api
     assert fc.permission("GE_S_SELF_INTERSECTION")["allowed"]
-    assert not fc.permission("MAKE_IT_NICE", approval="x")["allowed"]
+    assert not fc.permission("MAKE_IT_NICE", approved=True)["allowed"]
+    with pytest.raises(TypeError):  # a text approval is no longer accepted at all
+        fc.permission("GE_P_NON_PLANAR", approval="the user said yes")
 
 
 # T06: an unknown finding gives a candidate incident, never an invented repair

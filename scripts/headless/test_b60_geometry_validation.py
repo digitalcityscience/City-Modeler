@@ -164,7 +164,8 @@ def main():
     # fix from the list while the row press left Edit Mode on (an edit mesh used to be skipped
     # while its neighbours moved: 122 open edges). Since the knowledge base (KB-R-001) Fix goes through
     # request_targeted_repair: these 3 non-planar polygons are official LGV roof polygons, so Flatten is
-    # rejected and the building put back; the rows stay and every shell stays closed.
+    # rejected and the building put back; the rows stay and every shell stays closed. Fix itself only acts after a
+    # person pressed OK in its dialog: run from a script it does nothing.
     val = import_module(ADDON + ".ops.validation")
     fixable = [i for i, r in enumerate(val.last_rows(bpy.context.scene) or []) if r["code"] in val.FIXES]
     roofs_before = {g: API._roof_state(API.find_object(g)) for g in res["buildings"]}
@@ -176,9 +177,15 @@ def main():
         msg = str(e)
     import json
     last = json.loads(bpy.context.scene[API.LAST_VALIDATION_KEY])["buildings"]
-    check("findings panel: Fix from Edit Mode on an official roof is rejected and undone (roof guard)",
-          "REPAIR_REJECTED" in msg and bpy.context.mode == 'OBJECT'
+    check("findings panel: Fix run by a script (no dialog, no person) is refused, the roof unchanged",
+          "needs a person" in msg
           and {g: API._roof_state(API.find_object(g)) for g in res["buildings"]} == roofs_before, msg[:160])
+    # the person's OK (test stand-in) reaches the roof guard: rejected and undone
+    gid0 = val.last_rows(bpy.context.scene)[fixable[0]]["building"]
+    r = API.request_targeted_repair(gid0, "GE_P_NON_PLANAR", approval=API._grant_approval(gid0, "GE_P_NON_PLANAR", "test"))
+    check("findings panel: approved Flatten on an official roof is rejected and undone (roof guard)",
+          r["decision"] == "REJECTED" and bpy.context.mode == 'OBJECT'
+          and {g: API._roof_state(API.find_object(g)) for g in res["buildings"]} == roofs_before, r["message"][:160])
     check("findings panel: the 3 rows stay, all shells closed",
           len(val.last_rows(bpy.context.scene)) == 3 and len(last) == 3 and all(b["closed"] for b in last.values()),
           str(val.last_rows(bpy.context.scene)))

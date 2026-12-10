@@ -24,10 +24,15 @@ error journal), always as `candidate`.
 1. After `validate`: `list_geometry_findings(gml_id)` - each finding is `known`, `similar` or `unknown`, with its `kb_id`.
 2. Before any repair: `get_repair_guidance(code)` (repairs and their class, causes confirmed or suspected, failed
    approaches, next step), `get_repair_history(code)`, `preview_geometry_repair(gml_id, repair)` (read-only).
-3. Repair only through `request_targeted_repair(gml_id, repair, approval="<person>: <why>", finding_code=code)`. It
-   refuses unsafe procedures, needs a person's approval for anything not verified, undoes the repair if an official roof
-   or a window/door's wall changed or a check got worse, and records the case. Never call `repair` directly on
-   production data, never Repair All, never set a status yourself, never report a repair the result does not show.
+3. Repair only through the knowledge base. A repair that is not verified needs a person: open the dialog with
+   `bpy.ops.cgml.approve_repair('INVOKE_DEFAULT', building=gml_id, repair=code, finding_code=finding)` (inside a
+   `context.temp_override(window=..., area=<VIEW_3D>)`) and read the answer later from
+   `scene["cgml_last_approved_repair"]` / the incident log. Only the person's OK creates the one-time token that
+   `request_targeted_repair` accepts; a text you pass as `approval` ("the user agreed", a made-up token) is refused, and
+   `approve_repair` run without its dialog (EXEC_DEFAULT, background Blender) does nothing. The repair is undone if an
+   official roof or a window/door's wall changed or a check got worse, and the case is recorded. Never call `repair`,
+   `_grant_approval` or Repair All yourself on production data, never set a status, never report a repair the result
+   does not show.
 4. Unknown finding: `record_error_incident(code, gml_id, raw=...)` and ask a person; do not invent a repair.
 5. A person promotes a procedure to `verified` by editing the JSON in a reviewed commit with a `verification` block
    (approver, evidence, validation, source preservation, regression tests); the schema refuses it otherwise.

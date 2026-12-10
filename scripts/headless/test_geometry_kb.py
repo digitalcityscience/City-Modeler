@@ -12,6 +12,8 @@ back to a source file). Acceptance ids of the KB task:
 - T09 a repair that moves a window to another wall (fault injected like CM-017) is rejected and undone
 - T11 the case ids in the findings list are the catalog's
 - T12 incidents are in the log file and read back
+- AUTH an agent-written approval text, a forged/reused/expired token, a token for another building or repair, and
+  the Approve Repair / Fix operators run without their dialog cannot authorize a repair
 
 Usage: blender -b --python-exit-code 1 --python scripts/headless/test_geometry_kb.py
 (sets CITY_MODELER_INCIDENTS to a temp file, so the user's incident log is not touched)
@@ -35,7 +37,12 @@ from test_b24_header_tool_strip import check, FAILURES  # noqa: E402
 BD = os.environ.get("CITY_MODELER_SAMPLES") or os.path.expanduser("~/Desktop/blender_test_files/buildings")
 TMP = tempfile.mkdtemp(prefix="kb_")
 os.environ["CITY_MODELER_INCIDENTS"] = os.path.join(TMP, "incidents.jsonl")
-APPROVAL = "test fixture: approved by the test author for a disposable building"
+AGENT_TEXT = "approved by the user for this disposable building"  # what an agent might write
+
+
+def person_ok(api, gid, code):
+    """stands in for a person pressing OK in the Approve Repair dialog (the GUI test presses it for real)"""
+    return api._grant_approval(gid, code, "test: Approve Repair dialog")
 
 
 def clear():
@@ -99,12 +106,46 @@ def main():
     # ---- T05: unsafe repair refused, nothing changes
     root = api.find_object(bid)
     st = object_state(root)
-    r = api.request_targeted_repair(bid, "SE_BS_UNFRAGMENTED", approval=APPROVAL)
+    r = api.request_targeted_repair(bid, "SE_BS_UNFRAGMENTED", approval=person_ok(api, bid, "SE_BS_UNFRAGMENTED"))
     check("T05 Split Bent Surfaces -> NEEDS_REVIEW", not r["ok"] and r["decision"] == "NEEDS_REVIEW"
           and r["error_code"] == "REPAIR_NEEDS_REVIEW", r["message"][:120])
     check("T05 nothing changed", object_state(root) == st)
     r = api.request_targeted_repair(bid, "GE_S_NOT_CLOSED")
     check("unverified repair without approval -> NEEDS_REVIEW", r["decision"] == "NEEDS_REVIEW")
+
+    # ---- AUTH: an agent cannot approve a geometry-changing repair itself
+    st = object_state(root)
+    for text in (AGENT_TEXT, "APPROVAL-" + "0" * 32, "true", "admin: yes"):
+        r = api.request_targeted_repair(bid, "GE_S_NOT_CLOSED", approval=text)
+        check(f"AUTH text approval {text[:24]!r} -> NEEDS_REVIEW", not r["ok"] and r["decision"] == "NEEDS_REVIEW"
+              and any("not a valid one-time token" in x for x in r["permission"]["reasons"]), r["message"][:120])
+    tok = person_ok(api, bid, "GE_P_NON_PLANAR")
+    r = api.request_targeted_repair(bid, "GE_S_NOT_CLOSED", approval=tok)
+    check("AUTH token for another repair -> NEEDS_REVIEW", r["decision"] == "NEEDS_REVIEW")
+    r = api.request_targeted_repair(bid, "GE_P_NON_PLANAR", approval=tok)
+    check("AUTH a token works once only (used up by the refused call)", r["decision"] == "NEEDS_REVIEW")
+    tok = person_ok(api, "SOME_OTHER_BUILDING", "GE_S_NOT_CLOSED")
+    r = api.request_targeted_repair(bid, "GE_S_NOT_CLOSED", approval=tok)
+    check("AUTH token for another building -> NEEDS_REVIEW", r["decision"] == "NEEDS_REVIEW")
+    tok = person_ok(api, bid, "GE_S_NOT_CLOSED")
+    api._APPROVALS[tok]["expires"] = 0
+    r = api.request_targeted_repair(bid, "GE_S_NOT_CLOSED", approval=tok)
+    check("AUTH expired token -> NEEDS_REVIEW", r["decision"] == "NEEDS_REVIEW")
+    for op, kw in ((bpy.ops.cgml.approve_repair, {"building": bid, "repair": "GE_S_NOT_CLOSED"}),
+                   (bpy.ops.cgml.fix_finding, {"index": 0})):
+        try:
+            res, msg = op('EXEC_DEFAULT', **kw), ""
+        except RuntimeError as e:
+            res, msg = None, str(e)
+        check(f"AUTH {op.idname_py()} without its dialog is refused", res is None and "needs a person" in msg, msg[:120])
+    inc = [x for x in fc.incidents() if x["building_id"] == bid and x["kind"] == "repair"]
+    now = object_state(root)
+    check("AUTH nothing changed in the building", now == st,
+          str([(k, st.get(k, "-")[:2], now.get(k, "-")[:2]) for k in set(st) | set(now) if st.get(k) != now.get(k)])[:300])
+    check("AUTH no APPLIED incident, agent text never recorded as approval",
+          not any(x["decision"] == "APPLIED" for x in inc)
+          and all(x["approval"] is None or x["approval"].startswith("test: Approve Repair dialog") for x in inc),
+          str([(x["decision"], x["approval"]) for x in inc]))
 
     # ---- T06: unknown finding
     r = api.find_known_error("XX_UNKNOWN_FINDING")
@@ -130,7 +171,8 @@ def main():
         return api.result(True, message="moved a window", changed=[win["gml_id"]], before=1, after=0)
     api.repair = bad_repair
     try:
-        r = api.request_targeted_repair(bid, "GE_S_NOT_CLOSED", approval=APPROVAL, finding_code="GE_S_NOT_CLOSED")
+        r = api.request_targeted_repair(bid, "GE_S_NOT_CLOSED", approval=person_ok(api, bid, "GE_S_NOT_CLOSED"),
+                                        finding_code="GE_S_NOT_CLOSED")
     finally:
         api.repair = real_repair
     check("T09 window moved to another wall -> REJECTED", not r["ok"] and r["decision"] == "REJECTED"
@@ -160,9 +202,10 @@ def main():
           p["ok"] and p["found"] >= 1 and p["permission"]["decision"] == "NEEDS_REVIEW" and not p["roof_polygons_in_reach"],
           p["message"])
     ev_dir = os.path.join(TMP, "t07")
-    r = api.request_targeted_repair(bid, "GE_S_NOT_CLOSED", approval=APPROVAL, finding_code="GE_S_NOT_CLOSED",
-                                    evidence_dir=ev_dir)
-    check("T07 approved weld APPLIED", r["ok"] and r["decision"] == "APPLIED", r["message"][:200])
+    r = api.request_targeted_repair(bid, "GE_S_NOT_CLOSED", approval=person_ok(api, bid, "GE_S_NOT_CLOSED"),
+                                    finding_code="GE_S_NOT_CLOSED", evidence_dir=ev_dir)
+    check("T07 approved weld APPLIED, the incident names the dialog", r["ok"] and r["decision"] == "APPLIED"
+          and fc.incidents()[-1]["approval"].startswith("test: Approve Repair dialog"), r["message"][:200])
     ev = r["evidence"]
     check("T07 evidence: before/after counts, geometry diff, before/after GML",
           ev["before"].get("CityModeler:CGML_SHELL_OPEN") and not ev["after"]
@@ -181,7 +224,7 @@ def main():
     check("T08 preview names the roof in reach", p["roof_polygons_in_reach"], p["message"])
     root = api.find_object(gid)
     st = object_state(root)
-    r = api.request_targeted_repair(gid, "GE_P_NON_PLANAR", approval=APPROVAL,
+    r = api.request_targeted_repair(gid, "GE_P_NON_PLANAR", approval=person_ok(api, gid, "GE_P_NON_PLANAR"),
                                     finding_code="GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE")
     check("T08 flatten of an official roof -> REJECTED", not r["ok"] and r["decision"] == "REJECTED"
           and any(x.startswith("roof ") for x in r["problems"]), str(r.get("problems"))[:200])
