@@ -14,6 +14,27 @@ an MCP client) that calls it.
 - What you cannot repair goes into the building's error file: `agent_api.findings_file(gml_id, path)` (every finding,
   where it is, `auto` or `operator`). Do not leave a building with unexplained findings.
 
+## Geometry error knowledge base (finding_catalog.json v2)
+City Modeler constructs, measures and validates geometry; you select and invoke. `shared/finding_catalog.json` is the
+one knowledge base (schema `shared/finding_catalog.schema.json`): findings, repair procedures with a status
+(`candidate`, `investigating`, `verified`, `rejected`, `deprecated`, `unsafe`) and earlier incidents with evidence.
+Only `verified` is an approved repair method. New cases go to the incident log (`geometry_incidents.jsonl` next to the
+error journal), always as `candidate`.
+
+1. After `validate`: `list_geometry_findings(gml_id)` - each finding is `known`, `similar` or `unknown`, with its `kb_id`.
+2. Before any repair: `get_repair_guidance(code)` (repairs and their class, causes confirmed or suspected, failed
+   approaches, next step), `get_repair_history(code)`, `preview_geometry_repair(gml_id, repair)` (read-only).
+3. Repair only through `request_targeted_repair(gml_id, repair, approval="<person>: <why>", finding_code=code)`. It
+   refuses unsafe procedures, needs a person's approval for anything not verified, undoes the repair if an official roof
+   or a window/door's wall changed or a check got worse, and records the case. Never call `repair` directly on
+   production data, never Repair All, never set a status yourself, never report a repair the result does not show.
+4. Unknown finding: `record_error_incident(code, gml_id, raw=...)` and ask a person; do not invent a repair.
+5. A person promotes a procedure to `verified` by editing the JSON in a reviewed commit with a `verification` block
+   (approver, evidence, validation, source preservation, regression tests); the schema refuses it otherwise.
+
+Tests: `scripts/tests/unit/test_geometry_kb.py` (no Blender; needs jsonschema), `scripts/headless/test_geometry_kb.py`,
+`scripts/headless/test_geometry_kb_ui.py` (needs a window).
+
 ## When a command fails: record, then fix or report
 Every failed command is already written to the error journal (`agent_api.errors()`; file
 `<Blender config>/city_modeler/error_journal.jsonl`). The failed result carries `journal`: `signature`, `known`, `count`

@@ -1,5 +1,17 @@
 {
+  "schema": "city-modeler-finding-catalog/2",
   "about": "What each geometry finding means, where it usually comes from, and what repairs it. 'repair' is an agent_api.repair code (the wrench button in Edit > Geometry Findings, or Repair All); 'manual' is what to do in Blender when no button does it. Errors: what a refused repair or export means. Read by shared/finding_catalog.py.",
+  "lifecycle": {
+    "statuses": ["candidate", "investigating", "verified", "rejected", "deprecated", "unsafe"],
+    "rules": [
+      "Only a repair with status 'verified' is an approved repair method; every other status is guidance only.",
+      "'verified' needs a 'verification' block: reproducible diagnostic evidence, before/after geometry comparison, validation results, a source-preservation check, regression tests and the name of the human who approved it. The schema (finding_catalog.schema.json) refuses 'verified' without it.",
+      "Agents and the agent_api never change a status. They append candidate incidents (agent_api.record_error_incident, request_targeted_repair). A person promotes an entry by editing this file in a reviewed commit.",
+      "One incident never makes a general rule: an incident links to a finding code; a repair's status changes only after the evidence above.",
+      "'unsafe': known to have damaged geometry or semantics; request_targeted_repair refuses it (NEEDS_REVIEW). The Blender buttons still exist for a person who knows the case."
+    ],
+    "migration_from_1": "Version 1 had 'findings' (title, means, cause, repair, button, manual) and 'errors'. Version 2 keeps every version-1 field unchanged and adds: per finding kb_id, validator, category, symptoms, root_causes, match, citygml, status, incidents; the sections 'repairs' (procedures with status, safety and failed approaches) and 'incidents' (evidence-backed historical cases). Readers of version 1 keep working."
+  },
   "findings": {
     "GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE": {
       "title": "Not planar",
@@ -7,7 +19,20 @@
       "cause": "Source data rounded per corner, or a roof/wall drawn through corners at different heights.",
       "repair": "GE_P_NON_PLANAR",
       "button": "Flatten (wrench) / Repair All",
-      "manual": "Bent more than 5 cm: Redraw Broken Faces draws it again as planar pieces. By hand: select the face, Mesh > Clean Up > Split Non-Planar Faces."
+      "manual": "Bent more than 5 cm: Redraw Broken Faces draws it again as planar pieces. By hand: select the face, Mesh > Clean Up > Split Non-Planar Faces.",
+      "kb_id": "KB-F-001",
+      "validator": "both",
+      "category": "planarity",
+      "symptoms": ["City Modeler check row 'Not planar' with a value in mm", "CityDoctor GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE / _NORMALS_DEVIATION"],
+      "root_causes": [
+        {"cause": "Official source polygons rounded per corner (LGV LoD3).", "confirmed": true, "evidence": ["CM-020"]},
+        {"cause": "An earlier Flatten moved a shared corner and bent the neighbours.", "confirmed": true, "evidence": ["CM-016"]}
+      ],
+      "match": {"aliases": ["GE_P_NON_PLANAR_POLYGON_NORMALS_DEVIATION", "GE_P_NON_PLANAR"], "conditions": ["a polygon corner is farther from the best-fit plane than the tolerance"]},
+      "citygml": "gml:Polygon of any thematic surface; on RoofSurface the official roof is protected (do not flatten it to silence the warning).",
+      "repairs": ["GE_P_NON_PLANAR", "GE_REDRAW"],
+      "status": "investigating",
+      "incidents": ["CM-016", "CM-020"]
     },
     "GE_R_SELF_INTERSECTION": {
       "title": "Ring crosses itself",
@@ -15,7 +40,20 @@
       "cause": "Needle polygons left between two surfaces, or a closure polygon thinner than a few mm.",
       "repair": "GE_REDRAW",
       "button": "Redraw Broken Faces",
-      "manual": "Delete the needle face, then Weld T-Junctions; a real crossing: split the face at the crossing (Knife) into two faces."
+      "manual": "Delete the needle face, then Weld T-Junctions; a real crossing: split the face at the crossing (Knife) into two faces.",
+      "kb_id": "KB-F-002",
+      "validator": "both",
+      "category": "ring",
+      "symptoms": ["thin sliver faces between two surfaces", "CityDoctor Unknown_error with C_GE_R_SELF_INTERSECTION"],
+      "root_causes": [
+        {"cause": "Needle strips in the source (2 mm x 40 cm triangles on LGV LoD3).", "confirmed": true, "evidence": ["CM-021"]},
+        {"cause": "Thin closure polygons written by Close Open Shell.", "confirmed": true, "evidence": ["CM-015"]}
+      ],
+      "match": {"aliases": [], "conditions": ["a ring touches or crosses itself"]},
+      "citygml": "gml:LinearRing of a gml:Polygon.",
+      "repairs": ["GE_REDRAW"],
+      "status": "investigating",
+      "incidents": ["CM-015", "CM-021"]
     },
     "GE_S_NOT_CLOSED": {
       "title": "Shell not closed",
@@ -23,7 +61,21 @@
       "cause": "A missing surface (roof part, ground, under a balcony), corners a few mm apart, or a corner lying inside a neighbour's edge (T-junction).",
       "repair": "GE_S_NOT_CLOSED_FILL",
       "button": "Close Open Shell / Repair All",
-      "manual": "If it stays open: the rest are edges used twice in one direction (overlapping or flipped polygons). Select the open edges (show the finding), delete the overlapping face, Flip the reversed one, then Close Open Shell."
+      "manual": "If it stays open: the rest are edges used twice in one direction (overlapping or flipped polygons). Select the open edges (show the finding), delete the overlapping face, Flip the reversed one, then Close Open Shell.",
+      "kb_id": "KB-F-003",
+      "validator": "both",
+      "category": "shell",
+      "symptoms": ["yellow open edges in the viewport", "building written without gml:Solid (CGML_SHELL_OPEN)"],
+      "root_causes": [
+        {"cause": "Window/door corners written 1e-8..1e-5 m off the wall-hole corners.", "confirmed": true, "evidence": ["CM-013", "CM-018"]},
+        {"cause": "T-junctions: a corner lies inside a neighbour's edge.", "confirmed": true, "evidence": ["CM-014"]},
+        {"cause": "The official source is already open (missing surfaces).", "confirmed": true, "evidence": ["CM-015"]}
+      ],
+      "match": {"aliases": ["CGML_SHELL_OPEN"], "conditions": ["an edge of the shell is used by exactly one polygon"]},
+      "citygml": "gml:Solid / gml:CompositeSurface of bldg:Building lod2Solid/lod3Solid; ClosureSurface is the CityGML way to close a virtual opening.",
+      "repairs": ["GE_S_NOT_CLOSED", "GE_S_NOT_CLOSED_FILL", "GE_REDRAW"],
+      "status": "investigating",
+      "incidents": ["CM-013", "CM-014", "CM-015", "CM-018"]
     },
     "CGML_SHELL_OPEN": {
       "title": "Shell open (no solid)",
@@ -31,7 +83,17 @@
       "cause": "As for 'Shell not closed'.",
       "repair": "GE_S_NOT_CLOSED_FILL",
       "button": "Close Open Shell",
-      "manual": "As for 'Shell not closed'."
+      "manual": "As for 'Shell not closed'.",
+      "kb_id": "KB-F-004",
+      "validator": "CityModeler",
+      "category": "shell",
+      "symptoms": ["export without gml:Solid"],
+      "root_causes": [{"cause": "See GE_S_NOT_CLOSED.", "confirmed": true, "evidence": ["CM-013"]}],
+      "match": {"aliases": ["GE_S_NOT_CLOSED"], "conditions": ["writer found the shell open"]},
+      "citygml": "bldg:Building without lod3Solid.",
+      "repairs": ["GE_S_NOT_CLOSED", "GE_S_NOT_CLOSED_FILL"],
+      "status": "investigating",
+      "incidents": ["CM-013"]
     },
     "CGML_FILLING_WITHOUT_HOLE": {
       "title": "Window/door without hole",
@@ -39,7 +101,19 @@
       "cause": "Mostly a stale link: the wall was split (Split Bent Surfaces) and the window's material still names the old wall, so the writer puts it there; a file written that way imports the window into the wrong wall. Else the opening was moved or the wall redrawn after the hole was cut.",
       "repair": "CGML_FILLING_RELINK",
       "button": "Relink Openings",
-      "manual": "If it stays: delete the opening and place it again with the facade tools (Add Opening), so the wall gets its hole."
+      "manual": "If it stays: delete the opening and place it again with the facade tools (Add Opening), so the wall gets its hole.",
+      "kb_id": "KB-F-005",
+      "validator": "CityModeler",
+      "category": "openings",
+      "symptoms": ["window/door polygon not inside any gml:interior ring of its wall", "CityDoctor 3.17 does NOT report it (it ignores CityGML 3.0 fillings)"],
+      "root_causes": [
+        {"cause": "Split Bent Surfaces moved the window object to the new wall but its material kept the old wall id.", "confirmed": true, "evidence": ["CM-017"]}
+      ],
+      "match": {"aliases": [], "conditions": ["a con:fillingSurface polygon is not inside a hole of the wall that holds the opening"]},
+      "citygml": "con:Window / con:Door filling of a bldg:WallSurface opening; the wall needs the matching gml:interior ring.",
+      "repairs": ["CGML_FILLING_RELINK"],
+      "status": "investigating",
+      "incidents": ["CM-017", "CM-018"]
     },
     "SE_BS_UNFRAGMENTED": {
       "title": "Bent surface",
@@ -47,7 +121,17 @@
       "cause": "Source data grouped several roof or wall faces under one surface id.",
       "repair": "SE_BS_UNFRAGMENTED",
       "button": "Split Bent Surfaces / Repair All",
-      "manual": null
+      "manual": null,
+      "kb_id": "KB-F-006",
+      "validator": "CityDoctor",
+      "category": "semantics",
+      "symptoms": ["one surface id with polygons in several directions"],
+      "root_causes": [{"cause": "The official source groups several faces under one surface id.", "confirmed": true, "evidence": ["CM-017"]}],
+      "match": {"aliases": [], "conditions": ["polygon normals of one thematic surface differ by more than angle_deg"]},
+      "citygml": "bldg:WallSurface / bldg:RoofSurface identity (gml:id); splitting creates new surface ids.",
+      "repairs": ["SE_BS_UNFRAGMENTED"],
+      "status": "investigating",
+      "incidents": ["CM-017"]
     },
     "GE_S_SELF_INTERSECTION": {
       "title": "Polygons cross each other",
@@ -55,7 +139,17 @@
       "cause": "A surface pushed through its neighbour, or two parts drawn on top of each other.",
       "repair": null,
       "button": "Find Self-Intersections (lists the pairs)",
-      "manual": "Find Self-Intersections names the two polygons. In Edit Mode move the corner that pokes through back to the neighbour's plane, or delete one of the overlapping faces and Close Open Shell."
+      "manual": "Find Self-Intersections names the two polygons. In Edit Mode move the corner that pokes through back to the neighbour's plane, or delete one of the overlapping faces and Close Open Shell.",
+      "kb_id": "KB-F-007",
+      "validator": "both",
+      "category": "shell",
+      "symptoms": ["CityDoctor GE_S_SELF_INTERSECTION; rises when previously open shells get closed (they are tested only once closed)"],
+      "root_causes": [{"cause": "Overlapping parts in the source.", "confirmed": false, "evidence": []}],
+      "match": {"aliases": [], "conditions": ["two polygons of one shell intersect beyond a shared edge"]},
+      "citygml": "gml:Solid exterior shell.",
+      "repairs": ["GE_S_SELF_INTERSECTION"],
+      "status": "investigating",
+      "incidents": []
     },
     "GE_S_NON_MANIFOLD_EDGE": {
       "title": "Edge with more than two polygons",
@@ -63,7 +157,17 @@
       "cause": "An inner wall or a second surface drawn inside the volume, or two parts touching along a line.",
       "repair": null,
       "button": null,
-      "manual": "Select > Select All by Trait > Non Manifold shows it. Delete the inner face; if two building parts touch, make them separate BuildingParts."
+      "manual": "Select > Select All by Trait > Non Manifold shows it. Delete the inner face; if two building parts touch, make them separate BuildingParts.",
+      "kb_id": "KB-F-008",
+      "validator": "CityDoctor",
+      "category": "shell",
+      "symptoms": ["Select All by Trait > Non Manifold selects inner edges"],
+      "root_causes": [{"cause": "Inner faces or parts touching along a line.", "confirmed": false, "evidence": []}],
+      "match": {"aliases": [], "conditions": ["an edge is used by three or more polygons"]},
+      "citygml": "gml:Solid exterior shell.",
+      "repairs": [],
+      "status": "candidate",
+      "incidents": []
     },
     "GE_S_NON_MANIFOLD_VERTEX": {
       "title": "Corner joins two volumes",
@@ -71,7 +175,17 @@
       "cause": "Two blocks touching at one corner.",
       "repair": null,
       "button": null,
-      "manual": "Split the building into BuildingParts, or move one corner a few cm so the blocks share an edge or nothing."
+      "manual": "Split the building into BuildingParts, or move one corner a few cm so the blocks share an edge or nothing.",
+      "kb_id": "KB-F-009",
+      "validator": "CityDoctor",
+      "category": "shell",
+      "symptoms": [],
+      "root_causes": [{"cause": "Two blocks touching at one corner.", "confirmed": false, "evidence": []}],
+      "match": {"aliases": [], "conditions": ["a vertex joins two otherwise separate polygon fans"]},
+      "citygml": "gml:Solid exterior shell; BuildingPart.",
+      "repairs": [],
+      "status": "candidate",
+      "incidents": []
     },
     "GE_S_MULTIPLE_CONNECTED_COMPONENTS": {
       "title": "Shell in several pieces",
@@ -79,7 +193,17 @@
       "cause": "A detached part (chimney, dormer, superstructure) inside the same solid.",
       "repair": null,
       "button": null,
-      "manual": "Select Linked (L) on the loose piece and move it into its own BuildingPart or BuildingInstallation."
+      "manual": "Select Linked (L) on the loose piece and move it into its own BuildingPart or BuildingInstallation.",
+      "kb_id": "KB-F-010",
+      "validator": "CityDoctor",
+      "category": "shell",
+      "symptoms": [],
+      "root_causes": [{"cause": "Detached superstructure in the same solid.", "confirmed": false, "evidence": []}],
+      "match": {"aliases": [], "conditions": ["the solid's polygons form more than one connected component"]},
+      "citygml": "bldg:BuildingPart / bldg:BuildingInstallation.",
+      "repairs": [],
+      "status": "candidate",
+      "incidents": []
     },
     "GE_P_INTERIOR_DISCONNECTED": {
       "title": "Holes touch",
@@ -87,7 +211,20 @@
       "cause": "Windows placed edge to edge or on the wall's border.",
       "repair": null,
       "button": null,
-      "manual": "Move or shrink one of the openings so a strip of wall stays between them. A hole narrower than 1 cm running along the outline (LGV LoD3 roofs: the seam between a mansard face and a dormer cheek) is not an opening: delete the hole face, then Weld T-Junctions."
+      "manual": "Move or shrink one of the openings so a strip of wall stays between them. A hole narrower than 1 cm running along the outline (LGV LoD3 roofs: the seam between a mansard face and a dormer cheek) is not an opening: delete the hole face, then Weld T-Junctions.",
+      "kb_id": "KB-F-011",
+      "validator": "CityDoctor",
+      "category": "ring",
+      "symptoms": ["needle holes 1-8 mm wide along a mansard roof outline"],
+      "root_causes": [
+        {"cause": "Needle hole in an official LGV roof (seam between mansard face and dormer cheek).", "confirmed": true, "evidence": ["CM-021"]},
+        {"cause": "Openings placed edge to edge.", "confirmed": false, "evidence": []}
+      ],
+      "match": {"aliases": [], "conditions": ["an interior ring touches another ring or the exterior"]},
+      "citygml": "gml:Polygon interior rings; on a RoofSurface the hole is part of the official roof (manual change needs approval).",
+      "repairs": [],
+      "status": "investigating",
+      "incidents": ["CM-021"]
     },
     "GE_P_INTERSECTING_RINGS": {
       "title": "Holes cross",
@@ -95,7 +232,17 @@
       "cause": "Two openings overlap.",
       "repair": null,
       "button": null,
-      "manual": "Delete one of the overlapping openings."
+      "manual": "Delete one of the overlapping openings.",
+      "kb_id": "KB-F-012",
+      "validator": "CityDoctor",
+      "category": "openings",
+      "symptoms": ["appeared 0 -> 10 polygons after rule-placed windows (CM-013 audit)"],
+      "root_causes": [{"cause": "Overlapping openings.", "confirmed": false, "evidence": ["CM-013"]}],
+      "match": {"aliases": [], "conditions": ["two rings of one polygon intersect"]},
+      "citygml": "gml:Polygon interior rings of a WallSurface.",
+      "repairs": [],
+      "status": "candidate",
+      "incidents": ["CM-013"]
     },
     "GE_R_CONSECUTIVE_POINTS_SAME": {
       "title": "Repeated corner",
@@ -103,7 +250,17 @@
       "cause": "Corners merged by a weld or a snap.",
       "repair": "GE_REDRAW",
       "button": "Redraw Broken Faces",
-      "manual": "Mesh > Clean Up > Merge by Distance on that surface."
+      "manual": "Mesh > Clean Up > Merge by Distance on that surface.",
+      "kb_id": "KB-F-013",
+      "validator": "CityDoctor",
+      "category": "ring",
+      "symptoms": [],
+      "root_causes": [{"cause": "Corners merged by a weld or snap.", "confirmed": false, "evidence": []}],
+      "match": {"aliases": [], "conditions": ["two consecutive ring corners coincide"]},
+      "citygml": "gml:LinearRing.",
+      "repairs": ["GE_REDRAW"],
+      "status": "candidate",
+      "incidents": []
     },
     "GE_R_TOO_FEW_POINTS": {
       "title": "Ring with fewer than three corners",
@@ -111,7 +268,20 @@
       "cause": "Corners merged by a weld or a snap.",
       "repair": "GE_REDRAW",
       "button": "Redraw Broken Faces",
-      "manual": "Delete the face (Mesh > Clean Up > Delete Loose / Degenerate Dissolve)."
+      "manual": "Delete the face (Mesh > Clean Up > Delete Loose / Degenerate Dissolve).",
+      "kb_id": "KB-F-014",
+      "validator": "CityDoctor",
+      "category": "ring",
+      "symptoms": ["the exporter refuses the file: 'Refusing to export degenerate CityGML geometry' (EXPORT_FAILED)"],
+      "root_causes": [
+        {"cause": "A zero-area polygon in the official source (1e-6 m2).", "confirmed": true, "evidence": ["CM-004", "CM-021"]},
+        {"cause": "Flatten squashed a mm-sized neighbour to a line.", "confirmed": true, "evidence": ["CM-020"]}
+      ],
+      "match": {"aliases": [], "conditions": ["a ring has fewer than three distinct corners or zero area"]},
+      "citygml": "gml:LinearRing (at least four positions, three distinct).",
+      "repairs": ["GE_REDRAW"],
+      "status": "investigating",
+      "incidents": ["CM-004", "CM-020", "CM-021"]
     },
     "GE_S_POLYGON_WRONG_ORIENTATION": {
       "title": "Polygon faces inward",
@@ -119,7 +289,17 @@
       "cause": "Flipped face in the source or after an edit.",
       "repair": "GE_REDRAW",
       "button": "Redraw Broken Faces (turns flipped polygons)",
-      "manual": "Select the face, Mesh > Normals > Flip."
+      "manual": "Select the face, Mesh > Normals > Flip.",
+      "kb_id": "KB-F-015",
+      "validator": "CityDoctor",
+      "category": "orientation",
+      "symptoms": ["CityDoctor reports it on the exported file"],
+      "root_causes": [{"cause": "Flipped face in the source or after an edit.", "confirmed": false, "evidence": []}],
+      "match": {"aliases": [], "conditions": ["the written ring orientation points into the solid"]},
+      "citygml": "gml:Polygon ring orientation (exterior counter-clockwise seen from outside).",
+      "repairs": ["GE_REDRAW"],
+      "status": "investigating",
+      "incidents": ["CM-012"]
     },
     "GE_S_ALL_POLYGONS_WRONG_ORIENTATION": {
       "title": "Whole shell faces inward",
@@ -127,7 +307,17 @@
       "cause": "The source wrote the rings clockwise.",
       "repair": null,
       "button": null,
-      "manual": "Select all faces, Mesh > Normals > Recalculate Outside."
+      "manual": "Select all faces, Mesh > Normals > Recalculate Outside.",
+      "kb_id": "KB-F-016",
+      "validator": "CityDoctor",
+      "category": "orientation",
+      "symptoms": [],
+      "root_causes": [{"cause": "Clockwise rings in the source.", "confirmed": false, "evidence": []}],
+      "match": {"aliases": [], "conditions": ["every written ring of the shell points inward"]},
+      "citygml": "gml:Solid exterior shell orientation.",
+      "repairs": [],
+      "status": "candidate",
+      "incidents": ["CM-012"]
     },
     "SE_BS_NOT_WALL": {
       "title": "Wall is not vertical",
@@ -135,7 +325,17 @@
       "cause": "A sloped face typed as wall (often a mansard roof or a closure).",
       "repair": null,
       "button": null,
-      "manual": "Change its surface type to RoofSurface (or OuterCeilingSurface) in the object's CityGML properties."
+      "manual": "Change its surface type to RoofSurface (or OuterCeilingSurface) in the object's CityGML properties.",
+      "kb_id": "KB-F-017",
+      "validator": "CityDoctor",
+      "category": "semantics",
+      "symptoms": ["1 cm 'sloped wall' triangle in LGV LoD3"],
+      "root_causes": [{"cause": "Tiny sloped triangle typed as wall in the source.", "confirmed": true, "evidence": ["CM-021"]}],
+      "match": {"aliases": [], "conditions": ["WallSurface normal tilts more than 45 degrees from horizontal"]},
+      "citygml": "bldg:WallSurface vs bldg:RoofSurface typing; retyping an official surface changes source semantics (approval).",
+      "repairs": [],
+      "status": "investigating",
+      "incidents": ["CM-021"]
     },
     "SE_BS_NOT_GROUND": {
       "title": "Ground is not facing down",
@@ -143,7 +343,17 @@
       "cause": "A floor face typed as ground, or a flipped ground.",
       "repair": null,
       "button": null,
-      "manual": "Flip it (Mesh > Normals > Flip) or change its type (OuterFloorSurface / ClosureSurface)."
+      "manual": "Flip it (Mesh > Normals > Flip) or change its type (OuterFloorSurface / ClosureSurface).",
+      "kb_id": "KB-F-018",
+      "validator": "CityDoctor",
+      "category": "semantics",
+      "symptoms": [],
+      "root_causes": [{"cause": "Floor typed as ground or flipped ground.", "confirmed": false, "evidence": []}],
+      "match": {"aliases": [], "conditions": ["GroundSurface normal does not point down"]},
+      "citygml": "bldg:GroundSurface.",
+      "repairs": [],
+      "status": "candidate",
+      "incidents": []
     },
     "SE_POLYGON_WITHOUT_SURFACE": {
       "title": "Polygon without surface (CityDoctor 3.17)",
@@ -151,7 +361,17 @@
       "cause": "Validator limit, not a model error.",
       "repair": null,
       "button": null,
-      "manual": "Nothing to do; the count equals the number of window and door polygons."
+      "manual": "Nothing to do; the count equals the number of window and door polygons.",
+      "kb_id": "KB-F-019",
+      "validator": "CityDoctor",
+      "category": "validator-limit",
+      "symptoms": ["count equals the number of window + door polygons (38,537 in the 2026-12-09 audit)"],
+      "root_causes": [{"cause": "CityDoctor 3.17 does not read con:fillingSurface.", "confirmed": true, "evidence": ["CM-013", "CM-017"]}],
+      "match": {"aliases": [], "conditions": ["CityDoctor 3.17 on a CityGML 3.0 file with windows/doors"]},
+      "citygml": "con:fillingSurface (CityGML 3.0).",
+      "repairs": [],
+      "status": "investigating",
+      "incidents": ["CM-013"]
     },
     "Unknown_error": {
       "title": "CityDoctor could not check",
@@ -159,8 +379,199 @@
       "cause": "Usually corners that differ in the 6th decimal or degenerate polygons.",
       "repair": "GE_REDRAW",
       "button": "Redraw Broken Faces, then Check Geometry",
-      "manual": "Export with 'Merge coincident corners' on."
+      "manual": "Export with 'Merge coincident corners' on.",
+      "kb_id": "KB-F-020",
+      "validator": "CityDoctor",
+      "category": "validator-limit",
+      "symptoms": ["IllegalStateException in C_GE_R_SELF_INTERSECTION on door rings"],
+      "root_causes": [
+        {"cause": "Corners that differ in the 6th decimal (opening vs wall hole).", "confirmed": true, "evidence": ["CM-013", "CM-018"]}
+      ],
+      "match": {"aliases": [], "conditions": ["CityDoctor aborted the check of an object"]},
+      "citygml": "any.",
+      "repairs": ["GE_REDRAW"],
+      "status": "investigating",
+      "incidents": ["CM-013", "CM-018"]
     }
+  },
+  "repairs": {
+    "GE_P_NON_PLANAR": {
+      "kb_id": "KB-R-001",
+      "title": "Flatten non-planar polygons",
+      "operator": "agent_api.repair(building_id, 'GE_P_NON_PLANAR'); button Flatten (wrench)",
+      "changes_geometry": true,
+      "changes_semantics": false,
+      "may_modify": ["WallSurface", "RoofSurface", "GroundSurface", "OuterCeilingSurface", "OuterFloorSurface", "ClosureSurface", "Window", "Door"],
+      "status": "investigating",
+      "auto_safe": false,
+      "requires_approval": true,
+      "preconditions": ["the affected polygons are not official RoofSurface polygons (the roof guard rejects any roof change)", "City Modeler at or after 1c66f18 (flatten only over tolerance, no writer-degenerate face)"],
+      "expected_changes": "Corners of polygons over the tolerance move onto the best-fit plane; windows/doors of a flattened wall move with it.",
+      "preservation": "Official roofs must not move. Never flatten roof polygons to silence a warning.",
+      "failed_approaches": [
+        {"approach": "Project every face deviating more than 10 micrometres and move shared corners with all neighbours (before 1c66f18).", "result": "non-planar 14 -> 208 on one building; mm triangles squashed to lines, export refused", "incidents": ["CM-016", "CM-020"]}
+      ],
+      "regression_tests": ["scripts/headless/test_cm016_flatten_guard.py", "scripts/headless/test_b61_geometry_repair.py", "scripts/headless/test_geometry_kb.py"],
+      "verification": null,
+      "history": [
+        {"date": "2026-12-09", "status": "unsafe", "note": "CM-016: multiplied non-planar polygons", "by": "issue log"},
+        {"date": "2026-12-09", "status": "investigating", "note": "1c66f18 guard: only faces over tolerance; no change when writer-degenerate faces increase; DEHHALKAJ0000yxy CM 19 -> 1, CD 23 -> 7", "by": "issue log CM-020"}
+      ]
+    },
+    "SE_BS_UNFRAGMENTED": {
+      "kb_id": "KB-R-002",
+      "title": "Split Bent Surfaces",
+      "operator": "agent_api.repair(building_id, 'SE_BS_UNFRAGMENTED'); button Split Bent Surfaces",
+      "changes_geometry": true,
+      "changes_semantics": true,
+      "may_modify": ["WallSurface", "RoofSurface", "Window", "Door", "BuildingInstallation"],
+      "status": "unsafe",
+      "auto_safe": false,
+      "requires_approval": true,
+      "preconditions": ["never on official source surfaces: it gives polygons new surface ids", "no windows/doors on the surface"],
+      "expected_changes": "One surface becomes one surface per direction (new gml:ids); openings are re-parented.",
+      "preservation": "Changes official surface identities; windows/doors change wall.",
+      "failed_approaches": [
+        {"approach": "Split Bent Surfaces as part of Repair All on 303 buildings.", "result": "694 windows/doors in 232 buildings written into walls without their hole (material kept the old wall id); CityDoctor did not see it", "incidents": ["CM-017"]}
+      ],
+      "regression_tests": ["scripts/headless/test_b61_geometry_repair.py"],
+      "verification": null,
+      "history": [
+        {"date": "2026-12-09", "status": "unsafe", "note": "CM-017; efa575f updates the material too, not re-verified on real buildings", "by": "issue log"}
+      ]
+    },
+    "GE_S_NOT_CLOSED": {
+      "kb_id": "KB-R-003",
+      "title": "Weld T-Junctions",
+      "operator": "agent_api.repair(building_id, 'GE_S_NOT_CLOSED'); button Weld T-Junctions",
+      "changes_geometry": true,
+      "changes_semantics": false,
+      "may_modify": ["WallSurface", "RoofSurface", "GroundSurface", "OuterCeilingSurface", "OuterFloorSurface", "ClosureSurface"],
+      "status": "investigating",
+      "auto_safe": false,
+      "requires_approval": true,
+      "preconditions": ["the open edges are T-junctions (a corner inside a neighbour's edge)"],
+      "expected_changes": "A neighbour's corner is inserted into the edge it lies on; no corner moves.",
+      "preservation": "Adds a corner to a roof ring when the roof edge has a T-junction: the roof guard reports that as a roof change.",
+      "failed_approaches": [
+        {"approach": "weld_t_junctions without refreshing the BMesh lookup table (before cdc4396).", "result": "crashed in 76 of 224 runs (IndexError outdated internal index table)", "incidents": ["CM-014"]}
+      ],
+      "regression_tests": ["scripts/headless/test_b61_geometry_repair.py"],
+      "verification": null,
+      "history": [{"date": "2026-12-09", "status": "investigating", "note": "CM-014 fixed in cdc4396", "by": "issue log"}]
+    },
+    "GE_S_NOT_CLOSED_FILL": {
+      "kb_id": "KB-R-004",
+      "title": "Close Open Shell",
+      "operator": "agent_api.repair(building_id, 'GE_S_NOT_CLOSED_FILL'); button Close Open Shell",
+      "changes_geometry": true,
+      "changes_semantics": true,
+      "may_modify": ["ClosureSurface", "GroundSurface", "WallSurface", "RoofSurface"],
+      "status": "investigating",
+      "auto_safe": false,
+      "requires_approval": true,
+      "preconditions": ["the hole is planar or nearly planar", "the missing part is not real building geometry that should be observed instead"],
+      "expected_changes": "Welds T-junctions, then fills remaining holes with ClosureSurface (GroundSurface for a face-down loop at the lowest level).",
+      "preservation": "Adds surfaces that were not observed; never a substitute for a missing official roof.",
+      "failed_approaches": [
+        {"approach": "Triangulate a skew hole (corners 0.7-1.2 m off one plane) into one ClosureSurface.", "result": "220 triangles, 215 of them needles", "incidents": ["CM-015"]}
+      ],
+      "regression_tests": ["scripts/headless/test_shell_closure.py"],
+      "verification": null,
+      "history": [{"date": "2026-12-09", "status": "investigating", "note": "CM-015: skew holes go to GE_REDRAW", "by": "issue log"}]
+    },
+    "GE_REDRAW": {
+      "kb_id": "KB-R-005",
+      "title": "Redraw Broken Faces",
+      "operator": "agent_api.repair(building_id, 'GE_REDRAW'); button Redraw Broken Faces",
+      "changes_geometry": true,
+      "changes_semantics": true,
+      "may_modify": ["WallSurface", "RoofSurface", "ClosureSurface", "GroundSurface"],
+      "status": "investigating",
+      "auto_safe": false,
+      "requires_approval": true,
+      "preconditions": ["the broken polygons are not official roof polygons, or the roof change is approved outside the production contract"],
+      "expected_changes": "Deletes earlier automatic closures, needle polygons and polygons bent more than 5 cm, redraws them planar on the same outline, flips reversed polygons, closes the shell; no corner moves.",
+      "preservation": "Replaces polygons (new polygon ids) on any surface type, roofs included.",
+      "failed_approaches": [
+        {"approach": "Split a self-crossing hole outline at the crossing, or 'zip' 3 mm slits by moving corners.", "result": "both increased the findings; reverted", "incidents": ["CM-015"]},
+        {"approach": "Needle criterion 'width < 5 mm and ring touches itself within 0.1 mm'.", "result": "misses needle holes 1-8 mm wide and 0.3-0.6 mm strips in LGV LoD3", "incidents": ["CM-021"]}
+      ],
+      "regression_tests": ["scripts/headless/test_shell_closure.py"],
+      "verification": null,
+      "history": [{"date": "2026-12-09", "status": "investigating", "note": "CM-021 open", "by": "issue log"}]
+    },
+    "CGML_FILLING_RELINK": {
+      "kb_id": "KB-R-006",
+      "title": "Relink Openings",
+      "operator": "agent_api.repair(building_id, 'CGML_FILLING_RELINK'); button Relink Openings",
+      "changes_geometry": false,
+      "changes_semantics": true,
+      "may_modify": ["Window", "Door"],
+      "status": "unsafe",
+      "auto_safe": false,
+      "requires_approval": true,
+      "preconditions": ["a person checked which wall each moved window/door belongs to"],
+      "expected_changes": "Stale wall links of windows/doors are renamed; a window/door is also moved to the wall that holds its hole (rehost).",
+      "preservation": "Moves windows/doors between walls automatically: forbidden as a routine fix.",
+      "failed_approaches": [
+        {"approach": "Import a deliverable GML, relink 22 doors to the right wall, export.", "result": "City Modeler check clean, but CityDoctor GE_S_NOT_CLOSED 1 and Unknown_error 3 (door corners 1e-5 m off the notch); file not written", "incidents": ["CM-018"]}
+      ],
+      "regression_tests": [],
+      "verification": null,
+      "history": [{"date": "2026-12-09", "status": "unsafe", "note": "CM-018 open; moving openings between walls needs a person", "by": "issue log"}]
+    },
+    "GE_S_SELF_INTERSECTION": {
+      "kb_id": "KB-R-007",
+      "title": "Find Self-Intersections (diagnosis)",
+      "operator": "agent_api.repair(building_id, 'GE_S_SELF_INTERSECTION'); button Find Self-Intersections",
+      "changes_geometry": false,
+      "changes_semantics": false,
+      "may_modify": [],
+      "status": "investigating",
+      "auto_safe": true,
+      "requires_approval": false,
+      "preconditions": [],
+      "expected_changes": "None: lists the crossing polygon pairs.",
+      "preservation": "Read-only.",
+      "failed_approaches": [],
+      "regression_tests": ["scripts/headless/test_b61_geometry_repair.py"],
+      "verification": null,
+      "history": []
+    },
+    "REPAIR_ALL": {
+      "kb_id": "KB-R-008",
+      "title": "Repair All",
+      "operator": "button Repair All (cgml.repair_all): GE_REDRAW, GE_P_NON_PLANAR, SE_BS_UNFRAGMENTED, CGML_FILLING_RELINK, GE_S_NOT_CLOSED_FILL in a row",
+      "changes_geometry": true,
+      "changes_semantics": true,
+      "may_modify": ["WallSurface", "RoofSurface", "GroundSurface", "ClosureSurface", "Window", "Door", "BuildingInstallation"],
+      "status": "unsafe",
+      "auto_safe": false,
+      "requires_approval": true,
+      "preconditions": ["never on official production buildings"],
+      "expected_changes": "Every automatic repair in a fixed order.",
+      "preservation": "Unconditional: changes roofs, surface ids and window/door walls.",
+      "failed_approaches": [
+        {"approach": "Repair All on 303 delivered LoD3 buildings.", "result": "694 windows/doors without hole in 232 buildings, unseen by CityDoctor", "incidents": ["CM-017"]}
+      ],
+      "regression_tests": [],
+      "verification": null,
+      "history": [{"date": "2026-12-09", "status": "unsafe", "note": "CM-017", "by": "issue log"}]
+    }
+  },
+  "incidents": {
+    "CM-004": {"date": "2026-12-08", "kind": "historical", "building_ids": ["DEHHALKAJ0000z52"], "finding_codes": ["GE_R_TOO_FEW_POINTS"], "error_codes": ["EXPORT_FAILED"], "repair": null, "commit": "213d43d", "outcome": "open", "summary": "One zero-area source polygon (1e-6 m2) makes the exporter refuse the whole file; no repair code existed.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-004"]},
+    "CM-012": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000yi8"], "finding_codes": ["GE_S_POLYGON_WRONG_ORIENTATION"], "error_codes": [], "repair": null, "commit": "213d43d", "outcome": "open", "summary": "After import Blender face normals point inward although the source ring and the exported ring point outward. Do not flip faces from Blender polygon.normal of imported data; use agent_api.inspect normals.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-012"]},
+    "CM-013": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0005ALf"], "finding_codes": ["GE_S_NOT_CLOSED", "Unknown_error", "GE_P_INTERSECTING_RINGS", "SE_POLYGON_WITHOUT_SURFACE"], "error_codes": [], "repair": null, "commit": "cdc4396", "outcome": "fixed", "summary": "Opening corners written 1e-8..1e-5 m off the wall-hole corners: CityDoctor counted open shells in 304 buildings. A 0.1 mm corner merge fixed it; a 6 mm merge raised findings 199 -> 395 and was rejected.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-013", "hamburg_data_heaven/work/citydoctor/REPORT.md"]},
+    "CM-014": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKA1q600082"], "finding_codes": ["GE_S_NOT_CLOSED"], "error_codes": ["INTERNAL"], "repair": "GE_S_NOT_CLOSED", "commit": "cdc4396", "outcome": "fixed", "summary": "Weld T-Junctions crashed in 76 of 224 runs (stale BMesh lookup table); 16 buildings stayed open.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-014"]},
+    "CM-015": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000yFS"], "finding_codes": ["GE_S_NOT_CLOSED", "GE_R_SELF_INTERSECTION"], "error_codes": [], "repair": "GE_S_NOT_CLOSED_FILL", "commit": "6c29300", "outcome": "partially_fixed", "summary": "Close Open Shell filled a skew hole with 220 triangles (215 needles). GE_REDRAW now draws one polygon on the main plane plus small planar pieces. Splitting a self-crossing outline and zipping 3 mm slits both made it worse.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-015"]},
+    "CM-016": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAV0000Tgf"], "finding_codes": ["GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE"], "error_codes": [], "repair": "GE_P_NON_PLANAR", "commit": "1c66f18", "outcome": "worsened_then_fixed", "summary": "Flatten raised non-planar polygons 14 -> 208: it projected every face over 10 micrometres and dragged shared corners. Root cause CM-020.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-016"]},
+    "CM-017": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000z3x"], "finding_codes": ["CGML_FILLING_WITHOUT_HOLE", "SE_BS_UNFRAGMENTED"], "error_codes": [], "repair": "SE_BS_UNFRAGMENTED", "commit": "efa575f", "outcome": "worsened", "summary": "Split Bent Surfaces (inside Repair All) moved window objects to the new wall but left the old wall id in their material: 694 windows/doors in 232 buildings were written into walls without a hole. CityDoctor 3.17 ignores fillings and missed it; only City Modeler's own check saw it. Do not run Repair All / Split Bent Surfaces on buildings with openings.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-017", "hamburg_data_heaven/work/citydoctor/cm_check_deliverables.json"]},
+    "CM-018": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000z3x"], "finding_codes": ["CGML_FILLING_WITHOUT_HOLE", "GE_S_NOT_CLOSED", "Unknown_error"], "error_codes": [], "repair": "CGML_FILLING_RELINK", "commit": "ed65654", "outcome": "open", "summary": "Relink Openings moved 22 imported notched doors to the right wall (City Modeler clean) but the export left door corners 1e-5 m off the notch: CityDoctor GE_S_NOT_CLOSED 1, Unknown_error 3. The file was not written.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-018"]},
+    "CM-019": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000yxy"], "finding_codes": ["GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE"], "error_codes": ["EXPORT_FAILED"], "repair": null, "commit": "1c66f18", "outcome": "fixed", "summary": "A cancelled export left the Building with a stale merged mesh; later exports wrote that copy, so repairs never reached the file (Blender 31 -> 19, file 23 -> 23). Before 1c66f18 repair results in such a scene are unreliable.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-019", "scripts/headless/test_cm019_cancelled_export_restores_mesh.py"]},
+    "CM-020": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000yxy"], "finding_codes": ["GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE", "GE_R_TOO_FEW_POINTS"], "error_codes": ["EXPORT_FAILED"], "repair": "GE_P_NON_PLANAR", "commit": "1c66f18", "outcome": "fixed", "summary": "Flatten squashed a 4 mm triangle to a line and the writer refused the export. Fixed: only faces over tolerance, no change when writer-degenerate faces increase. Result on yxy: non-planar CM 19 -> 1, CD 23 -> 7 (roofs were flattened too: not acceptable under the Hamburg production contract).", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-020", "scripts/headless/test_cm016_flatten_guard.py"]},
+    "CM-021": {"date": "2026-12-09", "kind": "historical", "building_ids": ["DEHHALKAJ0000yxy"], "finding_codes": ["GE_P_INTERIOR_DISCONNECTED", "SE_BS_NOT_WALL", "GE_R_SELF_INTERSECTION", "GE_R_TOO_FEW_POINTS"], "error_codes": ["EXPORT_FAILED"], "repair": "GE_REDRAW", "commit": "1c66f18", "outcome": "open", "summary": "Redraw Broken Faces misses needle holes 1-8 mm wide on mansard roofs, 0.3-0.6 mm strips and mm triangles. By hand (delete hole/needle face, Weld T-Junctions, dissolve degenerate) all were fixed; those manual edits changed official roof polygons.", "evidence": ["hamburg_data_heaven/logs/city_modeler_issues.md#CM-021"]}
   },
   "errors": {
     "EXPORT_FAILED": {
@@ -214,6 +625,14 @@
     "SCOPE_ERROR": {
       "means": "Nothing to export for this scope.",
       "do": "Select the buildings or use scope SCENE."
+    },
+    "REPAIR_NEEDS_REVIEW": {
+      "means": "The knowledge base does not allow this repair as asked: it is unsafe, rejected, deprecated or not verified and no person approved it.",
+      "do": "Read get_repair_guidance(code); ask a person. The result names what is missing. Nothing in the scene changed."
+    },
+    "REPAIR_REJECTED": {
+      "means": "The repair ran, but it changed something protected (an official roof, a window/door's wall); the building was put back as it was.",
+      "do": "Do not repeat it on this building. The incident is recorded; repair by hand with a person or leave the finding documented."
     }
   }
 }

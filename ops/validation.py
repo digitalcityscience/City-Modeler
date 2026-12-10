@@ -441,17 +441,52 @@ class CGML_OT_report_problem(Operator):
 
 
 class CGML_OT_explain_finding(Operator):
-    """What this finding means and what repairs it"""
+    """What this finding means, whether it is a known error, its repairs (verified / not verified / unsafe), earlier
+    cases and failed repairs, and the next step (knowledge base: shared/finding_catalog.json)"""
     bl_idname = "cgml.explain_finding"
     bl_label = "Explain Finding"
     bl_options = {'REGISTER'}
 
     code: bpy.props.StringProperty(options={'HIDDEN'})
+    building: bpy.props.StringProperty(options={'HIDDEN'})
 
     @classmethod
     def description(cls, context, properties):
         from ..shared import finding_catalog
         return finding_catalog.text(properties.code)
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_popup(self, width=560)
+
+    def draw(self, context):
+        from ..shared import finding_catalog as fc
+        g, h = fc.guidance(self.code), fc.history(self.code)
+        m, col = g["match"], self.layout.column(align=True)
+        head = {"known": ("ERROR", f"Known error {m['kb_id']} ({m['status']})"),
+                "similar": ("INFO", f"Similar to {', '.join(m['similar'])} - not the same error"),
+                "unknown": ("QUESTION", "Unknown error: not in the knowledge base")}[m["match"]]
+        col.label(text=f"{self.code}: {head[1]}", icon=head[0])
+        for line in _wrap(g.get("means") or "", 95):
+            col.label(text=line)
+        for rc in g.get("root_causes", []):
+            col.label(text=f"{'Confirmed' if rc['confirmed'] else 'Suspected'} cause: {rc['cause']}"[:110],
+                      icon='CHECKMARK' if rc["confirmed"] else 'QUESTION')
+        col.separator()
+        for r in g["repairs"]:
+            icon, text = REPAIR_LOOK[r["class"]]
+            col.label(text=f"{text}: {r['title']} ({r['repair']}, {r['status']})", icon=icon)
+        for a in g["failed_approaches"]:
+            col.label(text=f"Failed before ({', '.join(a['incidents'])}): {a['approach']}"[:110], icon='CANCEL')
+            col.label(text=f"    -> {a['result']}"[:110])
+        if h["historical"] or h["recorded"]:
+            recorded = f" + {len(h['recorded'])} recorded" if h["recorded"] else ""
+            col.label(text=f"Earlier cases: {', '.join(i['incident_id'] for i in h['historical'])}{recorded}",
+                      icon='TIME')
+        col.separator()
+        for line in _wrap("Next: " + g["next_step"], 95):
+            col.label(text=line, icon='FORWARD' if line.startswith("Next") else 'NONE')
+        op = col.operator("cgml.record_incident", icon='BOOKMARKS')
+        op.code, op.building = self.code, self.building
 
     def execute(self, context):
         from ..shared import finding_catalog
@@ -459,13 +494,92 @@ class CGML_OT_explain_finding(Operator):
         return {'FINISHED'}
 
 
+def _wrap(text, width):
+    import textwrap
+    return textwrap.wrap(text, width) or [""]
+
+
+# how a repair class looks in the panel and the popup (finding_catalog.repair_class)
+REPAIR_LOOK = {"verified": ('CHECKMARK', "Verified repair"), "unverified": ('TOOL_SETTINGS', "Not verified"),
+               "unsafe": ('CANCEL', "Unsafe, not offered"), "diagnosis": ('VIEWZOOM', "Diagnosis only"),
+               "unknown": ('QUESTION', "Unknown repair")}
+MATCH_ICON = {"known": 'ERROR', "similar": 'INFO', "unknown": 'QUESTION'}
+
+
+class CGML_OT_record_incident(Operator):
+    """Write this finding into the incident log as a candidate case (no repair rule is made from it)"""
+    bl_idname = "cgml.record_incident"
+    bl_label = "Record Incident"
+    bl_options = {'REGISTER'}
+
+    code: bpy.props.StringProperty(options={'HIDDEN'})
+    building: bpy.props.StringProperty(options={'HIDDEN'})
+    note: bpy.props.StringProperty(name="Note")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        from ..shared import agent_api
+        res = agent_api.record_error_incident(self.code, self.building or None, note=self.note)
+        self.report({'INFO'} if res["ok"] else {'ERROR'}, res["message"])
+        return {'FINISHED'} if res["ok"] else {'CANCELLED'}
+
+
+class CGML_OT_kb_browse(Operator):
+    """Error knowledge base: every known finding, repair procedure (with status), earlier and recorded incidents,
+    written to the Text Editor (city_modeler_knowledge_base); Search filters by code or word"""
+    bl_idname = "cgml.kb_browse"
+    bl_label = "Knowledge Base"
+    bl_options = {'REGISTER'}
+
+    query: bpy.props.StringProperty(name="Search", description="Code or word; empty lists everything")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        from ..shared import finding_catalog as fc
+        kb, q = fc.catalog(), self.query.strip().lower()
+
+        def hit(*parts):
+            return not q or any(q in str(p).lower() for p in parts)
+        out = [f"City Modeler geometry error knowledge base ({kb['schema']}); search: {q or '-'}", "",
+               "FINDINGS (kb_id, status, code: title)"]
+        out += [f"  {e['kb_id']}  {e['status']:<13} {c}: {e['title']}" for c, e in kb["findings"].items()
+                if hit(c, e["title"], e["means"], e["category"])]
+        out += ["", "REPAIRS (kb_id, status, class, code: title) - only 'verified' is an approved method"]
+        out += [f"  {r['kb_id']}  {r['status']:<13} {fc.repair_class(c):<10} {c}: {r['title']}"
+                for c, r in kb["repairs"].items() if hit(c, r["title"], r["preservation"])]
+        out += ["", "HISTORICAL INCIDENTS"]
+        out += [f"  {i}  {inc['outcome']:<20} {', '.join(inc['finding_codes'])}: {inc['summary']}"
+                for i, inc in kb["incidents"].items() if hit(i, inc["summary"], *inc["finding_codes"])]
+        log = [r for r in fc.incidents() if hit(r["incident_id"], r.get("finding_code"), r.get("repair"), r["note"])]
+        out += ["", f"RECORDED INCIDENTS - candidates waiting for review ({fc.incidents_path()})"]
+        out += [f"  {r['incident_id']}  {r['decision']:<12} {r.get('building_id')} {r.get('finding_code')} "
+                f"{r.get('repair') or ''} {r['note'][:80]}" for r in log]
+        txt = bpy.data.texts.get("city_modeler_knowledge_base") or bpy.data.texts.new("city_modeler_knowledge_base")
+        txt.clear()
+        txt.write(chr(10).join(out) + chr(10))
+        self.report({'INFO'}, f"Knowledge base in Text Editor > city_modeler_knowledge_base ({len(out)} lines)")
+        return {'FINISHED'}
+
+
 class CGML_OT_fix_finding(Operator):
-    """Repair this kind of finding on its building (flatten non-planar polygons, close an open shell, split bent surfaces), then check again"""
+    """Repair this kind of finding on its building through the knowledge base: only a repair that is not unsafe,
+    with you as the approving person; official roofs and window/door walls are guarded (a change to them is undone);
+    the case is recorded; then check again"""
     bl_idname = "cgml.fix_finding"
     bl_label = "Fix Finding"
     bl_options = {'REGISTER', 'UNDO'}
 
     index: bpy.props.IntProperty(options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(
+            self, event, title="Apply a repair that is not verified?",
+            message="The knowledge base has no verified repair for this finding. You approve it; a change to an "
+                    "official roof or to a window/door's wall is undone and recorded.")
 
     def execute(self, context):
         from ..shared import agent_api
@@ -475,7 +589,9 @@ class CGML_OT_fix_finding(Operator):
             return {'CANCELLED'}
         row = rows[self.index]
         checked = list(json.loads(context.scene[agent_api.LAST_VALIDATION_KEY])["buildings"])
-        res = agent_api.repair(row["building"], FIXES[row["code"]])  # leaves Edit Mode itself
+        res = agent_api.request_targeted_repair(row["building"], FIXES[row["code"]], finding_code=row["code"],
+                                                approval="Blender UI: the user pressed Fix Finding",
+                                                version=_version(context))
         if not res["ok"]:
             _refused(self, res)
             return {'CANCELLED'}
@@ -483,14 +599,15 @@ class CGML_OT_fix_finding(Operator):
         if not again["ok"]:
             again = agent_api.validate(None, _version(context))
         left = sum(len(b["checks"]) for b in again.get("buildings", {}).values())
-        self.report({'WARNING'} if res["after"] or left else {'INFO'},
-                    f"{row['label']}: {res['before']} -> {res['after']} on {row['building']}; "
-                    f"checked again: {left} finding(s) left")
+        rr = res["evidence"].get("repair_result") or {}
+        self.report({'WARNING'} if rr.get("after") or left else {'INFO'},
+                    f"{row['label']}: {rr.get('before')} -> {rr.get('after')} on {row['building']} "
+                    f"({res['incident_id']}); checked again: {left} finding(s) left")
         return {'FINISHED'}
 
 
 classes = (*classes, CGML_OT_show_finding, CGML_OT_clear_findings, CGML_OT_explain_finding, CGML_OT_report_problem,
-           CGML_OT_fix_finding)
+           CGML_OT_fix_finding, CGML_OT_record_incident, CGML_OT_kb_browse)
 
 
 def _draw_findings():

@@ -239,7 +239,8 @@ class CGML3_PT_Findings(Panel):
     MAX_ROWS = 40
 
     def draw(self, context):
-        from ..ops.validation import FIXES, last_rows
+        from ..ops.validation import FIXES, MATCH_ICON, REPAIR_LOOK, last_rows
+        from ..shared import finding_catalog as fc
         layout = self.layout
         row = layout.row(align=True)
         row.operator("cgml.check_geometry", icon='MESH_ICOSPHERE')
@@ -247,7 +248,8 @@ class CGML3_PT_Findings(Panel):
             row.prop(context.window_manager, "cgml_show_findings", text="", icon='OVERLAY')
         row.operator("cgml.clear_findings", text="", icon='X')
         row = layout.row(align=True)
-        row.operator("cgml.repair_all", icon='TOOL_SETTINGS')  # every finding with an automatic fix, then check again
+        # no Repair All here: the knowledge base lists it unsafe (CM-017); repairs go one finding at a time
+        row.operator("cgml.kb_browse", icon='BOOKMARKS')  # error knowledge base: search, browse, candidates
         row.operator("cgml.report_problem", text="", icon='URL')  # error journal + pre-filled GitHub issue
         rows = last_rows(context.scene)
         if rows is None:
@@ -263,10 +265,22 @@ class CGML3_PT_Findings(Panel):
                 building = r["building"]
                 col.label(text=building, icon='HOME')
             line = col.row(align=True)
-            line.operator("cgml.show_finding", text=f"{r['label']}  {r['value']}".strip(), icon='ERROR').index = i
-            line.operator("cgml.explain_finding", text="", icon='QUESTION').code = r["code"]  # finding_catalog.json
-            if r["code"] in FIXES:  # repair this kind on the building, then check again
-                line.operator("cgml.fix_finding", text="", icon='TOOL_SETTINGS').index = i
+            kb = fc.match(r["code"])  # known / similar / unknown error (icon of the row)
+            line.operator("cgml.show_finding", text=f"{r['label']}  {r['value']}".strip(),
+                          icon=MATCH_ICON[kb["match"]]).index = i
+            op = line.operator("cgml.explain_finding", text="", icon='HELP')  # the knowledge base popup
+            op.code, op.building = r["code"], r["building"]
+            cls = fc.repair_class(FIXES[r["code"]]) if r["code"] in FIXES else None
+            if cls in ("verified", "unverified", "diagnosis"):  # repair this kind on the building, then check again
+                line.operator("cgml.fix_finding", text="", icon=REPAIR_LOOK[cls][0]).index = i
+            elif cls == "unsafe":  # documented unsafe: no button, only the explanation
+                line.label(text="", icon='CANCEL')
+        legend = layout.row()
+        legend.scale_y = 0.7
+        legend.label(text="Known / Similar / Unknown error", icon='ERROR')
+        legend = layout.row()
+        legend.scale_y = 0.7
+        legend.label(text="Fix: tick verified, wrench not verified, X unsafe", icon='INFO')
         if len(rows) > self.MAX_ROWS:
             layout.label(text=f"{len(rows) - self.MAX_ROWS} more: Text Editor > citygml_geometry_check", icon='INFO')
 

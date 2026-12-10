@@ -162,18 +162,25 @@ def main():
     check("findings panel: 3 non-planar rows, each selects its face(s)", len(shown) == 3 and all(
         r == {'FINISHED'} and kind == "face" and n >= 1 for r, kind, n in shown), str(shown))
     # fix from the list while the row press left Edit Mode on (an edit mesh used to be skipped
-    # while its neighbours moved: 122 open edges)
+    # while its neighbours moved: 122 open edges). Since the knowledge base (KB-R-001) Fix goes through
+    # request_targeted_repair: these 3 non-planar polygons are official LGV roof polygons, so Flatten is
+    # rejected and the building put back; the rows stay and every shell stays closed.
     val = import_module(ADDON + ".ops.validation")
-    for _ in range(5):
-        fixable = [i for i, r in enumerate(val.last_rows(bpy.context.scene) or []) if r["code"] in val.FIXES]
-        if not fixable:
-            break
-        bpy.ops.cgml.show_finding(index=fixable[0])
+    fixable = [i for i, r in enumerate(val.last_rows(bpy.context.scene) or []) if r["code"] in val.FIXES]
+    roofs_before = {g: API._roof_state(API.find_object(g)) for g in res["buildings"]}
+    bpy.ops.cgml.show_finding(index=fixable[0])
+    try:
         bpy.ops.cgml.fix_finding(index=fixable[0])
+        msg = ""
+    except RuntimeError as e:
+        msg = str(e)
     import json
     last = json.loads(bpy.context.scene[API.LAST_VALIDATION_KEY])["buildings"]
-    check("findings panel: Fix from Edit Mode empties the list, all shells closed",
-          val.last_rows(bpy.context.scene) == [] and len(last) == 3 and all(b["closed"] for b in last.values()),
+    check("findings panel: Fix from Edit Mode on an official roof is rejected and undone (roof guard)",
+          "REPAIR_REJECTED" in msg and bpy.context.mode == 'OBJECT'
+          and {g: API._roof_state(API.find_object(g)) for g in res["buildings"]} == roofs_before, msg[:160])
+    check("findings panel: the 3 rows stay, all shells closed",
+          len(val.last_rows(bpy.context.scene)) == 3 and len(last) == 3 and all(b["closed"] for b in last.values()),
           str(val.last_rows(bpy.context.scene)))
     if API.citydoctor_validator():
         check("Hamburg: CityDoctor ran, per building", res["citydoctor"] is not None

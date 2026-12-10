@@ -1294,3 +1294,372 @@ def place_city_furniture(source_gml_id, point, rotation_deg=0.0, function=None) 
         if any(k in src for k in _IMPLICIT_KEYS) else []
     return result(True, message=f"CityFurniture {gid} at {tuple(round(c, 2) for c in p)}", created=[gid],
                   warnings=warnings, object=obj.name)
+
+
+# ------------------------------------------------------------------ geometry error knowledge base (finding_catalog v2)
+# The knowledge base explains and remembers; Blender/City Modeler measures and changes. Agents (MCP
+# execute_blender_code or a headless script) call these; the Edit > Geometry Findings panel calls the same ones.
+GUARD_ROUND = 6  # metres to 1 micrometre: any corner move of a protected roof counts
+
+
+def _hierarchy(root):
+    return [root, *root.children_recursive]
+
+
+def _props(idb) -> dict:
+    return {k: (v.to_dict() if hasattr(v, "to_dict") else v.to_list() if hasattr(v, "to_list") else v)
+            for k, v in idb.items()}
+
+
+def _roof_state(root) -> dict:
+    """``{roof surface key: sorted polygon corner tuples}`` of every RoofSurface under ``root`` (world, 1 um)."""
+    out = {}
+
+    def walk(info):
+        for s in info["surfaces"]:
+            obj = bpy.data.objects.get(s["object"])
+            if obj is None or obj.type != 'MESH':
+                continue
+            mw = obj.matrix_world
+            for f in s["faces"]:
+                if f["type"] != "RoofSurface":
+                    continue
+                key = s["gml_id"] if s["type"] != "merged" else f"{s['gml_id']}#face{f['index']}"
+                poly = obj.data.polygons[f["index"]]
+                ring = tuple(sorted(tuple(round(c, GUARD_ROUND) for c in mw @ obj.data.vertices[i].co)
+                                    for i in poly.vertices))
+                out.setdefault(key, []).append(ring)
+        for p in info["parts"]:
+            walk(p)
+    walk(inspect_building(root))
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def _associations(root) -> dict:
+    """``{window/door id: (wall it is parented to, every wall its object/material names)}``."""
+    from .geometry_repair import OPENING_HOST_KEYS
+    out = {}
+    for o in root.children_recursive:
+        if not is_opening(o):
+            continue
+        names = {str(o[k]) for k in OPENING_HOST_KEYS if k in o}
+        if o.type == 'MESH':
+            names |= {str(m[k]) for m in o.data.materials if m for k in OPENING_HOST_KEYS[:2] if k in m}
+        out[str(o.get("gml_id") or o.name)] = f"{_gid(o.parent) if o.parent else None} {sorted(names)}"
+    return out
+
+
+def _snapshot(root) -> dict:
+    """The pre-repair state of the building's objects (mesh copies, parents, transforms, properties)."""
+    objs, mats = {}, {}
+    for o in _hierarchy(root):
+        objs[o.name] = {"data": o.data.copy() if o.type == 'MESH' else None, "mesh_name": o.data.name if o.data else None,
+                        "parent": o.parent.name if o.parent else None, "mpi": o.matrix_parent_inverse.copy(),
+                        "mw": o.matrix_world.copy(), "mb": o.matrix_basis.copy(), "props": _props(o),
+                        "collections": [c.name for c in o.users_collection]}
+        if o.type == 'MESH':
+            mats.update({m.name: _props(m) for m in o.data.materials if m})
+    return {"root": root.name, "objects": objs, "materials": mats}
+
+
+def _drop_snapshot(snap):
+    for s in snap["objects"].values():
+        if s["data"] is not None and s["data"].users == 0:
+            bpy.data.meshes.remove(s["data"])
+
+
+def _collection(name):
+    for sc in bpy.data.scenes:
+        if sc.collection.name == name:
+            return sc.collection
+    return bpy.data.collections.get(name)
+
+
+def _restore(snap):
+    """Put the building back as it was in ``snap``: objects the repair created go, deleted ones come back."""
+    keep = snap["objects"]
+    root = bpy.data.objects.get(snap["root"])
+    for o in list(_hierarchy(root)) if root else []:
+        if o.name not in keep:
+            mesh = o.data if o.type == 'MESH' else None
+            bpy.data.objects.remove(o)
+            if mesh is not None and mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
+    for name, s in keep.items():
+        o = bpy.data.objects.get(name)
+        if o is None:
+            o = bpy.data.objects.new(name, s["data"])
+            for cname in s["collections"] or [bpy.context.scene.collection.name]:
+                coll = _collection(cname)
+                if coll is not None:
+                    coll.objects.link(o)
+        elif s["data"] is not None:
+            old = o.data
+            o.data = s["data"]
+            if old is not None and old.users == 0:
+                bpy.data.meshes.remove(old)
+        if s["data"] is not None:
+            s["data"].name = s["mesh_name"]
+        for k in list(o.keys()):
+            if k not in s["props"]:
+                del o[k]
+        for k, v in s["props"].items():
+            o[k] = v
+    for name, s in keep.items():  # parents after every object exists again
+        o = bpy.data.objects[name]
+        o.parent = bpy.data.objects.get(s["parent"]) if s["parent"] else None
+        o.matrix_parent_inverse = s["mpi"]
+        o.matrix_basis = s["mb"]
+    for name, props in snap["materials"].items():
+        m = bpy.data.materials.get(name)
+        if m is not None:
+            for k in list(m.keys()):
+                if k not in props:
+                    del m[k]
+            for k, v in props.items():
+                m[k] = v
+
+
+def _geometry_diff(snap, root) -> dict:
+    """What a repair changed: objects created/deleted, and per changed object vertices/faces and the largest move."""
+    now = {o.name: o for o in _hierarchy(root)}
+    out = {"created": sorted(set(now) - set(snap["objects"])), "deleted": sorted(set(snap["objects"]) - set(now)),
+           "changed": []}
+    for name, s in snap["objects"].items():
+        o = now.get(name)
+        if o is None:
+            continue
+        rec = {"object": name, "gml_id": s["props"].get("gml_id"), "feature": s["props"].get("cgml3_feature")}
+        moved = biggest = None
+        if s["data"] is not None and o.type == 'MESH':
+            a, b = s["data"], o.data
+            rec.update(vertices=[len(a.vertices), len(b.vertices)], faces=[len(a.polygons), len(b.polygons)])
+            if len(a.vertices) == len(b.vertices):
+                d = [((s["mw"] @ va.co) - (o.matrix_world @ vb.co)).length for va, vb in zip(a.vertices, b.vertices)]
+                moved, biggest = sum(1 for x in d if x > 1e-6), max(d, default=0.0)
+                rec.update(moved=moved, max_move_m=round(biggest, 6))
+        other = (s["parent"] != (o.parent.name if o.parent else None) or s["props"] != _props(o)
+                 or rec.get("vertices", [0, 0])[0] != rec.get("vertices", [0, 0])[1]
+                 or rec.get("faces", [0, 0])[0] != rec.get("faces", [0, 0])[1])
+        if moved or other:
+            out["changed"].append(rec)
+    return out
+
+
+def _check_counts(gid, citydoctor, version):
+    res = validate.__wrapped__([gid], version, citydoctor)
+    counts = {}
+    for b in res["buildings"].values():
+        for code, n in (b.get("checks") or {}).items():
+            counts[f"CityModeler:{code}"] = counts.get(f"CityModeler:{code}", 0) + int(n)
+        for code, n in (b.get("citydoctor") or {}).items():
+            counts[f"CityDoctor:{code}"] = counts.get(f"CityDoctor:{code}", 0) + int(n)
+    return counts, res
+
+
+def _worse(before: dict, after: dict) -> dict:
+    return {k: [before.get(k, 0), n] for k, n in after.items() if n > before.get(k, 0)}
+
+
+@_command
+def list_geometry_findings(building_id=None) -> dict:
+    """The findings of the last check (``validate`` / Check Geometry), each with its knowledge-base match
+    (``known`` / ``similar`` / ``unknown``), case id (``kb_id``) and the class of its repairs. Changes nothing."""
+    import json
+    from . import finding_catalog as fc
+    from . import validation_findings as vf
+    raw = bpy.context.scene.get(LAST_VALIDATION_KEY)
+    if not raw:
+        raise CommandError("NOT_FOUND", "no check yet: run validate([building_id]) or Check Geometry first")
+    rows = []
+    for i, r in enumerate(vf.rows(json.loads(raw))):
+        if building_id and r["building"] != str(building_id):
+            continue
+        m = fc.match(r["code"])
+        reps = (fc.finding(m["code"]) or {}).get("repairs", []) if m["code"] else []
+        rows.append({"index": i, "building": r["building"], "code": r["code"], "label": r["label"], "value": r["value"],
+                     "rings": len(r["rings"]), "edges": len(r["edges"]), "kb_match": m["match"], "kb_id": m["kb_id"],
+                     "kb_code": m["code"], "kb_status": m["status"],
+                     "repairs": {rc: fc.repair_class(rc) for rc in reps}})
+    return result(True, message=f"{len(rows)} finding(s)", findings=rows)
+
+
+@_command
+def get_geometry_finding(code) -> dict:
+    """The knowledge-base record of a finding code (all fields) and how the code matched."""
+    from . import finding_catalog as fc
+    m = fc.match(code)
+    return result(True, message=f"{code}: {m['match']}", match=m, finding=fc.finding(m["code"]) if m["code"] else None)
+
+
+@_command
+def find_known_error(code) -> dict:
+    """Is ``code`` known? ``match``: known / similar / unknown, the matching conditions and related codes."""
+    from . import finding_catalog as fc
+    m = fc.match(code)
+    return result(True, message=f"{code}: {m['match']}" + (f" ({m['kb_id']})" if m["kb_id"] else ""), **m)
+
+
+@_command
+def get_repair_guidance(code) -> dict:
+    """Repairs for finding ``code`` with their class (verified = approved method; unverified; unsafe; diagnosis),
+    what to do by hand, approaches that failed before, confirmed/suspected causes and the recommended next step."""
+    from . import finding_catalog as fc
+    g = fc.guidance(code)
+    return result(True, message=g["next_step"], **g)
+
+
+@_command
+def get_repair_history(code) -> dict:
+    """Earlier incidents of a finding or repair code: historical (catalog, with evidence) and recorded (log)."""
+    from . import finding_catalog as fc
+    h = fc.history(code)
+    return result(True, message=f"{len(h['historical'])} historical, {len(h['recorded'])} recorded, "
+                                f"{len(h['failed'])} failed or open", **h)
+
+
+@_command
+def preview_geometry_repair(building_id, repair_code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0) -> dict:
+    """What ``request_targeted_repair`` would touch, without changing anything: the procedure's status and
+    permission, the surfaces it may modify, how many it currently finds, and whether official roofs or window/door
+    walls are in reach (then the guard will reject a change to them)."""
+    from . import finding_catalog as fc
+    from . import geometry_repair as gr
+    _leave_edit_mode()
+    root = _building(building_id)
+    code = str(repair_code or "").upper()
+    entry = fc.repair_entry(code)
+    if entry is None:
+        raise CommandError("BAD_ARGUMENT", f"{code!r} is not a repair procedure of the knowledge base")
+    info = inspect_building(root)
+    may = set(entry["may_modify"])
+    targets = [{"gml_id": s["gml_id"], "type": s["type"]} for s in info["surfaces"] if s["type"] in may]
+    roofs = _roof_state(root)
+    shells = _shells(root)
+    found, roof_hits = None, []
+    if code in ("GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "GE_S_NOT_CLOSED", "GE_S_SELF_INTERSECTION"):
+        found = _count(code, shells, tolerance, angle_deg, _installations(root))
+    if code == "GE_P_NON_PLANAR":
+        roof_hits = [_gid(o) for _b, os_ in shells for o in os_ if _gid(o) in roofs and non_planar_faces(o, tolerance)]
+    if code == "CGML_FILLING_RELINK":
+        found = len(gr.stale_openings(root))
+    perm = fc.permission(code)
+    warn = []
+    if roof_hits:
+        warn.append(f"would move official roof polygons of {roof_hits}: the roof guard will reject the result")
+    links = _associations(root)
+    if links and ("Window" in may or "Door" in may):
+        warn.append("may change which wall a window/door belongs to: the association guard rejects that")
+    return result(True, message=f"{code} ({entry['status']}, {perm['class']}): {found if found is not None else '?'} "
+                                f"found; {len(targets)} surface(s) in reach; {perm['decision']} without approval",
+                  warnings=warn, repair=code, status=entry["status"], permission=perm, found=found,
+                  targets=targets, protected_roofs=sorted(roofs), roof_polygons_in_reach=roof_hits,
+                  openings=len(links), expected_changes=entry["expected_changes"],
+                  preconditions=entry["preconditions"], failed_approaches=entry["failed_approaches"])
+
+
+@_command
+def request_targeted_repair(building_id, repair_code, approval=None, finding_code=None, citydoctor=False,
+                            version="3.0", evidence_dir=None, protect_roofs=True, note="") -> dict:
+    """Run one repair procedure on one building under the knowledge base's rules, and record it as an incident.
+
+    1. ``permission``: unsafe/rejected/deprecated -> refused; not verified -> needs ``approval`` (a person: who, why).
+    2. Check before (``validate``), keep the pre-repair state (and with ``evidence_dir`` write ``before.gml``).
+    3. ``repair`` (City Modeler's own operation).
+    4. Measure: official roofs unchanged (``protect_roofs``), no window/door changed wall, no check got worse.
+       Any violation puts the building back exactly as it was (``REPAIR_REJECTED``).
+    5. Geometry difference, before/after counts and the decision go into the incident log (status candidate).
+    Returns ``decision``: APPLIED, REJECTED, NEEDS_REVIEW or FAILED, and ``incident_id``."""
+    import os
+    from . import finding_catalog as fc
+    _leave_edit_mode()
+    root = _building(building_id)
+    gid, code = _gid(root), str(repair_code or "").upper()
+    if code.startswith("GE_P_NON_PLANAR"):
+        code = "GE_P_NON_PLANAR"
+    perm = fc.permission(code, approval)
+    shown = bpy.context.scene.get(LAST_VALIDATION_KEY)  # the findings list; put back unless the model changed
+
+    def done(ok, decision, message, err="", evidence=None, **extra):
+        if decision != "APPLIED":
+            if shown is None:
+                bpy.context.scene.pop(LAST_VALIDATION_KEY, None)
+            else:
+                bpy.context.scene[LAST_VALIDATION_KEY] = shown
+        inc = fc.record_incident(kind="repair", building_id=gid, finding_code=finding_code, repair=code,
+                                 decision=decision, approval=approval, raw={"permission": perm},
+                                 evidence=evidence or {}, note=note or message)
+        return result(ok, err, message, advice=None if ok else fc.error(err), decision=decision,
+                      incident_id=inc["incident_id"], permission=perm, evidence=evidence or {}, **extra)
+
+    if not perm["allowed"]:
+        return done(False, "NEEDS_REVIEW", "; ".join(perm["reasons"]), "REPAIR_NEEDS_REVIEW")
+    try:
+        before, _res = _check_counts(gid, citydoctor, version)
+    except CommandError as e:
+        return done(False, "NEEDS_REVIEW", f"no baseline check: {e.code} {e}", "REPAIR_NEEDS_REVIEW")
+    ev = {"before": before}
+    if evidence_dir:
+        os.makedirs(evidence_dir, exist_ok=True)
+        ev["before_gml"] = os.path.join(evidence_dir, f"{gid}_before.gml")
+        export.__wrapped__(ev["before_gml"], version, scope="IDS", gml_ids=[gid], xsd=False)
+    roofs, links, snap = _roof_state(root), _associations(root), _snapshot(root)
+    try:
+        rep = repair(gid, code, version=version)
+        root = _building(gid)
+        problems = []
+        if not rep["ok"]:
+            problems.append(f"repair refused: {rep['error_code']} {rep['message']}")
+        else:
+            if protect_roofs:
+                problems += fc.roof_changes(roofs, _roof_state(root))
+            problems += fc.association_changes(links, _associations(root))
+        ev["geometry_diff"] = _geometry_diff(snap, root)
+        if not problems:
+            try:
+                after, _res = _check_counts(gid, citydoctor, version)
+                ev["after"] = after
+                worse = _worse(before, after)
+                problems += [f"{k}: {a} -> {b}" for k, (a, b) in worse.items()]
+            except CommandError as e:
+                problems.append(f"check after the repair failed: {e.code} {e}")
+        ev["repair_result"] = {k: rep.get(k) for k in ("ok", "error_code", "message", "before", "after")}
+        if problems:
+            _restore(snap)
+            ev["restored"] = True
+            decision = "FAILED" if not rep["ok"] else "REJECTED"
+            return done(False, decision, f"{code} on {gid} {decision.lower()}, building restored: "
+                        + "; ".join(problems[:6]), "REPAIR_REJECTED" if rep["ok"] else rep["error_code"],
+                        evidence=ev, problems=problems)
+        if evidence_dir:
+            ev["after_gml"] = os.path.join(evidence_dir, f"{gid}_after.gml")
+            export.__wrapped__(ev["after_gml"], version, scope="IDS", gml_ids=[gid], xsd=False)
+        changed = [c["gml_id"] or c["object"] for c in ev["geometry_diff"]["changed"]]
+        return done(True, "APPLIED", f"{code} on {gid}: {rep['message']}; roofs and window/door walls unchanged, "
+                    "no check got worse", evidence=ev, changed=changed, created=ev["geometry_diff"]["created"])
+    finally:
+        _drop_snapshot(snap)
+
+
+@_command
+def validate_repair_result(building_id, baseline, citydoctor=False, version="3.0") -> dict:
+    """Check the building again and compare with ``baseline`` (``evidence["before"]`` of a repair, ``{"validator:code":
+    n}``): ``worse`` (codes that rose), ``better``, ``same``. ``ok`` is False when anything got worse."""
+    gid = _gid(_building(building_id))
+    now, res = _check_counts(gid, citydoctor, version)
+    worse = _worse(dict(baseline or {}), now)
+    better = {k: [n, now.get(k, 0)] for k, n in dict(baseline or {}).items() if now.get(k, 0) < n}
+    return result(not worse, "" if not worse else "REPAIR_REJECTED",
+                  f"{len(worse)} code(s) worse, {len(better)} better", counts=now, worse=worse, better=better,
+                  xsd=res.get("xsd"))
+
+
+@_command
+def record_error_incident(finding_code, building_id=None, raw=None, note="") -> dict:
+    """Record a finding as a ``candidate`` incident (an unknown error, a case worth remembering). Writes the
+    raw diagnostic output as given; never creates a repair rule or a status. Returns the incident and the match."""
+    from . import finding_catalog as fc
+    inc = fc.record_incident(kind="finding", building_id=str(building_id) if building_id else None,
+                             finding_code=str(finding_code), raw=raw, note=note)
+    return result(True, message=f"{inc['incident_id']}: {finding_code} recorded as candidate ({inc['kb_match']})",
+                  incident=inc)

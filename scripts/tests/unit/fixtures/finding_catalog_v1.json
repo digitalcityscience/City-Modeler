@@ -1,0 +1,219 @@
+{
+  "about": "What each geometry finding means, where it usually comes from, and what repairs it. 'repair' is an agent_api.repair code (the wrench button in Edit > Geometry Findings, or Repair All); 'manual' is what to do in Blender when no button does it. Errors: what a refused repair or export means. Read by shared/finding_catalog.py.",
+  "findings": {
+    "GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE": {
+      "title": "Not planar",
+      "means": "A corner of the polygon is more than 1 cm off the polygon's plane.",
+      "cause": "Source data rounded per corner, or a roof/wall drawn through corners at different heights.",
+      "repair": "GE_P_NON_PLANAR",
+      "button": "Flatten (wrench) / Repair All",
+      "manual": "Bent more than 5 cm: Redraw Broken Faces draws it again as planar pieces. By hand: select the face, Mesh > Clean Up > Split Non-Planar Faces."
+    },
+    "GE_R_SELF_INTERSECTION": {
+      "title": "Ring crosses itself",
+      "means": "The polygon's outline crosses or touches itself, often three corners on one line (a needle).",
+      "cause": "Needle polygons left between two surfaces, or a closure polygon thinner than a few mm.",
+      "repair": "GE_REDRAW",
+      "button": "Redraw Broken Faces",
+      "manual": "Delete the needle face, then Weld T-Junctions; a real crossing: split the face at the crossing (Knife) into two faces."
+    },
+    "GE_S_NOT_CLOSED": {
+      "title": "Shell not closed",
+      "means": "Some edges of the shell are used by one polygon only: the solid has a hole.",
+      "cause": "A missing surface (roof part, ground, under a balcony), corners a few mm apart, or a corner lying inside a neighbour's edge (T-junction).",
+      "repair": "GE_S_NOT_CLOSED_FILL",
+      "button": "Close Open Shell / Repair All",
+      "manual": "If it stays open: the rest are edges used twice in one direction (overlapping or flipped polygons). Select the open edges (show the finding), delete the overlapping face, Flip the reversed one, then Close Open Shell."
+    },
+    "CGML_SHELL_OPEN": {
+      "title": "Shell open (no solid)",
+      "means": "The building was written as surfaces without a solid because its shell is open.",
+      "cause": "As for 'Shell not closed'.",
+      "repair": "GE_S_NOT_CLOSED_FILL",
+      "button": "Close Open Shell",
+      "manual": "As for 'Shell not closed'."
+    },
+    "CGML_FILLING_WITHOUT_HOLE": {
+      "title": "Window/door without hole",
+      "means": "A window or door does not sit in a hole of its wall.",
+      "cause": "Mostly a stale link: the wall was split (Split Bent Surfaces) and the window's material still names the old wall, so the writer puts it there; a file written that way imports the window into the wrong wall. Else the opening was moved or the wall redrawn after the hole was cut.",
+      "repair": "CGML_FILLING_RELINK",
+      "button": "Relink Openings",
+      "manual": "If it stays: delete the opening and place it again with the facade tools (Add Opening), so the wall gets its hole."
+    },
+    "SE_BS_UNFRAGMENTED": {
+      "title": "Bent surface",
+      "means": "One wall/roof surface holds polygons that point in different directions.",
+      "cause": "Source data grouped several roof or wall faces under one surface id.",
+      "repair": "SE_BS_UNFRAGMENTED",
+      "button": "Split Bent Surfaces / Repair All",
+      "manual": null
+    },
+    "GE_S_SELF_INTERSECTION": {
+      "title": "Polygons cross each other",
+      "means": "Two polygons of the shell cross or overlap beyond a shared edge.",
+      "cause": "A surface pushed through its neighbour, or two parts drawn on top of each other.",
+      "repair": null,
+      "button": "Find Self-Intersections (lists the pairs)",
+      "manual": "Find Self-Intersections names the two polygons. In Edit Mode move the corner that pokes through back to the neighbour's plane, or delete one of the overlapping faces and Close Open Shell."
+    },
+    "GE_S_NON_MANIFOLD_EDGE": {
+      "title": "Edge with more than two polygons",
+      "means": "An edge is shared by three or more polygons.",
+      "cause": "An inner wall or a second surface drawn inside the volume, or two parts touching along a line.",
+      "repair": null,
+      "button": null,
+      "manual": "Select > Select All by Trait > Non Manifold shows it. Delete the inner face; if two building parts touch, make them separate BuildingParts."
+    },
+    "GE_S_NON_MANIFOLD_VERTEX": {
+      "title": "Corner joins two volumes",
+      "means": "Two parts of the shell meet in a single corner only.",
+      "cause": "Two blocks touching at one corner.",
+      "repair": null,
+      "button": null,
+      "manual": "Split the building into BuildingParts, or move one corner a few cm so the blocks share an edge or nothing."
+    },
+    "GE_S_MULTIPLE_CONNECTED_COMPONENTS": {
+      "title": "Shell in several pieces",
+      "means": "The polygons of one solid form more than one separate piece.",
+      "cause": "A detached part (chimney, dormer, superstructure) inside the same solid.",
+      "repair": null,
+      "button": null,
+      "manual": "Select Linked (L) on the loose piece and move it into its own BuildingPart or BuildingInstallation."
+    },
+    "GE_P_INTERIOR_DISCONNECTED": {
+      "title": "Holes touch",
+      "means": "Holes of one polygon touch each other or the outline, so the polygon falls apart.",
+      "cause": "Windows placed edge to edge or on the wall's border.",
+      "repair": null,
+      "button": null,
+      "manual": "Move or shrink one of the openings so a strip of wall stays between them. A hole narrower than 1 cm running along the outline (LGV LoD3 roofs: the seam between a mansard face and a dormer cheek) is not an opening: delete the hole face, then Weld T-Junctions."
+    },
+    "GE_P_INTERSECTING_RINGS": {
+      "title": "Holes cross",
+      "means": "Two rings of one polygon cross.",
+      "cause": "Two openings overlap.",
+      "repair": null,
+      "button": null,
+      "manual": "Delete one of the overlapping openings."
+    },
+    "GE_R_CONSECUTIVE_POINTS_SAME": {
+      "title": "Repeated corner",
+      "means": "Two consecutive corners of a ring are the same point.",
+      "cause": "Corners merged by a weld or a snap.",
+      "repair": "GE_REDRAW",
+      "button": "Redraw Broken Faces",
+      "manual": "Mesh > Clean Up > Merge by Distance on that surface."
+    },
+    "GE_R_TOO_FEW_POINTS": {
+      "title": "Ring with fewer than three corners",
+      "means": "A polygon collapsed to a line or a point.",
+      "cause": "Corners merged by a weld or a snap.",
+      "repair": "GE_REDRAW",
+      "button": "Redraw Broken Faces",
+      "manual": "Delete the face (Mesh > Clean Up > Delete Loose / Degenerate Dissolve)."
+    },
+    "GE_S_POLYGON_WRONG_ORIENTATION": {
+      "title": "Polygon faces inward",
+      "means": "A polygon's normal points into the building.",
+      "cause": "Flipped face in the source or after an edit.",
+      "repair": "GE_REDRAW",
+      "button": "Redraw Broken Faces (turns flipped polygons)",
+      "manual": "Select the face, Mesh > Normals > Flip."
+    },
+    "GE_S_ALL_POLYGONS_WRONG_ORIENTATION": {
+      "title": "Whole shell faces inward",
+      "means": "Every normal points into the building.",
+      "cause": "The source wrote the rings clockwise.",
+      "repair": null,
+      "button": null,
+      "manual": "Select all faces, Mesh > Normals > Recalculate Outside."
+    },
+    "SE_BS_NOT_WALL": {
+      "title": "Wall is not vertical",
+      "means": "A WallSurface tilts more than 45 degrees.",
+      "cause": "A sloped face typed as wall (often a mansard roof or a closure).",
+      "repair": null,
+      "button": null,
+      "manual": "Change its surface type to RoofSurface (or OuterCeilingSurface) in the object's CityGML properties."
+    },
+    "SE_BS_NOT_GROUND": {
+      "title": "Ground is not facing down",
+      "means": "A GroundSurface does not face down.",
+      "cause": "A floor face typed as ground, or a flipped ground.",
+      "repair": null,
+      "button": null,
+      "manual": "Flip it (Mesh > Normals > Flip) or change its type (OuterFloorSurface / ClosureSurface)."
+    },
+    "SE_POLYGON_WITHOUT_SURFACE": {
+      "title": "Polygon without surface (CityDoctor 3.17)",
+      "means": "CityDoctor 3.17 does not know CityGML 3.0 window/door fillings and counts each of their polygons here.",
+      "cause": "Validator limit, not a model error.",
+      "repair": null,
+      "button": null,
+      "manual": "Nothing to do; the count equals the number of window and door polygons."
+    },
+    "Unknown_error": {
+      "title": "CityDoctor could not check",
+      "means": "CityDoctor stopped on this object.",
+      "cause": "Usually corners that differ in the 6th decimal or degenerate polygons.",
+      "repair": "GE_REDRAW",
+      "button": "Redraw Broken Faces, then Check Geometry",
+      "manual": "Export with 'Merge coincident corners' on."
+    }
+  },
+  "errors": {
+    "EXPORT_FAILED": {
+      "means": "The exporter refused the geometry (it writes nothing invalid).",
+      "do": "'degenerate (zero area)': a needle or collapsed face; run Redraw Broken Faces or delete that face. The message names the polygon id: search it in the Outliner."
+    },
+    "CLOSE_REFUSED": {
+      "means": "Scene and file coordinates do not match (a CRS change or an object origin moved).",
+      "do": "Apply the object's transforms (Ctrl+A) and export in the scene CRS, then close the shell."
+    },
+    "NOT_FOUND": {
+      "means": "No building with that id in the scene.",
+      "do": "Run Check Geometry again: the list is older than the scene."
+    },
+    "RECORD_BACKED": {
+      "means": "The building is open from the database as a record; repairs change only scene copies.",
+      "do": "Check it out for editing first."
+    },
+    "INTERNAL": {
+      "means": "The repair crashed (a bug in the add-on).",
+      "do": "Undo (Ctrl+Z), report the message with the building id; the other repairs still work."
+    },
+    "BAD_ARGUMENT": {
+      "means": "A command got a value it cannot use (the message names it).",
+      "do": "Fix the call; nothing in the scene changed."
+    },
+    "BAD_FACE": {
+      "means": "The face index does not exist on that surface.",
+      "do": "Run agent_api.inspect again; indices change after an edit."
+    },
+    "NOT_A_BUILDING": {
+      "means": "The id is not a Building or BuildingPart.",
+      "do": "Pass the building's gml_id (agent_api.inspect lists them)."
+    },
+    "NOT_A_WALL": {
+      "means": "Openings and balconies go on wall surfaces only.",
+      "do": "Pick a WallSurface face (agent_api.inspect)."
+    },
+    "NOT_DELETABLE": {
+      "means": "That object cannot be deleted by this command.",
+      "do": "Delete it in the Outliner if you are sure."
+    },
+    "PLACEMENT_REFUSED": {
+      "means": "The opening/balcony would overlap another one or leave the wall.",
+      "do": "Move or shrink it; the message says which one it hits."
+    },
+    "ROOF_REFUSED": {
+      "means": "The roof cannot be built on this footprint with these values.",
+      "do": "Check the footprint is closed and the heights are positive."
+    },
+    "SCOPE_ERROR": {
+      "means": "Nothing to export for this scope.",
+      "do": "Select the buildings or use scope SCENE."
+    }
+  }
+}

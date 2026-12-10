@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:city-modeler:finding-catalog:2",
+  "title": "City Modeler geometry error knowledge base (finding_catalog.json, version 2) and its incident records",
+  "type": "object",
+  "required": ["schema", "lifecycle", "findings", "repairs", "incidents", "errors"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "city-modeler-finding-catalog/2"},
+    "about": {"type": "string"},
+    "lifecycle": {
+      "type": "object",
+      "required": ["statuses", "rules"],
+      "properties": {
+        "statuses": {"const": ["candidate", "investigating", "verified", "rejected", "deprecated", "unsafe"]},
+        "rules": {"type": "array", "items": {"type": "string"}},
+        "migration_from_1": {"type": "string"}
+      }
+    },
+    "findings": {"type": "object", "additionalProperties": {"$ref": "#/$defs/finding"}},
+    "repairs": {"type": "object", "additionalProperties": {"$ref": "#/$defs/repair"}},
+    "incidents": {"type": "object", "additionalProperties": {"$ref": "#/$defs/historical_incident"}},
+    "errors": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object", "required": ["means", "do"], "additionalProperties": false,
+        "properties": {"means": {"type": "string"}, "do": {"type": "string"}}
+      }
+    }
+  },
+  "$defs": {
+    "status": {"enum": ["candidate", "investigating", "verified", "rejected", "deprecated", "unsafe"]},
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "verification": {
+      "type": "object",
+      "required": ["approved_by", "date", "evidence", "validation", "source_preservation", "regression_tests"],
+      "additionalProperties": false,
+      "properties": {
+        "approved_by": {"type": "string", "minLength": 1, "description": "the person who approved, not an agent"},
+        "date": {"type": "string", "format": "date"},
+        "evidence": {"$ref": "#/$defs/nonempty_strings"},
+        "validation": {"$ref": "#/$defs/nonempty_strings"},
+        "source_preservation": {"type": "string", "minLength": 1},
+        "regression_tests": {"$ref": "#/$defs/nonempty_strings"}
+      }
+    },
+    "nonempty_strings": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+    "verified_needs_evidence": {
+      "if": {"properties": {"status": {"const": "verified"}}, "required": ["status"]},
+      "then": {"required": ["verification"], "properties": {"verification": {"$ref": "#/$defs/verification"}}}
+    },
+    "finding": {
+      "type": "object",
+      "required": ["title", "means", "cause", "repair", "button", "manual",
+                   "kb_id", "validator", "category", "symptoms", "root_causes", "match", "citygml", "repairs", "status", "incidents"],
+      "additionalProperties": false,
+      "allOf": [{"$ref": "#/$defs/verified_needs_evidence"}],
+      "properties": {
+        "title": {"type": "string"},
+        "means": {"type": "string"},
+        "cause": {"type": "string"},
+        "repair": {"type": ["string", "null"]},
+        "button": {"type": ["string", "null"]},
+        "manual": {"type": ["string", "null"]},
+        "kb_id": {"type": "string", "pattern": "^KB-F-[0-9]{3}$"},
+        "validator": {"enum": ["CityModeler", "CityDoctor", "both"]},
+        "category": {"enum": ["planarity", "ring", "shell", "orientation", "semantics", "openings", "validator-limit"]},
+        "symptoms": {"$ref": "#/$defs/strings"},
+        "root_causes": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["cause", "confirmed", "evidence"], "additionalProperties": false,
+            "properties": {"cause": {"type": "string"}, "confirmed": {"type": "boolean"}, "evidence": {"$ref": "#/$defs/strings"}}
+          }
+        },
+        "match": {
+          "type": "object", "required": ["aliases", "conditions"], "additionalProperties": false,
+          "properties": {"aliases": {"$ref": "#/$defs/strings"}, "conditions": {"$ref": "#/$defs/strings"}}
+        },
+        "citygml": {"type": "string"},
+        "repairs": {"$ref": "#/$defs/strings"},
+        "status": {"$ref": "#/$defs/status"},
+        "verification": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/verification"}]},
+        "incidents": {"$ref": "#/$defs/strings"}
+      }
+    },
+    "repair": {
+      "type": "object",
+      "required": ["kb_id", "title", "operator", "changes_geometry", "changes_semantics", "may_modify", "status",
+                   "auto_safe", "requires_approval", "preconditions", "expected_changes", "preservation",
+                   "failed_approaches", "regression_tests", "verification", "history"],
+      "additionalProperties": false,
+      "allOf": [
+        {"$ref": "#/$defs/verified_needs_evidence"},
+        {"if": {"properties": {"changes_geometry": {"const": true}}},
+         "then": {"properties": {"auto_safe": {"const": false}, "requires_approval": {"const": true}}}},
+        {"if": {"properties": {"status": {"enum": ["unsafe", "rejected", "deprecated"]}}},
+         "then": {"properties": {"auto_safe": {"const": false}}}}
+      ],
+      "properties": {
+        "kb_id": {"type": "string", "pattern": "^KB-R-[0-9]{3}$"},
+        "title": {"type": "string"},
+        "operator": {"type": "string"},
+        "changes_geometry": {"type": "boolean"},
+        "changes_semantics": {"type": "boolean"},
+        "may_modify": {"$ref": "#/$defs/strings"},
+        "status": {"$ref": "#/$defs/status"},
+        "auto_safe": {"type": "boolean"},
+        "requires_approval": {"type": "boolean"},
+        "preconditions": {"$ref": "#/$defs/strings"},
+        "expected_changes": {"type": "string"},
+        "preservation": {"type": "string"},
+        "failed_approaches": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["approach", "result", "incidents"], "additionalProperties": false,
+            "properties": {"approach": {"type": "string"}, "result": {"type": "string"}, "incidents": {"$ref": "#/$defs/strings"}}
+          }
+        },
+        "regression_tests": {"$ref": "#/$defs/strings"},
+        "verification": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/verification"}]},
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["date", "status", "note", "by"], "additionalProperties": false,
+            "properties": {"date": {"type": "string"}, "status": {"$ref": "#/$defs/status"}, "note": {"type": "string"}, "by": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "historical_incident": {
+      "type": "object",
+      "required": ["date", "kind", "building_ids", "finding_codes", "error_codes", "repair", "commit", "outcome", "summary", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "date": {"type": "string"},
+        "kind": {"const": "historical"},
+        "building_ids": {"$ref": "#/$defs/strings"},
+        "finding_codes": {"$ref": "#/$defs/strings"},
+        "error_codes": {"$ref": "#/$defs/strings"},
+        "repair": {"type": ["string", "null"]},
+        "commit": {"type": "string"},
+        "outcome": {"enum": ["open", "fixed", "partially_fixed", "worsened", "worsened_then_fixed"]},
+        "summary": {"type": "string"},
+        "evidence": {"$ref": "#/$defs/nonempty_strings"}
+      }
+    },
+    "runtime_incident": {
+      "description": "One line of the incident log (geometry_incidents.jsonl), written by shared/geometry_kb.py.",
+      "type": "object",
+      "required": ["schema", "incident_id", "time", "kind", "status", "building_id", "finding_code", "kb_match",
+                   "repair", "decision", "approval", "raw", "evidence", "note", "versions"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "city-modeler-incident/1"},
+        "incident_id": {"type": "string", "pattern": "^INC-[0-9]{8}T[0-9]{6}-[0-9a-f]{6}$"},
+        "time": {"type": "string"},
+        "kind": {"enum": ["finding", "repair"]},
+        "status": {"const": "candidate", "description": "agents only ever write candidates"},
+        "building_id": {"type": ["string", "null"]},
+        "finding_code": {"type": ["string", "null"]},
+        "kb_match": {"enum": ["known", "similar", "unknown"]},
+        "repair": {"type": ["string", "null"]},
+        "decision": {"enum": ["RECORDED", "APPLIED", "REJECTED", "NEEDS_REVIEW", "FAILED"]},
+        "approval": {"type": ["string", "null"]},
+        "raw": {},
+        "evidence": {"type": "object"},
+        "note": {"type": "string"},
+        "versions": {"type": "object"}
+      }
+    }
+  }
+}
