@@ -193,16 +193,46 @@ def phase_a():
           and bpy.data.objects[win.name].parent.name == home and state_of(api.find_object(bid4)) == before,
           str(r["evidence"].get("association_check"))[:160])
 
-    # (5) official roof (LGV sample imported from the source copy): flatten would move it -> rejected
+    # (5) official roof (LGV sample imported from the source copy), roof policy "justified" (2026-12-10): a roof
+    # change may stay only as a classified JUSTIFIED_GEOMETRY_REPAIR; anything else is rolled back exactly
     clear()
     bpy.ops.cgml3.import_gml_file(filepath=SRC)
     gid = "DEHHALKAJ0000yAZ"
     roof_before = api._roof_state(api.find_object(gid))
     r = api.autonomous_repair_building(gid, WORK, source_path=SRC)
-    att = next((a for a in r["attempts"] if a["repair"] == "GE_P_NON_PLANAR"), {})
-    check("5 official roof flatten -> AUTO_REJECTED, building BLOCKED_GEOMETRY, roof unchanged",
-          att.get("review_state") == "AUTO_REJECTED" and r["outcome"] == "BLOCKED_GEOMETRY"
-          and api._roof_state(api.find_object(gid)) == roof_before, f"{r['message'][:120]} {att}")
+    items = {i["attempt_id"]: i for i in api.list_repair_reviews(gid)["reviews"]}
+    ok5 = bool(r["attempts"])
+    for att in r["attempts"]:
+        it = items.get(att["attempt_id"], {})
+        if att["review_state"] == "NEEDS_HUMAN_REVIEW":  # kept: no roof problem may be listed
+            ok5 &= it.get("roof_check") == []
+        else:  # rolled back: restored
+            ok5 &= bool(it.get("restored")) or att["review_state"] in ("NOT_ATTEMPTED", "AUTO_REJECTED")
+    if all(a["review_state"] != "NEEDS_HUMAN_REVIEW" for a in r["attempts"]):
+        ok5 &= api._roof_state(api.find_object(gid)) == roof_before
+    check("5 official roof: kept repairs are classified justified, rejected ones are restored exactly",
+          ok5, f"{r['message'][:160]} {[(a['repair'], a['review_state']) for a in r['attempts']]}")
+    # (5b) an unsupported roof change (a whole roof polygon lifted 0.5 m) is never kept
+    clear()
+    bpy.ops.cgml3.import_gml_file(filepath=SRC)
+    b5 = api.find_object(gid)
+    roof_before = api._roof_state(b5)
+    real = api.repair
+
+    def lift_roof(gid_, code, **kw):
+        o = next(x for x in api.find_object(gid_).children_recursive if str(x.get("cgml3_feature")) == "RoofSurface")
+        for i in o.data.polygons[0].vertices:
+            o.data.vertices[i].co.z += 0.5
+        o.data.update()
+        return api.result(True, message="lifted a roof polygon", changed=[o.name], before=1, after=0)
+    api.repair = lift_roof
+    try:
+        r = api.request_targeted_repair(gid, "GE_S_NOT_CLOSED", mode="autonomous", workdir=WORK, source_path=SRC)
+    finally:
+        api.repair = real
+    check("5b unsupported roof change -> AUTO_REJECTED and roof restored",
+          r["review_state"] == "AUTO_REJECTED" and api._roof_state(api.find_object(gid)) == roof_before,
+          str(r["evidence"].get("roof_check"))[:200])
     check("source file untouched by the whole phase", sha(SRC) == st["src_sha"])
     check("summary written for the unattended run",
           os.path.isfile(os.path.join(WORK, gid, "autonomous_summary.json")))
