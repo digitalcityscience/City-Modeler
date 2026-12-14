@@ -964,6 +964,24 @@ def _dissolve_verts_at(obj, points_world, collinear_only, tol=1e-4):
     return len(hits)
 
 
+def _notch_host_plane(wall, wall_faces, fill):
+    """(normal, point) of the wall face that holds a ground-notch ``fill``. A WallSurface object can carry several
+    faces (an imported building's walls of more than one facade): the host is the face parallel to the door that is
+    nearest to it, not the wall's first face (projecting onto another facade's plane found no notch corner)."""
+    mw = wall.matrix_world
+    pts = [fill.matrix_world @ v.co for v in fill.data.vertices]
+    centre = sum(pts, Vector((0.0, 0.0, 0.0))) / max(len(pts), 1)
+    fn = None
+    if fill.data.polygons:
+        fn = (fill.matrix_world.to_3x3() @ fill.data.polygons[0].normal).normalized()
+    planes = []
+    for f in wall_faces:
+        n = (mw.to_3x3() @ f.normal).normalized()
+        planes.append((n, mw @ wall.data.vertices[f.vertices[0]].co))
+    parallel = [pl for pl in planes if fn is None or abs(pl[0].dot(fn)) > 0.99] or planes
+    return min(parallel, key=lambda pl: abs((centre - pl[1]).dot(pl[0])))
+
+
 def close_opening(fill) -> str:
     """B55: the inverse of placing ``fill`` (a Window/Door about to be
     deleted), so the host wall is whole again and the shell stays closed:
@@ -1004,8 +1022,7 @@ def close_opening(fill) -> str:
     if not wall_faces:
         return ""
     mw = wall.matrix_world
-    n = (mw.to_3x3() @ wall_faces[0].normal).normalized()
-    p0 = mw @ wall.data.vertices[wall_faces[0].vertices[0]].co
+    n, p0 = _notch_host_plane(wall, wall_faces, fill)
     corners = []
     for v in fill.data.vertices:
         w = fill.matrix_world @ v.co

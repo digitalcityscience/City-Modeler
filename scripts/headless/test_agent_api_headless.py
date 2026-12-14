@@ -187,6 +187,40 @@ def main():
     bad = api.validate_layout(dict(layout, openings=[dict(layout["openings"][0], kind="Window")]))
     check("X7: validate_layout refuses a window with a role", any("role" in p for p in bad), str(bad))
 
+    # ---------------------------------------------------------------- X2 + B55 on a multi-face wall
+    # An imported WallSurface object can hold faces of several facades. A ground-notch door on a face that is not
+    # the object's first face must still be closed by delete_feature (the notch was projected onto face 0's plane
+    # before, nothing was dissolved, and with X2 the delete is refused).
+    bd = os.environ.get("CITY_MODELER_SAMPLES") or os.path.expanduser("~/Desktop/blender_test_files/buildings")
+    sample = os.path.join(bd, "buildings_lod3_citygml_3_0.gml")
+    if not os.path.isfile(sample):
+        check("multi-face wall sample present", False, sample)
+    else:
+        bpy.ops.wm.read_homefile(use_empty=True)
+        bpy.ops.cgml3.import_gml_file(filepath=sample)
+        cand = None
+        for b in api.inspect()["buildings"]:
+            for s in b["surfaces"]:
+                faces = [f for f in s["faces"] if f.get("role") == "polygon"]
+                n0 = faces[0].get("normal") if faces else None
+                for f in faces[1:]:
+                    fr = f.get("frame")
+                    if f["can_host"] and fr and fr["width"] >= 3 and fr["height"] >= 3 and n0 and f.get("normal") \
+                            and sum(a * c for a, c in zip(n0, f["normal"])) < 0.9:
+                        cand = cand or (s["gml_id"], f["index"], fr)
+        check("a wall object with a host face that is not parallel to its first face", cand is not None)
+        if cand:
+            wid, face, fr = cand
+            wall = api.find_object(wid)
+            before = sorted(tuple(round(c, 4) for c in (wall.matrix_world @ v.co)) for v in wall.data.vertices)
+            r = api.add_opening(wid, face, 0.5, 1.2 / fr["height"], 1.0, 2.0, kind="Door", role="entrance")
+            check("multi-face wall: entrance notch on a later face", r["ok"] and r.get("topology") == "ground_notch",
+                  r["message"])
+            d = api.delete_feature(r["created"][0]) if r["ok"] else {"ok": False, "message": "not placed"}
+            after = sorted(tuple(round(c, 4) for c in (wall.matrix_world @ v.co)) for v in wall.data.vertices)
+            check("multi-face wall: delete closes the notch, the wall's corners are as before",
+                  d["ok"] and after == before, f"{d['message']}; corners {len(before)} -> {len(after)}")
+
     print("ALL PASS" if not FAILURES else f"FAILED: {len(FAILURES)}")
     sys.exit(1 if FAILURES else 0)
 
