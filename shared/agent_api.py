@@ -289,6 +289,8 @@ ERRORS = {
     "BUSY": "a longer operation the user started is still running; wait for it and call again",
     "REPAIR_NEEDS_REVIEW": "the knowledge base does not allow this repair or review as asked (unsafe, not unattended, no person)",
     "REPAIR_REJECTED": "the repair changed something protected or made a check worse; the building was restored",
+    "HOLE_NOT_CLOSED": "deleting the Window / Door would leave its wall open (no hole or notch found); nothing deleted",
+    "NO_MATERIAL": "the Window / Door has no material to carry its generic attributes",
 }
 
 OPENING_KINDS = ("Window", "Door")
@@ -448,33 +450,78 @@ def _kind(kind):
 @_command
 def add_opening(wall_id, face, u, v, width=1.2, height=1.4, kind="Window", topology="AUTO",
                 depth=None, source="agent", model_name=None, model_version=None, confidence=None,
-                extras=None) -> dict:
+                extras=None, role=None) -> dict:
     """Put a Window / Door with its centre at ``(u, v)`` (fractions of the face frame) on face
     ``face`` of the WallSurface ``wall_id`` (a merged building is split into surfaces first).
-    Door ``topology``: AUTO (bottom within 1 cm of the face bottom = ground notch), FLOATING, GROUND."""
+    Door ``topology``: AUTO (bottom within 1 cm of the face bottom = ground notch), FLOATING, GROUND.
+    ``role="entrance"`` (Door only, B81): the door stands on the ground as a notch and the export writes
+    the building's address on it; ``topology`` must then be AUTO or GROUND. Source, model, version,
+    confidence and ``extras`` are written to the file as generic attributes of the opening (X4)."""
     from .facade_placement import (DEFAULT_WINDOW_DEPTH, FacadeElementDefinition, PlacementRequest,
-                                   place_semantic_element)
+                                   place_semantic_element, provenance_generics, store_opening_generics)
     kind = _kind(kind)
     topology = str(topology or "AUTO").upper()
     if topology not in DOOR_TOPOLOGIES:
         raise CommandError("BAD_ARGUMENT", f"topology must be one of {DOOR_TOPOLOGIES}")
+    entrance = _entrance_role(role, kind, topology)
     width, height = _number("width", width, positive=True), _number("height", height, positive=True)
     u, v = _number("u", u, 0.0, 1.0), _number("v", v, 0.0, 1.0)
     depth = DEFAULT_WINDOW_DEPTH if depth is None else _number("depth", depth, 0.0, 2.0)
     surface, changed = _wall_surface(wall_id, face)
     definition = FacadeElementDefinition(
         semantic_type=kind, width=width, height=height, depth=depth, generator_name="agent_api",
-        door_touches_ground=None if kind == "Window" or topology == "AUTO" else topology == "GROUND")
+        door_touches_ground=None if kind == "Window" or topology == "AUTO" else topology == "GROUND",
+        entrance=entrance)
     placement = PlacementRequest(position_uv=(u, v),
                                  **_placement_kw(source, model_name, model_version, confidence, extras))
     try:
         fill = place_semantic_element(definition, surface, placement)
     except (ValueError, RuntimeError, NotImplementedError) as e:
         raise CommandError("PLACEMENT_REFUSED", str(e))
+    store_opening_generics(fill, provenance_generics(placement))  # X4
     return result(True, message=f"{kind} {_gid(fill)} on {surface.semantic_id} face {surface.face_indices[0]}",
                   created=[_gid(fill)], changed=changed + [surface.semantic_id], object=fill.name,
                   surface={"gml_id": surface.semantic_id, "face": surface.face_indices[0]},
-                  topology=str(fill.get("cgml_authoring_topology") or "ring"))
+                  topology=str(fill.get("cgml_authoring_topology") or "ring"),
+                  role="entrance" if fill.get("cgml_entrance_door") else None)
+
+
+OPENING_ROLES = ("entrance",)
+
+
+def _entrance_role(role, kind, topology) -> bool:
+    """X7: ``role`` of an opening; True for an entrance door. Refuses a role a Window cannot have and an
+    entrance that is asked to float."""
+    if role is None or role == "":
+        return False
+    if role not in OPENING_ROLES:
+        raise CommandError("BAD_ARGUMENT", f"role must be None or one of {OPENING_ROLES} (got {role!r})")
+    if kind != "Door":
+        raise CommandError("BAD_ARGUMENT", "role 'entrance' is for a Door only")
+    if str(topology or "AUTO").upper() == "FLOATING":
+        raise CommandError("BAD_ARGUMENT", "an entrance door stands on the ground: topology FLOATING is refused")
+    return True
+
+
+@_command
+def set_attributes(gml_id, attributes) -> dict:
+    """X4: merge ``attributes`` (name -> str / int / float / bool) into the generic attributes a Window /
+    Door writes to the file. Other objects are refused (their attributes have their own editors)."""
+    from .facade_placement import store_opening_generics
+    obj = _need(gml_id)
+    if not is_opening(obj):
+        raise CommandError("BAD_ARGUMENT", f"{gml_id!r} is not a Window / Door")
+    if not isinstance(attributes, dict) or not attributes:
+        raise CommandError("BAD_ARGUMENT", "attributes must be a non-empty dict")
+    bad = [k for k, v in attributes.items()
+           if not str(k).strip() or str(k).startswith("cgml") or not isinstance(v, (str, int, float, bool))]
+    if bad:
+        raise CommandError("BAD_ARGUMENT", f"attribute names must be non-empty, not cgml*, values scalar: {bad}")
+    _guard_records([obj], "agent attributes")
+    mats = store_opening_generics(obj, {str(k): v for k, v in attributes.items()})
+    if not mats:
+        raise CommandError("NO_MATERIAL", f"{gml_id!r} has no material to carry generic attributes")
+    return result(True, message=f"{len(attributes)} attribute(s) on {gml_id}", changed=[gml_id], materials=mats)
 
 
 @_command
@@ -496,10 +543,13 @@ def add_openings_grid(wall_id, face, columns, rows, width=1.2, height=1.4, step_
     surface, changed = _wall_surface(wall_id, face)
     wall = bpy.data.objects[surface.object_name]
     centre = surface_world_point_from_uv(surface, origin_uv)
+    kw = _placement_kw(source, model_name, model_version, confidence, extras)
     created, failed = array_openings(
         wall, centre, Vector(surface.horizontal_axis_world), Vector(surface.vertical_axis_world), kind,
-        width, height, columns, rows, step_x, step_z,
-        placement_kw=_placement_kw(source, model_name, model_version, confidence, extras))
+        width, height, columns, rows, step_x, step_z, placement_kw=kw)
+    from .facade_placement import PlacementRequest, provenance_generics, store_opening_generics
+    for obj in created:  # X4
+        store_opening_generics(obj, provenance_generics(PlacementRequest(**kw)))
     skipped = [{"column": c, "row": r, "reason": why} for c, r, why in failed]
     if not created:
         return result(False, "PLACEMENT_REFUSED", f"none of the {columns * rows} {kind.lower()}s fit",
@@ -596,7 +646,10 @@ def delete_feature(gml_id) -> dict:
     if is_opening(obj):
         wall = obj.parent
         msg = close_opening(obj)
-        changed = [_gid(wall)] if wall is not None and msg else []
+        if not msg:  # X2: deleting the filling would leave the hole open; the scene stays as it was
+            raise CommandError("HOLE_NOT_CLOSED", f"no hole or door notch of {gml_id!r} was found in its wall; "
+                                                  "nothing deleted")
+        changed = [_gid(wall)] if wall is not None else []
     elif feat not in BUILDING_TYPES + ("BuildingInstallation",) + FURNITURE_TYPES:
         raise CommandError("NOT_DELETABLE", f"{feat or obj.type} objects are not deleted by the agent API "
                                             "(a boundary surface would open the building's shell)")
@@ -642,18 +695,19 @@ def fix_planarity(building_id=None, tolerance=DEFAULT_TOLERANCE_M) -> dict:
 
 @_command
 def export(path, version="3.0", scope="SCENE", gml_ids=None, xsd=True, format="citygml", seq=False,
-           precision=3, textures=None) -> dict:
+           precision=3, textures=None, keep_solid_refs=True) -> dict:
     """Write a CityGML file, or with ``format="cityjson"`` a CityJSON 2.0 file (``seq``: CityJSONSeq,
     ``precision``: decimals; Building, CityFurniture and Transportation in the CityJSON core profile, where
     Section / Intersection / TrafficSpace are flattened into their road and a Track is not written: the
     counts are in ``export["reduced"]`` / ``export["not_written"]`` and in the warnings). ``scope``: SCENE (default), SELECTION or IDS
     (``gml_ids``). ``textures``: write texture images + coordinates (None: the Save tab's "Export textures",
-    off by default). The result has the written / skipped top-level ids and the XSD result (CityGML) or
-    the self-check result (CityJSON); geometry is not checked."""
-    return _export(path, version, scope, gml_ids, xsd, format, seq, precision, textures)
+    off by default). ``keep_solid_refs`` (CityGML): write each building's lodNSolid as XLinks to its boundary
+    polygons (B48; authored buildings always get one). The result has the written / skipped top-level ids and the
+    XSD result (CityGML) or the self-check result (CityJSON); geometry is not checked."""
+    return _export(path, version, scope, gml_ids, xsd, format, seq, precision, textures, keep_solid_refs)
 
 
-def _export(path, version, scope, gml_ids, xsd, format, seq, precision, textures) -> dict:
+def _export(path, version, scope, gml_ids, xsd, format, seq, precision, textures, keep_solid_refs) -> dict:
     import os
     from . import export_scope
     from ..ops import export_gml
@@ -674,7 +728,7 @@ def _export(path, version, scope, gml_ids, xsd, format, seq, precision, textures
     if not path.lower().endswith(".gml"):
         raise CommandError("BAD_ARGUMENT", "path must end with .gml")
     opt = export_gml.options(citygml_version=str(version), scope=scope, scope_gml_ids=",".join(ids), xsd=bool(xsd),
-                             textures=textures)
+                             textures=textures, write_lod_solid_refs=bool(keep_solid_refs))
     try:
         rec = export_gml.run_now(f"Exporting {os.path.basename(path)}",
                                  lambda job: export_gml.file_steps(job, path, opt))
@@ -1343,6 +1397,11 @@ def validate_layout(layout) -> list:
             num(f"{w}.{k}", o.get(k), positive=True)
         if o.get("topology", "AUTO") not in DOOR_TOPOLOGIES:
             p.append(f"{w}.topology must be one of {DOOR_TOPOLOGIES}")
+        if o.get("role") is not None:  # X7
+            try:
+                _entrance_role(o.get("role"), o.get("kind"), o.get("topology", "AUTO"))
+            except CommandError as e:
+                p.append(f"{w}.role: {e}")
     grid = layout.get("grid")
     if grid is not None:
         if not isinstance(grid, dict):
@@ -1378,12 +1437,12 @@ def validate_layout(layout) -> list:
 
 
 def _layout_items(layout, surface):
-    """``[(label, kind, world centre, width, height, topology)]`` of openings and the grid."""
+    """``[(label, kind, world centre, width, height, topology, role)]`` of openings and the grid."""
     from .facade_placement import surface_world_point_from_uv
     items = []
     for i, o in enumerate(layout.get("openings", [])):
         items.append((f"openings[{i}]", o["kind"], surface_world_point_from_uv(surface, (o["u"], o["v"])),
-                      float(o["width"]), float(o["height"]), o.get("topology", "AUTO")))
+                      float(o["width"]), float(o["height"]), o.get("topology", "AUTO"), o.get("role")))
     g = layout.get("grid")
     if g:
         h, v = Vector(surface.horizontal_axis_world), Vector(surface.vertical_axis_world)
@@ -1391,7 +1450,7 @@ def _layout_items(layout, surface):
         for r in range(g["rows"]):
             for c in range(g["columns"]):
                 items.append((f"grid[{c},{r}]", g.get("kind", "Window"), start + h * (c * g["step_x"]) + v * (r * g["step_z"]),
-                              float(g["width"]), float(g["height"]), "AUTO"))
+                              float(g["width"]), float(g["height"]), "AUTO", None))
     return items
 
 
@@ -1442,7 +1501,7 @@ def apply_facade_layout(layout) -> dict:
     prov = _placement_kw(src.pop("kind", "deep_learning"), src.pop("model_name", None), src.pop("model_version", None),
                          src.pop("confidence", None), {**src, "layout_schema": LAYOUT_SCHEMA})
     created, skipped, placed_at = [], [], {}
-    for label, kind, centre, width, height, topology in _layout_items(layout, surface):
+    for label, kind, centre, width, height, topology, role in _layout_items(layout, surface):
         surf = _surface_at(wall, centre)
         if surf is None:
             skipped.append({"item": label, "reason": "outside the wall face"})
@@ -1453,16 +1512,19 @@ def apply_facade_layout(layout) -> dict:
             placed_at[label] = same
             continue
         from .facade_placement import (FacadeElementDefinition, PlacementRequest, place_semantic_element,
-                                       surface_uv_from_world_point)
+                                       provenance_generics, store_opening_generics, surface_uv_from_world_point)
         u, v = surface_uv_from_world_point(surf, centre)
         definition = FacadeElementDefinition(
             semantic_type=kind, width=width, height=height, generator_name="facade_layout",
-            door_touches_ground=None if kind == "Window" or topology == "AUTO" else topology == "GROUND")
+            door_touches_ground=None if kind == "Window" or topology == "AUTO" else topology == "GROUND",
+            entrance=role == "entrance")
+        request = PlacementRequest(position_uv=(u, v), **prov)
         try:
-            fill = place_semantic_element(definition, surf, PlacementRequest(position_uv=(u, v), **prov))
+            fill = place_semantic_element(definition, surf, request)
         except (ValueError, RuntimeError, NotImplementedError) as e:
             skipped.append({"item": label, "reason": str(e)})
             continue
+        store_opening_generics(fill, provenance_generics(request))  # X4
         created.append(_gid(fill))
         placed_at[label] = fill
     for i, inst in enumerate(layout.get("installations", []) or []):

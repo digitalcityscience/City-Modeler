@@ -57,6 +57,17 @@ Tests: `scripts/tests/unit/test_geometry_kb.py` (no Blender; needs jsonschema), 
 `scripts/headless/test_autonomous_repair.py` (four Blender processes: work, later review, crash, recovery),
 `scripts/headless/test_geometry_kb_ui.py` (needs a window).
 
+## Headless callers: openings, provenance, export
+- `add_opening(..., role="entrance")` (Door only): a ground notch that writes the building's address; any other door
+  floats with `topology="FLOATING"`. The layout document takes the same `role` per opening.
+- Source, model, version, confidence and `extras` of `add_opening` / `add_openings_grid` / `apply_facade_layout` are
+  written to the file as generic attributes of the opening (`placement_*` plus the extras names);
+  `set_attributes(gml_id, {...})` adds more to a Window / Door. Interactive Draw keeps only its in-scene record.
+- `delete_feature` on a Window / Door whose hole or notch is not found fails with `HOLE_NOT_CLOSED` and deletes
+  nothing.
+- `export(..., keep_solid_refs=True)` writes each building's solid as XLinks to its boundary polygons.
+- Test: `scripts/headless/test_agent_api_headless.py`.
+
 ## When a command fails: record, then fix or report
 Every failed command is already written to the error journal (`agent_api.errors()`; file
 `<Blender config>/city_modeler/error_journal.jsonl`). The failed result carries `journal`: `signature`, `known`, `count`

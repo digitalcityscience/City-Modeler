@@ -712,6 +712,14 @@
     "REPAIR_REJECTED": {
       "means": "The repair ran, but it changed something protected (an official roof, a window/door's wall); the building was put back as it was.",
       "do": "Do not repeat it on this building. The incident is recorded; repair by hand with a person or leave the finding documented."
+    },
+    "HOLE_NOT_CLOSED": {
+      "means": "The Window/Door has no hole (interior ring with its opening link or its corners) and no door notch in its wall, so deleting it would leave the wall open; nothing was deleted (X2).",
+      "do": "Inspect the wall: relink the opening to its ring (CGML_FILLING_WITHOUT_HOLE in validate) or report it; do not delete the filling alone."
+    },
+    "NO_MATERIAL": {
+      "means": "The Window/Door has no material, and a CityGML 3.0 filling surface writes its generic attributes from its material (B88).",
+      "do": "Re-create the opening through add_opening; it gets its own material."
     }
   }
 }

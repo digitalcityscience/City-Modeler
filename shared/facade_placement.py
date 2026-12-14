@@ -221,20 +221,64 @@ def place_semantic_element(
 
     kind = (definition.semantic_type or "").strip().lower()
     if kind == "window":
-        return _place_interior_ring_opening(definition, surface, placement)
-    if kind == "door":
+        fill = _place_interior_ring_opening(definition, surface, placement)
+    elif kind == "door":
         if definition.entrance:
             definition, placement = _entrance_on_ground(surface, definition, placement)
-            door = _place_door(definition, surface, placement)
-            door["cgml_entrance_door"] = True
-            return door
-        if definition.door_touches_ground is not True:
-            definition, placement = _door_on_balcony_floor(surface, definition, placement)
-        return _place_door(definition, surface, placement)
-    raise NotImplementedError(
-        f"place_semantic_element: '{definition.semantic_type}' is not implemented "
-        "(only Window and Door / interior-ring opening)."
-    )
+            fill = _place_door(definition, surface, placement)
+            fill["cgml_entrance_door"] = True
+        else:
+            if definition.door_touches_ground is not True:
+                definition, placement = _door_on_balcony_floor(surface, definition, placement)
+            fill = _place_door(definition, surface, placement)
+    else:
+        raise NotImplementedError(
+            f"place_semantic_element: '{definition.semantic_type}' is not implemented "
+            "(only Window and Door / interior-ring opening)."
+        )
+    return fill
+
+
+# X4: provenance reaches the file for agent / headless placements (agent_api.add_opening and
+# apply_facade_layout call these; interactive Draw / Stamp keep only the in-scene cgml_* record, B88). The
+# exporter skips cgml_* keys, and a CityGML 3.0 filling surface takes its generic attributes from its
+# material's surface store (B88), so the values are written there under exportable names.
+PROVENANCE_PREFIX = "placement_"
+
+
+def provenance_generics(placement) -> dict:
+    """The generic attributes of a placement: source, model, version, confidence, then ``extras``
+    (scalars as they are, anything else as JSON text). An extras key never overrides the four."""
+    import json
+    out = {}
+    for key, val in (placement.extras or {}).items():
+        if val is None or not str(key).strip():
+            continue
+        out[str(key)] = val if isinstance(val, (str, int, float, bool)) else json.dumps(val, sort_keys=True)
+    out[PROVENANCE_PREFIX + "source"] = str(placement.source or "")
+    for name in ("model_name", "model_version"):
+        if getattr(placement, name):
+            out[PROVENANCE_PREFIX + name] = str(getattr(placement, name))
+    if placement.confidence is not None:
+        out[PROVENANCE_PREFIX + "confidence"] = float(placement.confidence)
+    return out
+
+
+def store_opening_generics(fill, attrs: dict) -> list:
+    """Merge ``attrs`` into the surface generic-attribute store of every material of ``fill`` (dict
+    and JSON copy, as the importer keeps them). Returns the material names written."""
+    import json
+    if fill is None or getattr(fill, "data", None) is None or not attrs:
+        return []
+    written = []
+    for mat in {m for m in fill.data.materials if m is not None}:
+        raw = mat.get("cgml3_surface_generic_attributes", None)
+        cur = raw.to_dict() if hasattr(raw, "to_dict") else (dict(raw) if isinstance(raw, dict) else {})
+        cur.update(attrs)
+        mat["cgml3_surface_generic_attributes"] = cur
+        mat["cgml3_surface_generic_attributes_json"] = json.dumps(cur, sort_keys=True)
+        written.append(mat.name)
+    return sorted(written)
 
 
 def _entrance_on_ground(surface, definition, placement):
