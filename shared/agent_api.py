@@ -486,6 +486,82 @@ def add_opening(wall_id, face, u, v, width=1.2, height=1.4, kind="Window", topol
                   role="entrance" if fill.get("cgml_entrance_door") else None)
 
 
+# a requested centre further off a face plane than this is not on that face
+CORNERS_PLANE_TOL_M = 0.25
+
+
+def _corner_points(corners):
+    """Four points of three numbers each (file coordinates), as Python floats."""
+    try:
+        pts = [tuple(float(c) for c in p) for p in corners]
+    except (TypeError, ValueError):
+        raise CommandError("BAD_ARGUMENT", "corners must be four points of three numbers")
+    if len(pts) != 4 or any(len(p) != 3 for p in pts):
+        raise CommandError("BAD_ARGUMENT", "corners must be four points of three numbers")
+    return pts
+
+
+def _locate_face(centre, wall_id=None, face=None):
+    """``(wall_id, face)`` holding the scene point ``centre``: the given face, else the host face whose plane holds it
+    within ``CORNERS_PLANE_TOL_M`` and whose frame contains it; the nearest plane wins."""
+    best = None
+    for b in inspect()["buildings"]:
+        for s in b["surfaces"]:
+            if wall_id and s["gml_id"] != wall_id:
+                continue
+            for f in s["faces"]:
+                fr = f.get("frame")
+                if not f.get("can_host") or not fr or (face is not None and f["index"] != face):
+                    continue
+                o, u, v = Vector(fr["origin"]), Vector(fr["u_axis"]), Vector(fr["v_axis"])
+                rel = Vector(centre) - o
+                x, y, d = rel.dot(u), rel.dot(v), rel.dot(u.cross(v).normalized())
+                if abs(d) <= CORNERS_PLANE_TOL_M and -1e-6 <= x <= fr["width"] + 1e-6 \
+                        and -1e-6 <= y <= fr["height"] + 1e-6 and (best is None or abs(d) < best[0]):
+                    best = (abs(d), s["gml_id"], f["index"])
+    if best is None:
+        raise CommandError("BAD_FACE", f"no wall face holds the point {tuple(round(c, 3) for c in centre)}"
+                                       + (f" on {wall_id} face {face}" if wall_id else ""))
+    return best[1], best[2]
+
+
+@_command
+def add_opening_from_corners(corners, kind="Window", role=None, wall_id=None, face=None, depth=0.0, source="agent",
+                             model_name=None, model_version=None, confidence=None, extras=None) -> dict:
+    """Place a Window / Door from its four corners in file coordinates (the CRS of the imported file), for callers
+    that measure in the world: headless callers and an agent through ``cgml.agent_call`` use this one function.
+
+    The scene origin is subtracted in Python floats before any ``Vector`` exists (a float32 Vector is half a metre
+    per step at a UTM northing). The host face is ``wall_id`` / ``face`` when given, else the face whose plane holds
+    the corners' centre within 0.25 m and whose frame contains it. Width, height and centre are measured in that
+    face's own frame; a Window or an entrance (``role="entrance"``) is placed with topology AUTO, any other Door
+    floats. The result adds ``corner_error_m``: the largest distance from a requested corner to the placed filling."""
+    from .facade_placement import surface_uv_from_world_point
+    from .shell_closure import _file_offset
+    kind = _kind(kind)
+    pts = _corner_points(corners)
+    off = _file_offset()
+    local = [tuple(p[k] - off[k] for k in range(3)) for p in pts]   # doubles, then small numbers
+    centre = tuple(sum(q[k] for q in local) / 4.0 for k in range(3))
+    wid, fidx = _locate_face(centre, wall_id, face)
+    surface, _changed = _wall_surface(wid, fidx)
+    o, h, v = Vector(surface.origin_world), Vector(surface.horizontal_axis_world), Vector(surface.vertical_axis_world)
+    xs = [(Vector(q) - o).dot(h) for q in local]
+    ys = [(Vector(q) - o).dot(v) for q in local]
+    width, height = max(xs) - min(xs), max(ys) - min(ys)
+    cu, cv = surface_uv_from_world_point(surface, Vector(centre))
+    topology = "AUTO" if kind == "Window" or role == "entrance" else "FLOATING"   # only an entrance stands on the ground
+    res = add_opening.__wrapped__(wid, fidx, cu, cv, width, height, kind=kind, topology=topology, depth=depth,
+                                  source=source, model_name=model_name, model_version=model_version,
+                                  confidence=confidence, extras=extras, role=role)
+    fill = find_object(res["created"][0])
+    placed = [tuple(float(c) + off[k] for k, c in enumerate(fill.matrix_world @ vv.co)) for vv in fill.data.vertices]
+    err = max(min(sum((a - b) ** 2 for a, b in zip(p, q)) ** 0.5 for q in placed) for p in pts)
+    res.update(wall_id=wid, face=fidx, building_id=surface.building_id, corner_error_m=err,
+               requested_size_m=[round(width, 6), round(height, 6)], frame_uv=[cu, cv])
+    return res
+
+
 OPENING_ROLES = ("entrance",)
 
 

@@ -66,7 +66,18 @@ Tests: `scripts/tests/unit/test_geometry_kb.py` (no Blender; needs jsonschema), 
 - `delete_feature` on a Window / Door whose hole or notch is not found fails with `HOLE_NOT_CLOSED` and deletes
   nothing.
 - `export(..., keep_solid_refs=True)` writes each building's solid as XLinks to its boundary polygons.
+- `add_opening_from_corners(corners, kind, role, wall_id=None, face=None, ...)`: four corners in file coordinates;
+  the scene origin is subtracted in Python floats first, the host face is found or given, the result has
+  `corner_error_m`. Headless callers and agents use this one function.
 - Test: `scripts/headless/test_agent_api_headless.py`.
+
+## Agent sessions under a guarded exec policy: `cgml.agent_call`
+An MCP session that may not import modules calls `bpy.ops.cgml.agent_call(request=<json>)` and reads
+`bpy.data.texts["cgml_agent_result"]`. Allow-list: inspect, validate, add_opening, add_opening_from_corners,
+delete_feature, export, import. Files are off unless a person sets `CM_AGENT_WORKDIR` (import/export only of `.gml`
+inside it); scene changes and export only on a working copy imported through the operator; export never overwrites
+that copy's source. Every call is a line in `agent_calls.jsonl` next to the error journal. Repairs and reviews are
+not offered here; while a job of the user runs, every call answers `BUSY`. Test: `scripts/headless/test_agent_call.py`.
 
 ## When a command fails: record, then fix or report
 Every failed command is already written to the error journal (`agent_api.errors()`; file

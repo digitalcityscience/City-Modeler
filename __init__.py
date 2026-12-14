@@ -27,6 +27,7 @@ from .ops import authoring_core_ops
 from .ops import planarity
 from .ops import validation
 from .ops import agent_prompt
+from .ops import agent_call
 from .ops import export_cityjson
 from .ops import citydb_connection
 from .ops import browse_gml
@@ -2602,6 +2603,7 @@ classes = (
     *planarity.classes,
     *validation.classes,
     *agent_prompt.classes,
+    *agent_call.classes,
 )
 
 def register():

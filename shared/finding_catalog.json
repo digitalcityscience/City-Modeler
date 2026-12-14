@@ -720,6 +720,22 @@
     "NO_MATERIAL": {
       "means": "The Window/Door has no material, and a CityGML 3.0 filling surface writes its generic attributes from its material (B88).",
       "do": "Re-create the opening through add_opening; it gets its own material."
+    },
+    "FILES_DISABLED": {
+      "means": "cgml.agent_call: import and export are off because CM_AGENT_WORKDIR is not set.",
+      "do": "A person sets CM_AGENT_WORKDIR to a work folder before starting Blender; the agent does not set it."
+    },
+    "PATH_REFUSED": {
+      "means": "cgml.agent_call: the path is relative, runs through a link, is not a .gml file, lies outside CM_AGENT_WORKDIR, or is the file the working copy came from.",
+      "do": "Use an absolute .gml path inside the work folder, and export to a new file."
+    },
+    "NOT_A_WORKING_COPY": {
+      "means": "cgml.agent_call: this scene was not imported through cgml.agent_call from the work folder, so it is not changed or exported.",
+      "do": "Copy the file into the work folder and import it with the import command first."
+    },
+    "UNKNOWN_COMMAND": {
+      "means": "cgml.agent_call: the command is not on the allow-list (inspect, validate, add_opening, add_opening_from_corners, delete_feature, export, import).",
+      "do": "Use one of the listed commands; repairs and reviews are not offered through this door."
     }
   }
 }
