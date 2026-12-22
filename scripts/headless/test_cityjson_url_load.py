@@ -83,8 +83,20 @@ def main():
     p, area = bpy.context.scene.cgml3_cityjson_url, bpy.context.scene.cgml3_tiles3d
     check("3DBAG is the default CityJSON source", p.source == "NL_3DBAG" and p.bbox_crs == "EPSG:28992"
           and p.lod == "2.2")
-    p.source = "NL_3DBAG"   # the update sets the shared Lon/Lat point
-    check("choosing the source sets the shared Lon/Lat point", abs(area.lon - lon) < 1e-6 and abs(area.lat - lat) < 1e-6)
+    area.aoi_mode, area.lon, area.lat = 'SELECTION', 7.8494, 47.9959   # a 3D Tiles source left Freiburg
+    p.source = "NL_3DBAG"   # choosing the source already shown still brings its point (get/set, not update)
+    check("choosing the source sets the shared Lon/Lat point and Coordinate mode",
+          abs(area.lon - lon) < 1e-5 and abs(area.lat - lat) < 1e-5 and area.aoi_mode == 'COORDINATE',
+          f"{area.lon} {area.lat} {area.aoi_mode}")
+    # a point outside the Netherlands is moved to the source's point before anything is downloaded
+    area.lon, area.lat = 7.8494, 47.9959
+    p.url = f"{base}/nothing"   # 404 if it were asked: the load fails after the move, which is what we look at
+    try:
+        bpy.ops.cgml3.cityjson_url_load()
+    except RuntimeError:
+        pass
+    check("Load moves a point outside the source to the source's point", abs(area.lon - lon) < 1e-5
+          and abs(area.lat - lat) < 1e-5, f"{area.lon} {area.lat}")
     p.source, p.url, p.bbox_crs = "CUSTOM", f"{base}/items", "EPSG:28992"
     area.aoi_mode, area.lon, area.lat, area.buffer_m = 'COORDINATE', lon, lat, 50.0
     # the properties are float32: the point the operator sees moves by centimetres

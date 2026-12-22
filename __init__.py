@@ -28,6 +28,7 @@ from .ops import edit_exit_validation
 from .ops import authoring_core_ops
 from .ops import planarity
 from .ops import validation
+from .ops import agent_prompt
 from .ops import export_cityjson
 from .ops import citydb_connection
 from .ops import browse_gml
@@ -2746,6 +2747,7 @@ classes = (
     authoring_core_ops.CGML_OT_promote_building,
     *planarity.classes,
     *validation.classes,
+    *agent_prompt.classes,
 )
 
 def register():

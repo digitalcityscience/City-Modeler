@@ -34,22 +34,33 @@ def _items():
 _ITEMS = _items()
 
 
-def _source_changed(self, context):
+def _source_changed(self, context=None):
     src = ca.SOURCES.get(self.source)
     if src is None:
         return
     self.url, self.bbox_crs, self.lod = src.url, src.bbox_crs, (src.lods[0] if src.lods else "")
-    if src.lon is not None and src.lat is not None:   # the shared area point (3D Tiles panel)
-        t3 = tiles3d.props(context)
-        t3.lon, t3.lat = src.lon, src.lat
+    if src.lon is not None and src.lat is not None:   # the shared area point (3D Tiles panel): where we load
+        t3 = self.id_data.cgml3_tiles3d
+        t3.lon, t3.lat, t3.aoi_mode = src.lon, src.lat, 'COORDINATE'
 
 
 _DEFAULT = ca.SOURCES[ca.DEFAULT_SOURCE]
 
 
+def _source_get(self):
+    return self.get("source", _DEFAULT.number)
+
+
+def _source_set(self, value):
+    # get/set instead of update: choosing the source already shown (3DBAG is the default) brings its point too
+    self["source"] = value
+    _source_changed(self)
+
+
 class CGML3_CityJSONURLProps(PropertyGroup):
     """Scene settings of the CityJSON web source. No secret is stored here."""
-    source: EnumProperty(name="Source", items=_ITEMS, default=ca.DEFAULT_SOURCE, update=_source_changed)
+    source: EnumProperty(name="Source", items=_ITEMS, get=_source_get, set=_source_set,
+                         description="Choosing a source sets its URL and moves the area point (Lon/Lat) to it")
     url: StringProperty(name="Items URL", default=_DEFAULT.url,
                         description="OGC API Features /items URL of a collection that answers with CityJSON")
     bbox_crs: StringProperty(name="Bbox CRS", default=_DEFAULT.bbox_crs,
@@ -84,6 +95,13 @@ class CGML3_OT_CityJSONURLLoad(Operator):
 
     def execute(self, context):
         p, area = props(context), tiles3d.props(context)
+        src = ca.SOURCES.get(p.source)
+        if src is not None and area.aoi_mode == 'COORDINATE' and not src.covers(area.lon, area.lat):
+            # e.g. the point of a 3D Tiles source in Germany: 3DBAG has nothing there; load at the source's point
+            old = (area.lat, area.lon)
+            _source_changed(p)
+            self.report({'WARNING'}, f"Lat/Lon {old[0]:.5f}, {old[1]:.5f} is outside {src.name}: moved to "
+                                     f"{area.lat:.5f}, {area.lon:.5f} ({src.point_note or src.label})")
         try:
             url = p.url.strip()
             tiles3d._check_url(url)

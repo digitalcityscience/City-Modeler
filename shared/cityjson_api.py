@@ -35,10 +35,19 @@ class ApiSource:
     lat: float | None = None
     attribution: str = ""
     licence: str = ""
+    point_note: str = ""
+    extent: tuple = ()             # (min lon, min lat, max lon, max lat) the service covers
 
     @property
     def label(self) -> str:
         return f"{self.country} › {self.city or self.region or 'nationwide'} — {self.name}" if self.country else self.name
+
+    def covers(self, lon: float, lat: float) -> bool:
+        """True when the point is in ``extent`` (or the source names none)."""
+        if len(self.extent) != 4:
+            return True
+        x0, y0, x1, y1 = self.extent
+        return x0 <= lon <= x1 and y0 <= lat <= y1
 
 
 def load_sources(path: str = SOURCES_PATH) -> dict:
@@ -52,7 +61,8 @@ def load_sources(path: str = SOURCES_PATH) -> dict:
                         lods=tuple(svc.get("lods", ())), number=int(s["number"]), country=place["country"],
                         country_code=place.get("country_code", ""), region=place.get("region", ""),
                         city=place.get("city", ""), lon=place.get("lon"), lat=place.get("lat"),
-                        attribution=prov.get("attribution", ""), licence=prov.get("licence", ""))
+                        attribution=prov.get("attribution", ""), licence=prov.get("licence", ""),
+                        point_note=place.get("point", ""), extent=tuple(place.get("extent") or ()))
         if src.key in out or src.key == "CUSTOM" or src.number in numbers:
             raise ValueError(f"cityjson_sources.json: duplicate key or number in {src.key!r}")
         out[src.key] = src

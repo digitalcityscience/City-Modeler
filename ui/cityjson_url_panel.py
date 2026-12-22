@@ -35,6 +35,12 @@ class CGML3_PT_CityJSONURL(Panel):
             box = layout.box()
             box.label(text=src.attribution, icon='COPY_ID')
             box.label(text=f"{src.licence} · bbox in {src.bbox_crs}", icon='INFO')
+            if src.point_note:
+                box.label(text=src.point_note, icon='PIVOT_CURSOR')
+            if area.aoi_mode == 'COORDINATE' and not src.covers(area.lon, area.lat):
+                warn = box.row()
+                warn.alert = True
+                warn.label(text=f"Lat/Lon is outside {src.country or src.name}: Load moves it there", icon='ERROR')
         row = layout.row(align=True)
         row.prop(p, "lod")
         row.prop(p, "max_features", text="Max")

@@ -282,6 +282,8 @@ class CGML3_PT_Findings(Panel):
         row.operator("cgml.kb_browse", icon='BOOKMARKS')  # error knowledge base: search, browse, candidates
         row.operator("cgml.report_problem", text="", icon='URL')  # error journal + pre-filled GitHub issue
         rows = last_rows(context.scene)
+        if rows:   # every finding as a prompt for a local agent (Blender MCP)
+            layout.operator("cgml.copy_agent_prompt", icon='COPYDOWN').scope = 'ALL'
         if rows is None:
             layout.label(text="Not checked yet", icon='INFO')
             return
@@ -293,13 +295,18 @@ class CGML3_PT_Findings(Panel):
         for i, r in enumerate(rows[:self.MAX_ROWS]):
             if r["building"] != building:
                 building = r["building"]
-                col.label(text=building, icon='HOME')
+                head = col.row(align=True)
+                head.label(text=building, icon='HOME')
+                op = head.operator("cgml.copy_agent_prompt", text="", icon='COPYDOWN')
+                op.scope, op.building = 'BUILDING', building
             line = col.row(align=True)
             kb = fc.match(r["code"])  # known / similar / unknown error (icon of the row)
             line.operator("cgml.show_finding", text=f"{r['label']}  {r['value']}".strip(),
                           icon=MATCH_ICON[kb["match"]]).index = i
             op = line.operator("cgml.explain_finding", text="", icon='HELP')  # the knowledge base popup
             op.code, op.building = r["code"], r["building"]
+            op = line.operator("cgml.copy_agent_prompt", text="", icon='COPYDOWN')
+            op.scope, op.index = 'ROW', i
             cls = fc.repair_class(FIXES[r["code"]]) if r["code"] in FIXES else None
             if cls in ("verified", "unverified", "diagnosis"):  # repair this kind on the building, then check again
                 line.operator("cgml.fix_finding", text="", icon=REPAIR_LOOK[cls][0]).index = i
@@ -438,6 +445,7 @@ class CGML3_PT_Save(Panel):
         row.operator("cgml.check_geometry", icon='MESH_ICOSPHERE')
         row.operator("cgml.citydoctor_validate", icon='CHECKMARK')
         row.operator("cgml.citydoctor_help", text="", icon='QUESTION')  # B86: setup steps for this OS
+        row.operator("cgml.copy_agent_prompt", text="", icon='COPYDOWN').scope = 'ALL'  # last checks -> agent
         row = layout.row(align=True)  # B61: repairs only when pressed
         row.operator("cgml.repair_geometry", text="Split Bent Surfaces", icon='MOD_EDGESPLIT').code = 'SE_BS_UNFRAGMENTED'
         row.operator("cgml.repair_geometry", text="Weld T-Junctions", icon='AUTOMERGE_ON').code = 'GE_S_NOT_CLOSED'
