@@ -853,7 +853,8 @@ def construction_properties(node) -> Dict[str, Any]:
     """CityGML 3 ``con:`` elements the reader leaves in ``unknown_elements``:
     the construction dates and the qualified ``con:height``."""
     props: Dict[str, Any] = {}
-    for local in ("dateOfConstruction", "dateOfDemolition"):
+    # relationToConstruction (installations, CityGML 3.0 / CityJSON) is kept like the dates
+    for local in ("dateOfConstruction", "dateOfDemolition", "relationToConstruction"):
         for el in _unknown_by_local(node, local):
             text = (el.text or "").strip()
             if text:
@@ -949,12 +950,15 @@ def feature_payload(node, ref_origin, default_srs: str = "", schema: str = "2.0"
         geometry = FeatureGeometry()     # only LoDs the filter leaves out
     else:
         geometry = feature_geometry(node, ref_origin, default_srs, schema, lods, shell_ids)
+    props = importer_properties(node, thematic, schema)
+    if own_name:   # the source's gml:name: the object name is only a label (renamed, ".001" on a clash)
+        props["gml:name"] = own_name
     payload = FeaturePayload(
         gml_id=object_id(node), feature_type=node.feature_type, parent_id=node.parent_id,
         generated_id=bool(node.extra.get("generated_id")),
         display_name=own_name,
         geometry=geometry,
-        properties=importer_properties(node, thematic, schema),
+        properties=props,
         implicit=implicit_placement(implicit[1], ref_origin, _lod_of(implicit[0])) if implicit is not None else None,
         node=node)
     if schema == "3.0":

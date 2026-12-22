@@ -216,7 +216,7 @@
       "lod3MultiSurface": 35,
       "lowerCorner": 3,
       "measuredHeight": 1,
-      "name": 2,
+      "name": 3,
       "opening": 22,
       "outerBuildingInstallation": 2,
       "posList": 229,
@@ -229,7 +229,9 @@
       "theme": 3,
       "transparency": 8,
       "upperCorner": 3,
-      "value": 1
+      "value": 1,
+      "yearOfConstruction": 1,
+      "yearOfDemolition": 1
     },
     "feature_ids": [
       "Building:GMLID_BUI184698_512_898",
@@ -819,8 +821,9 @@
       "lod3MultiSurface": 37,
       "lowReference": 1,
       "lowerCorner": 4,
-      "name": 3,
+      "name": 4,
       "posList": 229,
+      "relationToConstruction": 2,
       "shininess": 8,
       "specularColor": 8,
       "status": 1,

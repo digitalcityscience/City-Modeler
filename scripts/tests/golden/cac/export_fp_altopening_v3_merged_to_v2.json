@@ -24,6 +24,7 @@
     "exterior": 3,
     "lod3MultiSurface": 3,
     "lowerCorner": 1,
+    "name": 1,
     "opening": 2,
     "posList": 3,
     "shininess": 3,

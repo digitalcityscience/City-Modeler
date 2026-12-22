@@ -145,7 +145,7 @@ def attributes(node, thematic: bool = True) -> Dict[str, Any]:
         con = construction_properties(node)   # CityGML 3.0 con:height / con:dateOf... (pivot IR)
         if isinstance(con.get("con:height:value"), (int, float)):
             out.setdefault("measuredHeight", con["con:height:value"])
-        for local in ("dateOfConstruction", "dateOfDemolition"):
+        for local in ("dateOfConstruction", "dateOfDemolition", "relationToConstruction"):
             if con.get(f"con:{local}"):
                 out.setdefault(local, con[f"con:{local}"])
     for field, name in DATES_OUT.items():

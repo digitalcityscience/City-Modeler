@@ -214,7 +214,7 @@
     "lod3MultiSurface": 34,
     "lowerCorner": 3,
     "measuredHeight": 1,
-    "name": 2,
+    "name": 3,
     "opening": 21,
     "outerBuildingInstallation": 2,
     "posList": 227,
@@ -227,7 +227,9 @@
     "theme": 3,
     "transparency": 7,
     "upperCorner": 3,
-    "value": 1
+    "value": 1,
+    "yearOfConstruction": 1,
+    "yearOfDemolition": 1
   },
   "feature_ids": [
     "Building:GMLID_BUI184698_512_898",

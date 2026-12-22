@@ -23,6 +23,8 @@ NON_EXPORT_GENERIC_ATTR_KEYS = {
     "con:height:lowReference",
     "con:height:status",
     "con:height:uom",
+    "gml:name",                     # the source's name, written as gml:name
+    "con:relationToConstruction",   # CityGML 3.0 only; a 2.0 installation is outside by definition
 }
 
 NON_EXPORT_GENERIC_ATTR_PREFIXES = (
@@ -1663,11 +1665,13 @@ def export_blender_to_citygml3(
                 el.text = code
 
         # CityGML 2.0: yearOfConstruction/yearOfDemolition (xs:gYear Format: YYYY)
-        for key, el_name in (
-            ("bldg:yearOfConstruction", "yearOfConstruction"),
-            ("bldg:yearOfDemolition", "yearOfDemolition"),
+        for key, el_name, date_key in (
+            ("bldg:yearOfConstruction", "yearOfConstruction", "con:dateOfConstruction"),
+            ("bldg:yearOfDemolition", "yearOfDemolition", "con:dateOfDemolition"),
         ):
             val = obj_.get(key, None)
+            if val is None and re.match(r"\d{4}", str(obj_.get(date_key) or "").strip()):
+                val = str(obj_[date_key]).strip()[:4]   # a CityGML 3.0 scene: the year of its date (2.0 has no date)
             if val is not None:
                 text = str(val).strip()
                 if text:
@@ -3263,8 +3267,11 @@ def export_blender_to_citygml3(
         # Chimney identified only by name resolves to generic
         # BuildingInstallation on the next import, not back to its original
         # subtype.
-        if _obj_feat in ("BuildingInstallation", "IntBuildingInstallation") and obj.name and obj.name != feat_id:
-            SubElement(feature, Q("gml", "name")).text = obj.name
+        # (the source's gml:name kept by the importer for every feature; installations: never their id.001)
+        from ...shared.export_helpers import feature_name
+        _name = feature_name(obj, feat_id, _obj_feat in ("BuildingInstallation", "IntBuildingInstallation"))
+        if _name:
+            SubElement(feature, Q("gml", "name")).text = _name
 
         # Store parent feature element so child objects can be written inline later.
         # Use the raw gml_id (before make_gml_id processing) as key because

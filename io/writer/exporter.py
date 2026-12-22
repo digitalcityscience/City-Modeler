@@ -52,6 +52,7 @@ NON_EXPORT_GENERIC_ATTR_KEYS = {
     "ModelType",
     "surface_types",
     "CRS",
+    "gml:name",   # the source's name, written as gml:name
 }
 
 NON_EXPORT_GENERIC_ATTR_PREFIXES = (
@@ -1662,6 +1663,8 @@ def export_blender_to_citygml3(
         "dateOfDemolition": 62, "constructionEvent": 63,
         "elevation": 64, "height": 65, "occupancy": 66,
         "adeOfAbstractConstruction": 67,
+        # con:AbstractInstallation (BuildingInstallation): after the space geometry, before class/function
+        "relationToConstruction": 68, "adeOfAbstractInstallation": 69,
         # bldg:AbstractBuilding  (Building/BuildingPart)
         "class": 70, "function": 71, "usage": 72, "roofType": 73,
         "storeysAboveGround": 74, "storeysBelowGround": 75,
@@ -1772,24 +1775,22 @@ def export_blender_to_citygml3(
         
         # con:height Structure. Preserve explicitly imported empty containers
         # so a roundtrip does not silently drop existing con:Height nodes.
-        has_height_structure = any(
-            key in obj_
-            for key in (
-                "con:height",
-                "con:height:value",
-                "con:height:highReference",
-                "con:height:lowReference",
-                "con:height:status",
-                "con:height:uom",
-            )
-        )
+        _hkeys = ("con:height", "con:height:value", "con:height:highReference", "con:height:lowReference",
+                  "con:height:status", "con:height:uom")
+        height = {k: obj_[k] for k in _hkeys if k in obj_}
+        if not height and obj_.get("bldg:measuredHeight") is not None:
+            # a CityGML 2.0 scene: measuredHeight is 3.0's con:height, mapped as the importer maps CityJSON (CJ-02)
+            height = {"con:height:highReference": "highestRoofEdge", "con:height:lowReference": "lowestGroundPoint",
+                      "con:height:status": "measured", "con:height:value": obj_["bldg:measuredHeight"],
+                      "con:height:uom": obj_.get("bldg:measuredHeight:uom", "m")}
+        has_height_structure = bool(height)
         if has_height_structure:
             height_el = SubElement(feature_el, Q("con", "height"))
             height_inner = SubElement(height_el, Q("con", "Height"))
-            height_val = obj_.get("con:height:value", None)
+            height_val = height.get("con:height:value", None)
             
             # highReference
-            high_ref = obj_.get("con:height:highReference", None)
+            high_ref = height.get("con:height:highReference", None)
             if high_ref is not None:
                 high_ref_el = SubElement(height_inner, Q("con", "highReference"))
                 text = str(high_ref).strip()
@@ -1797,7 +1798,7 @@ def export_blender_to_citygml3(
                     high_ref_el.text = text
             
             # lowReference
-            low_ref = obj_.get("con:height:lowReference", None)
+            low_ref = height.get("con:height:lowReference", None)
             if low_ref is not None:
                 low_ref_el = SubElement(height_inner, Q("con", "lowReference"))
                 text = str(low_ref).strip()
@@ -1805,7 +1806,7 @@ def export_blender_to_citygml3(
                     low_ref_el.text = text
             
             # status
-            status = obj_.get("con:height:status", None)
+            status = height.get("con:height:status", None)
             if status is not None:
                 status_el = SubElement(height_inner, Q("con", "status"))
                 text = str(status).strip()
@@ -1818,7 +1819,7 @@ def export_blender_to_citygml3(
                 text = str(height_val).strip()
                 if text:
                     val_el.text = text
-                uom = obj_.get("con:height:uom", "m")
+                uom = height.get("con:height:uom", "m")
                 if uom is not None:
                     uom_text = str(uom).strip()
                     if uom_text:
@@ -2057,7 +2058,7 @@ def export_blender_to_citygml3(
         if rel_val is not None:
             text = str(rel_val).strip()
             if text:
-                SubElement(feature_el, Q("con", "relationToConstruction")).text = text
+                SubElement(feature_el, Q("con", "relationToConstruction")).text = text   # placed by _XSD_CHILD_ORDER
 
         # bldg:storeysAboveGround / bldg:storeysBelowGround are valid for
         # AbstractBuilding features, but not for bldg:Storey in CityGML 3.0.
@@ -4206,21 +4207,14 @@ def export_blender_to_citygml3(
         feature = SubElement(com, Q(ns_key, local_name))
         feature.set(f"{{{NS['gml']}}}id", feat_id)
 
-        # gml:name from hierarchical parent EMPTY (standard mesh path has none)
-        if _hier_parent:
-            _hp_name = _hier_parent.name
-            if _hp_name and _hp_name != feat_id:
-                _n_el = SubElement(feature, Q("gml", "name"))
-                _n_el.text = _hp_name
-        elif (ns_key, local_name) == ("bldg", "BuildingInstallation") and obj.name and obj.name != feat_id:
-            # Ticket 04: the standard mesh path has no gml:name in general (see
-            # comment above), but BuildingInstallation needs it preserved as
-            # object data on round-trip. Note: the resolver (shared/
-            # semantic_types.py) no longer uses gml:name for classification
-            # (appearance ticket 01, strict policy) - a Balcony/Chimney
-            # identified only by name resolves to generic BuildingInstallation
-            # on the next import, not back to its original subtype.
-            SubElement(feature, Q("gml", "name")).text = obj.name
+        # gml:name: the source's (kept by the importer); the hierarchical parent EMPTY and a BuildingInstallation
+        # also keep a name given in Blender (ticket 04), never their id or id.001. Note: the resolver
+        # (shared/semantic_types.py) no longer uses gml:name for classification (appearance ticket 01).
+        from ...shared.export_helpers import feature_name
+        _name = feature_name(_hier_parent or obj, feat_id,
+                             bool(_hier_parent) or (ns_key, local_name) == ("bldg", "BuildingInstallation"))
+        if _name:
+            SubElement(feature, Q("gml", "name")).text = _name
 
         # Spezielle Behandlung für ReliefFeature (Container für reliefComponent)
         # WICHTIG: ReliefFeature MUSS mindestens ein reliefComponent enthalten (laut XSD)

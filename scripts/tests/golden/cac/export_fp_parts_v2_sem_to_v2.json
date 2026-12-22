@@ -23,6 +23,7 @@
     "exterior": 2,
     "lod2MultiSurface": 2,
     "lowerCorner": 2,
+    "name": 2,
     "posList": 2,
     "shininess": 2,
     "specularColor": 2,

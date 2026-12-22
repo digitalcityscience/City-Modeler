@@ -17,6 +17,21 @@ def log_text_to_blender(name_prefix: str, content: str):
     tb.write(content[:2_000_000])
 
 
+def feature_name(obj, feat_id: str, use_object_name: bool = False) -> str:
+    """The gml:name to write for ``obj`` ("" = none): the source's name the importer kept ("gml:name"),
+    else, with ``use_object_name`` (installations, ticket 04), the Blender object name unless that is
+    only the id or the id with Blender's ".001" duplicate suffix (not a name anybody gave)."""
+    import re
+    v = obj.get("gml:name")
+    if v is not None:
+        text = str(v).strip()
+        return "" if text == feat_id else text
+    if not use_object_name:
+        return ""
+    name = obj.name or ""
+    return "" if re.sub(r"\.\d{3,}$", "", name) in ("", feat_id, str(obj.get("gml_id") or "")) else name
+
+
 def is_export_helper(obj) -> bool:
     """True for add-on helper objects that are never CityGML features
     (the Browse first index preview, see ops/browse_gml.py)."""
