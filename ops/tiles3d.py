@@ -1,0 +1,745 @@
+# Blender Plugin: City Modeler
+# Year: 2026
+# ops/tiles3d.py
+"""Remote OGC 3D Tiles as a source of context buildings (3DT-1).
+
+Load: an area around the selection, the 3D cursor or a lon/lat point (buffer 100 m by default) ->
+background job (``shared.tiles3d.pipeline``: tiles, download, decode, ECEF -> scene CRS) -> one
+plain mesh object per source building, built in main-thread steps.
+
+The meshes stay plain Blender objects (no ``gml_id``, no ``cgml3_feature``), so the CityGML /
+CityJSON writers skip them (B79), until the user runs Make City Object (``prepare_adoption``).
+Each object keeps its source id (``tiles3d_source_id``) and an internal UUID (``tiles3d_uuid``).
+
+Credentials: ``citydb.credentials`` (session, OS keychain on request), per endpoint origin; never in
+a property, the .blend, a log or a report.
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+import uuid
+
+import bpy
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
+from bpy.types import Operator, PropertyGroup
+
+from ..citydb import credentials
+from ..common import background_job
+from ..shared import georef as gr
+from ..shared.tiles3d import geo
+from ..shared.tiles3d import net
+
+SOURCE_ID = "tiles3d_source_id"
+UUID_PROP = "tiles3d_uuid"
+SOURCE_KEY = "tiles3d_source"
+URL_PROP = "tiles3d_url"
+ADOPTION_PROP = "tiles3d_adoption"
+CHECK_PROP = "tiles3d_geometry_check"
+ATTR_PREFIX = "tiles3d:"
+SOURCE_KIND_VALUE = "3dtiles"
+LAST_LOAD_KEY = "cgml3_tiles3d_last"
+STEP_INTERVAL_S = 0.02
+BUILDINGS_PER_STEP = 8
+
+_HEIGHT_ITEMS = [
+    (geo.HEIGHT_AS_DELIVERED, "As delivered",
+     "Heights are already in the vertical datum below (some producers, e.g. Hamburg, write them into "
+     "the ellipsoidal slot)"),
+    (geo.HEIGHT_ELLIPSOIDAL, "Ellipsoidal (keep)", "Keep ellipsoidal heights as Z (no vertical datum)"),
+    (geo.HEIGHT_TO_VERTICAL, "Ellipsoidal to vertical datum",
+     "Convert ellipsoidal heights with a PROJ geoid grid into the vertical CRS below"),
+]
+
+
+class CGML3_Tiles3DProps(PropertyGroup):
+    """Scene settings of the 3D Tiles source. No secret is ever stored here."""
+    source: EnumProperty(name="Source", items=[(k, p.name, p.url) for k, p in geo.PRESETS.items()]
+                         + [("CUSTOM", "Custom endpoint", "Any 3D Tiles tileset.json URL")],
+                         default=geo.DEFAULT_PRESET)
+    url: StringProperty(name="Tileset URL", default=geo.PRESETS[geo.DEFAULT_PRESET].url,
+                        description="URL of the root tileset.json (https://, http:// or file://)")
+    custom_name: StringProperty(name="Name", default="")
+    geocentric_crs: StringProperty(name="ECEF CRS", default="EPSG:4978",
+                                   description="How the tiles' earth-centred coordinates are meant "
+                                               "(EPSG:4978 WGS 84; EPSG:4936 ETRS89)")
+    geographic_crs: StringProperty(name="Geographic CRS", default="EPSG:4979",
+                                   description="3D geographic CRS of the same datum (EPSG:4979 / EPSG:4937)")
+    height_mode: EnumProperty(name="Heights", items=_HEIGHT_ITEMS, default=geo.HEIGHT_ELLIPSOIDAL)
+    vertical_crs: StringProperty(name="Vertical CRS", default="", description="e.g. EPSG:7837 (DHHN2016)")
+    default_scene_crs: StringProperty(name="Scene CRS", default="",
+                                      description="Projected CRS for a scene that has none yet, e.g. EPSG:25832")
+    id_property: StringProperty(name="ID property", default="id",
+                                description="Batch-table property that holds the building id")
+    attribution: StringProperty(name="Attribution", default="")
+
+    aoi_mode: EnumProperty(name="Around", items=[
+        ('SELECTION', "Selection", "The selected objects' extent"),
+        ('CURSOR', "3D Cursor", "The 3D cursor"),
+        ('COORDINATE', "Lon / Lat", "A WGS 84 point (works in an empty scene)"),
+    ], default='SELECTION')
+    lon: FloatProperty(name="Lon", default=9.9937, min=-180, max=180, precision=6)
+    lat: FloatProperty(name="Lat", default=53.5511, min=-90, max=90, precision=6)
+    buffer_m: FloatProperty(name="Buffer", default=geo.DEFAULT_BUFFER_M, min=0.0, max=geo.MAX_BUFFER_M,
+                            subtype='DISTANCE', description="Distance around the area; buildings touching "
+                                                            "the buffered area are loaded whole (never clipped)")
+    with_textures: BoolProperty(name="Textures", default=False,
+                                description="Also load UVs and images (only for textured tilesets)")
+    check_geometry: BoolProperty(name="Check geometry", default=True,
+                                 description="Run the add-on's geometry checks on each loaded building")
+    weld: BoolProperty(name="Weld vertices", default=False,
+                       description="Merge coincident vertices (1 mm); off keeps the source triangles as they are")
+    planar: BoolProperty(name="Merge coplanar triangles", default=False,
+                         description="Dissolve triangles of one plane into polygons (1 degree); implies Weld")
+    max_tiles: IntProperty(name="Max tiles", default=40, min=1, max=500,
+                           description="Stop before downloading more content tiles than this")
+
+    auth_kind: EnumProperty(name="Authentication", items=[
+        (net.AUTH_NONE, "None", "Public endpoint"),
+        (net.AUTH_BASIC, "Basic", "User name and password"),
+        (net.AUTH_BEARER, "Bearer token", "Authorization: Bearer <token>"),
+        (net.AUTH_HEADERS, "Custom header", "A header such as X-API-Key"),
+    ], default=net.AUTH_NONE)
+    auth_header_name: StringProperty(name="Header", default="X-API-Key")
+
+    adopt_identity: EnumProperty(name="Identity", items=[
+        ('SAME', "Same real-world building", "Keep the source building ID as gml:id (e.g. to update it in 3DCityDB)"),
+        ('NEW', "New independent feature", "Generate a new gml:id; the source ID stays only as a reference"),
+    ], default='SAME')
+
+
+def props(context):
+    return context.scene.cgml3_tiles3d
+
+
+# ----------------------------------------------------------------------- configuration
+
+def source_config(p) -> geo.SourceConfig:
+    if p.source in geo.PRESETS:
+        cfg = geo.PRESETS[p.source]
+        return geo.with_url(cfg, p.url) if p.url.strip() and p.url.strip() != cfg.url else cfg
+    return geo.custom_source(p.url, name=p.custom_name, geocentric_crs=p.geocentric_crs.strip(),
+                             geographic_crs=p.geographic_crs.strip(), height_mode=p.height_mode,
+                             vertical_crs=p.vertical_crs.strip(), default_scene_crs=p.default_scene_crs.strip(),
+                             id_property=p.id_property.strip() or "id", attribution=p.attribution)
+
+
+_SECRET_QUERY_KEYS = {"key", "apikey", "api_key", "token", "access_token", "auth", "password", "secret",
+                      "signature", "sig", "session"}
+
+
+def _check_url(url: str) -> None:
+    """The URL is kept in the scene (.blend): it must not carry credentials."""
+    from urllib.parse import parse_qsl, urlparse
+    u = urlparse(url)
+    if u.username or u.password:
+        raise ValueError("put credentials in Authentication, not in the URL")
+    if any(k.lower().replace("-", "_") in _SECRET_QUERY_KEYS for k, _ in parse_qsl(u.query)):
+        raise ValueError("the URL carries a key or token as a query parameter: use Authentication > "
+                         "Custom header or Bearer instead (the URL is saved in the .blend)")
+
+
+def strip_queries(text: str) -> str:
+    """Report / log text without URL query strings (child URIs may carry session tokens)."""
+    import re
+    return re.sub(r"(\w+://[^\s?#,;()]+)\?[^\s,;()]*", r"\1", str(text))
+
+
+def plain_url(url: str) -> str:
+    """URL without query or fragment: what may be kept on objects and in reports."""
+    from urllib.parse import urlparse, urlunparse
+    u = urlparse(url)
+    return urlunparse((u.scheme, u.netloc, u.path, "", "", ""))
+
+
+def credential_key(p) -> str:
+    return net.credential_key(source_config(p).url, p.auth_kind, p.auth_header_name)
+
+
+def current_auth(p) -> net.Auth | None:
+    """The stored credentials for the endpoint, or None (also for 'None')."""
+    if p.auth_kind == net.AUTH_NONE:
+        return None
+    secret, _ = credentials.lookup(credential_key(p))
+    if not secret:
+        return None
+    try:
+        return net.Auth.from_secret(p.auth_kind, secret)
+    except (ValueError, TypeError):
+        return None
+
+
+_state_cache: dict = {}
+
+
+def credential_state(p) -> str | None:
+    """Where the endpoint's credentials are (session / keychain / None); cached for the panel's redraws."""
+    if p.auth_kind == net.AUTH_NONE:
+        return None
+    key = credential_key(p)
+    if key not in _state_cache:
+        _state_cache[key] = credentials.has_password(key)
+    return _state_cache[key]
+
+
+# ------------------------------------------------------------------------ credentials ops
+
+class CGML3_OT_Tiles3DSetCredentials(Operator):
+    bl_idname = "cgml3.tiles3d_set_credentials"
+    bl_label = "3D Tiles Credentials"
+    bl_description = ("Enter the credentials for this endpoint. They are sent only to its own host over HTTPS "
+                      "and never saved in the .blend file")
+
+    username: StringProperty(name="User", options={'SKIP_SAVE', 'HIDDEN'})
+    password: StringProperty(name="Password", subtype='PASSWORD', options={'SKIP_SAVE', 'HIDDEN'})
+    token: StringProperty(name="Token", subtype='PASSWORD', options={'SKIP_SAVE', 'HIDDEN'})
+    header_value: StringProperty(name="Value", subtype='PASSWORD', options={'SKIP_SAVE', 'HIDDEN'})
+    remember: BoolProperty(name="Remember in system keychain", default=False, options={'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        return props(context).auth_kind != net.AUTH_NONE
+
+    def invoke(self, context, event):
+        self.username = self.password = self.token = self.header_value = ""
+        self.remember = credential_state(props(context)) == credentials.SOURCE_KEYCHAIN
+        return context.window_manager.invoke_props_dialog(self, width=380)
+
+    def draw(self, context):
+        p = props(context)
+        layout = self.layout
+        layout.label(text=net.origin(source_config(p).url) or "local files", icon='URL')
+        if p.auth_kind == net.AUTH_BASIC:
+            layout.prop(self, "username")
+            layout.prop(self, "password")
+        elif p.auth_kind == net.AUTH_BEARER:
+            layout.prop(self, "token")
+        else:
+            layout.label(text=f"Header: {p.auth_header_name}")
+            layout.prop(self, "header_value")
+        usable, backend = credentials.keychain_status()
+        row = layout.row()
+        row.enabled = usable
+        row.prop(self, "remember")
+        if not usable:
+            layout.label(text=f"Keychain unavailable ({backend}) - kept for this session", icon='INFO')
+
+    def execute(self, context):
+        p = props(context)
+        auth = net.Auth(p.auth_kind, username=self.username, password=self.password, token=self.token,
+                        headers={p.auth_header_name.strip(): self.header_value} if p.auth_kind == net.AUTH_HEADERS else {})
+        self.username = self.password = self.token = self.header_value = ""
+        try:
+            auth.validate()
+        except ValueError as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        where = credentials.store(credential_key(p), auth.to_secret(), remember=self.remember)
+        _state_cache.clear()
+        self.report({'INFO'}, "Credentials stored in the system keychain" if where == credentials.SOURCE_KEYCHAIN
+                    else "Credentials kept for this session")
+        return {'FINISHED'}
+
+
+class CGML3_OT_Tiles3DForgetCredentials(Operator):
+    bl_idname = "cgml3.tiles3d_forget_credentials"
+    bl_label = "Forget Credentials"
+    bl_description = "Remove this endpoint's credentials from the session and the system keychain"
+
+    @classmethod
+    def poll(cls, context):
+        return props(context).auth_kind != net.AUTH_NONE
+
+    def execute(self, context):
+        credentials.forget(credential_key(props(context)))
+        _state_cache.clear()
+        self.report({'INFO'}, "Credentials forgotten")
+        return {'FINISHED'}
+
+
+# ------------------------------------------------------------------------------- area
+
+def scene_georef(context):
+    """``(crs, origin)`` of the scene when it is georeferenced and in use, else ``(None, None)``."""
+    w = gr.world()
+    if w is None or not gr.georef_in_use(w) or gr.X_ORIGIN not in w or gr.Y_ORIGIN not in w:
+        return None, None
+    crs = gr.epsg(w.get(gr.CRS))
+    if crs == "Unknown CRS":
+        return None, None
+    return crs, (float(w[gr.X_ORIGIN]), float(w[gr.Y_ORIGIN]), float(w.get(gr.Z_ORIGIN, 0.0)))
+
+
+def area_of_interest(context, p, scene_crs, origin) -> tuple:
+    """Unbuffered ``(xmin, ymin, xmax, ymax)`` in the scene CRS. Raises ``ValueError``."""
+    if p.aoi_mode == 'COORDINATE':
+        from pyproj import Transformer
+        x, y = Transformer.from_crs("EPSG:4326", scene_crs.split("+")[0], always_xy=True).transform(p.lon, p.lat)
+        return x, y, x, y
+    if origin is None:
+        raise ValueError("the scene has no georeference yet: open city data first, set the origin "
+                         "(Align Other Data), or use 'Lon / Lat'")
+    ox, oy, _ = origin
+    if p.aoi_mode == 'CURSOR':
+        c = context.scene.cursor.location
+        return c.x + ox, c.y + oy, c.x + ox, c.y + oy
+    pts = []
+    for o in context.selected_objects:
+        if o.type in ('MESH', 'CURVE', 'EMPTY'):
+            pts += [o.matrix_world @ v for v in _corners(o)]
+    if not pts:
+        raise ValueError("select a building (or use the 3D cursor / a lon/lat point)")
+    xs, ys = [v.x for v in pts], [v.y for v in pts]
+    return min(xs) + ox, min(ys) + oy, max(xs) + ox, max(ys) + oy
+
+
+def _corners(o):
+    from mathutils import Vector
+    return [Vector(c) for c in o.bound_box] if o.type != 'EMPTY' else [Vector((0, 0, 0))]
+
+
+def existing_source_ids(scene) -> frozenset:
+    """Ids not to load again: buildings of any 3D Tiles source, and CityGML features by gml_id."""
+    ids = set()
+    for o in scene.objects:
+        if o.get(SOURCE_ID):
+            ids.add(str(o[SOURCE_ID]))
+        if o.get("cgml3_feature") and o.get("gml_id"):
+            ids.add(str(o["gml_id"]))
+    return frozenset(ids)
+
+
+# ------------------------------------------------------------------------------- load
+
+class CGML3_OT_Tiles3DLoad(Operator):
+    bl_idname = "cgml3.tiles3d_load"
+    bl_label = "Load 3D Tiles"
+    bl_description = ("Load the buildings of a 3D Tiles endpoint around the selection, the 3D cursor or a point "
+                      "(whole buildings, plain meshes; Make City Object turns one into a CityGML building)")
+
+    @classmethod
+    def poll(cls, context):
+        if background_job.is_running() or _run is not None and not _run.done:
+            cls.poll_message_set("Another load is running")
+            return False
+        return True
+
+    def execute(self, context):
+        p = props(context)
+        try:
+            cfg = source_config(p)
+            _check_url(cfg.url)
+            cfg.validate()
+            crs, origin = scene_georef(context)
+            scene_crs = crs or cfg.default_scene_crs
+            if not scene_crs:
+                raise ValueError("the scene has no CRS: set it with Set Origin Before Opening, or give "
+                                 "this source a scene CRS")
+            aoi = geo.buffered(*area_of_interest(context, p, scene_crs, origin), p.buffer_m)
+            auth = current_auth(p)
+            if p.auth_kind != net.AUTH_NONE and auth is None:
+                raise ValueError("no credentials stored for this endpoint: press 'Credentials...'")
+            fetcher = net.Fetcher(cfg.url, auth)
+        except (ValueError, ImportError) as exc:
+            msg = str(exc)
+            if "query parameter" in msg:   # do not keep the key in the .blend
+                p.url = plain_url(p.url)
+                msg += "; the query was removed from the URL field"
+            self.report({'ERROR'}, msg)
+            return {'CANCELLED'}
+        from ..shared.tiles3d import pipeline
+        req = pipeline.LoadRequest(cfg, scene_crs, aoi, origin=origin, with_textures=p.with_textures,
+                                   skip_ids=existing_source_ids(context.scene), max_contents=p.max_tiles,
+                                   check_geometry=p.check_geometry)
+        options = {"weld": p.weld or p.planar, "planar": p.planar, "set_world": crs is None}
+        scene_name = context.scene.name
+        report = self.report if bpy.app.background else None
+
+        def worker(job):
+            return pipeline.run(req, fetcher, progress=job.set_progress, cancelled=job.cancelled)
+
+        def on_done(result, error, cancelled):
+            say = report or _notify
+            if cancelled:
+                say({'WARNING'}, "3D Tiles load cancelled")
+                return
+            if error is not None:
+                say({'ERROR'}, strip_queries(net.redact(f"3D Tiles load failed: {_error_text(error)}", auth)))
+                return
+            run = LoadRun(bpy.data.scenes.get(scene_name), result, req, options, say)
+            run.start()
+
+        job = background_job.Job("tiles3d", worker, on_done=on_done, label="3D Tiles")
+        if background_job.start(job, context) is None:
+            self.report({'ERROR'}, "Another background job is running")
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+def _error_text(error) -> str:
+    from ..shared.tiles3d.fmt import Unsupported
+    if isinstance(error, Unsupported):
+        return f"{_NOTE_TEXT.get(error.code, error.code)} ({error.detail})" if error.detail else _NOTE_TEXT.get(error.code, error.code)
+    return f"{error.__class__.__name__}: {error}"
+
+
+_NOTE_TEXT = {
+    "BOUNDING_VOLUME": "unsupported bounding volume",
+    "IMPLICIT_TILING": "implicit tiling is not supported yet; that part of the tileset was skipped",
+    "TILESET_EXTENSION_REQUIRED": "the tileset requires an extension this reader does not know",
+    "TILESET_VERSION": "unsupported 3D Tiles version",
+    "TOO_MANY_TILES": "the area needs more content tiles than 'Max tiles' allows; use a smaller buffer",
+    "CONTENT_GLTF_JSON": "glTF JSON content (.gltf) is not supported",
+    "CONTENT_I3DM": "instanced models (i3dm) are not supported",
+    "CONTENT_PNTS": "point clouds (pnts) are not supported",
+    "CONTENT_VCTR": "vector tiles are not supported",
+    "CONTENT_GEOM": "geometry tiles are not supported",
+    "CONTENT_UNKNOWN": "unknown content format",
+    "GLTF_EXTENSION_REQUIRED": "compressed or extended glTF (e.g. Draco, meshopt) is not supported",
+    "GLTF_EXTENSION_IGNORED": "glTF extension ignored",
+    "GLTF_PRIMITIVE_MODE": "non-triangle glTF primitives skipped",
+    "GLTF_SPARSE_ACCESSOR": "sparse glTF accessors are not supported",
+    "GLTF_NORMALIZED_ATTRIBUTE": "quantized positions are not supported",
+    "GLTF_EXTERNAL_BUFFER": "glTF with external buffers is not supported",
+    "B3DM_LEGACY_HEADER": "pre-1.0 b3dm header is not supported",
+    "BATCH_TABLE_BINARY_PROPERTY": "binary batch-table property not read",
+    "BATCH_TABLE_HIERARCHY": "batch table hierarchy not read",
+    "NO_FEATURE_IDS": "content without feature ids: one object per tile",
+    "FEATURE_METADATA_NOT_READ": "EXT_structural_metadata not read (feature ids only)",
+    "TRIANGLE_SPANS_FEATURES": "triangles spanning two features (kept with the first)",
+    "TEXTURE_KTX2": "KTX2 / Basis textures are not supported; geometry loaded without them",
+    "TEXTURE_FORMAT": "unsupported image format",
+    "TEXTURE_WITHOUT_UV": "texture without UV coordinates",
+    "BUILDING_IN_SEVERAL_TILES": "building parts from several tiles joined",
+    "COARSER_LEVEL_DROPPED": "coarser level of a building dropped (ADD refinement)",
+    "AUTH_REQUIRED": "the endpoint needs authentication",
+    "AUTH_REJECTED": "the endpoint rejected the credentials",
+    "HTTP_ERROR": "HTTP error",
+    "FETCH_FAILED": "download failed",
+    "TILESET_NOT_JSON": "not a tileset JSON",
+    "TILESET_NO_ROOT": "tileset without root tile",
+    "URL_SCHEME": "unsupported URL scheme",
+}
+
+_run = None
+
+
+def _notify(level, message):
+    from .browse_gml import _notify as notify
+    notify(message, next(iter(level)))
+
+
+class LoadRun:
+    """Builds the loaded buildings a few per main-thread step (all at once in background mode)."""
+
+    def __init__(self, scene, result, req, options, say):
+        self.scene, self.result, self.req, self.options, self.say = scene, result, req, options, say
+        self.queue = list(result.buildings)
+        self.done = False
+        self.created = []
+        self.materials = {}
+        self.images = {}
+
+    def start(self):
+        global _run
+        _run = self
+        if self.scene is None:
+            self.done = True
+            return
+        if self.options["set_world"] and self.result.buildings:
+            w = gr.georef_world(self.scene)
+            w[gr.CRS] = self.req.scene_crs
+            for key, v in zip((gr.X_ORIGIN, gr.Y_ORIGIN, gr.Z_ORIGIN), self.result.origin):
+                gr.set_world_float(w, key, v)
+        name = f"3D Tiles: {self.req.source.name}"
+        self.coll = bpy.data.collections.get(name) or bpy.data.collections.new(name)
+        if self.coll.name not in self.scene.collection.children:
+            self.scene.collection.children.link(self.coll)
+        if bpy.app.background:
+            while self.step():
+                pass
+            self.finish()
+            return
+        bpy.app.timers.register(self._timer, first_interval=0.0)
+
+    def _timer(self):
+        try:
+            more = self.step()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            more = False
+        if more:
+            return STEP_INTERVAL_S
+        self.finish()
+        return None
+
+    def step(self) -> bool:
+        for _ in range(BUILDINGS_PER_STEP):
+            if not self.queue:
+                return False
+            b = self.queue.pop(0)
+            try:
+                self.created.append(build_object(self, b))
+            except Exception as exc:
+                print(f"[3D Tiles] building {b.key} failed: {exc}")
+        return bool(self.queue)
+
+    def finish(self):
+        self.done = True
+        for d in self.images.values():
+            try:
+                os.remove(d)
+            except OSError:
+                pass
+        res, stats = self.result, self.result.stats
+        checked = [b.geometry_check for b in res.buildings if b.geometry_check]
+        codes = {}
+        for c in checked:
+            for k, v in c["codes"].items():
+                codes[k] = codes.get(k, 0) + v
+        rec = {"source": self.req.source.key, "url": plain_url(self.req.source.url),
+               "placement": res.placement, "origin": list(res.origin), "aoi": list(self.req.aoi),
+               "textures": self.req.with_textures, "stats": stats, "notes": res.notes.counts(),
+               "examples": {k: [strip_queries(e) for e in res.notes.examples(k)[:3]] for k in res.notes.counts()},
+               "geometry_check": {"buildings_checked": len(checked), "codes": codes},
+               "objects": [o.name for o in self.created], "attribution": self.req.source.attribution,
+               "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        if self.scene is not None:
+            self.scene[LAST_LOAD_KEY] = json.dumps(rec, default=str)
+        try:
+            from ..shared.export_helpers import log_text_to_blender
+            log_text_to_blender("tiles3d_load", json.dumps(rec, indent=1, default=str))
+        except Exception:
+            pass
+        mb = stats.get("bytes_downloaded", 0) / 2 ** 20
+        text = (f"3D Tiles: {len(self.created)} building(s), {stats.get('triangles', 0)} triangles from "
+                f"{stats.get('contents_selected', 0)} tile(s), {mb:.1f} MB downloaded"
+                f" ({stats.get('cache_hits', 0)} from cache)")
+        if stats.get("buildings_already_in_scene"):
+            text += f"; {stats['buildings_already_in_scene']} already in the scene, not loaded again"
+        notes = res.notes.counts()
+        level = 'INFO'
+        if notes:
+            text += "; " + "; ".join(f"{_NOTE_TEXT.get(k, k)} ({v})" for k, v in sorted(notes.items()))
+            if any(k not in ("BUILDING_IN_SEVERAL_TILES", "COARSER_LEVEL_DROPPED") for k in notes):
+                level = 'WARNING'
+        if codes:
+            text += "; geometry: " + ", ".join(f"{k} {v}" for k, v in sorted(codes.items()))
+        if self.req.source.attribution:
+            text += f". Data: {self.req.source.attribution}"
+        self.say({level}, strip_queries(text))
+
+
+def _material_for(run, spec, with_texture: bool):
+    """Untextured: one shared material per colour (reused across loads). Textured: one per image."""
+    textured = with_texture and spec.image is not None
+    key = spec.image_key if textured else tuple(round(c, 3) for c in spec.base_color)
+    mat = run.materials.get(key)
+    if mat is not None:
+        return mat
+    if textured:
+        mat = bpy.data.materials.new(f"3D Tiles {spec.name}")
+        _principled(mat, spec.base_color, _image(run, spec))
+    else:
+        name = "3D Tiles %02X%02X%02X" % tuple(int(max(0.0, min(1.0, c)) * 255) for c in spec.base_color[:3])
+        mat = bpy.data.materials.get(name)
+        if mat is None or not mat.get("tiles3d_material"):
+            mat = bpy.data.materials.new(name)
+            _principled(mat, spec.base_color, None)
+    mat["tiles3d_material"] = True
+    mat.diffuse_color = spec.base_color
+    run.materials[key] = mat
+    return mat
+
+
+def _image(run, spec):
+    fd, path = tempfile.mkstemp(suffix="." + spec.image_ext, prefix="cm3dt_")
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(spec.image)
+    run.images[spec.image_key] = path
+    img = bpy.data.images.load(path)
+    img.name = f"3D Tiles {os.path.basename(spec.image_key.split('#')[0])}"
+    img.pack()   # the .blend keeps the texture; the temporary file goes in finish()
+    return img
+
+
+def _principled(mat, color, image):
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+    if bsdf is None:
+        return
+    bsdf.inputs["Base Color"].default_value = color
+    if image is not None:
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        tex.image = image
+        tex.location = (bsdf.location.x - 320, bsdf.location.y)
+        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+
+
+def build_object(run, b):
+    """One plain mesh object for one source building (vertices local to the World origin)."""
+    import numpy as np
+    origin = np.asarray(run.result.origin, float)
+    v = (b.vertices - origin)
+    me = bpy.data.meshes.new(b.key)
+    me.from_pydata(v.tolist(), [], b.triangles.tolist())
+    used = sorted(set(int(i) for i in np.unique(b.tri_material)))
+    slot = {}
+    for mi in used:
+        spec = b.materials[mi] if mi < len(b.materials) else None
+        if spec is None:
+            continue
+        slot[mi] = len(me.materials)
+        me.materials.append(_material_for(run, spec, run.req.with_textures and b.uvs is not None))
+    if slot:
+        me.polygons.foreach_set("material_index", [slot.get(int(i), 0) for i in b.tri_material])
+    if b.uvs is not None and run.req.with_textures:
+        layer = me.uv_layers.new(name="UVMap")
+        uv = b.uvs[b.triangles.ravel()].astype(float)
+        uv[:, 1] = 1.0 - uv[:, 1]   # glTF: v down from the top
+        layer.data.foreach_set("uv", uv.ravel().tolist())
+    me.update()
+    if run.options["weld"]:
+        _clean(me, run.options["planar"])
+    obj = bpy.data.objects.new(b.key, me)
+    obj[SOURCE_ID] = b.key
+    obj[UUID_PROP] = str(uuid.uuid4())
+    obj[SOURCE_KEY] = run.req.source.key
+    obj["tiles3d_source_name"] = run.req.source.name
+    obj[URL_PROP] = plain_url(run.req.source.url)
+    obj["tiles3d_content"] = plain_url(b.content_url)
+    obj["tiles3d_persistent_id"] = bool(b.persistent_id)
+    obj["tiles3d_crs"] = run.req.scene_crs
+    obj["tiles3d_placement"] = run.result.placement
+    obj["tiles3d_height_mode"] = run.req.source.height_mode
+    obj["tiles3d_textures"] = bool(run.req.with_textures and b.uvs is not None)
+    if run.req.source.attribution:
+        obj["tiles3d_attribution"] = run.req.source.attribution
+    obj["cgml3_source_kind"] = SOURCE_KIND_VALUE
+    attrs = clean_attributes(b.attributes)
+    obj["tiles3d_attributes_json"] = json.dumps(attrs, ensure_ascii=False, default=str)
+    for k, val in attrs.items():
+        if isinstance(val, (str, int, float, bool)) and len(ATTR_PREFIX + k) <= 63:
+            obj[ATTR_PREFIX + k] = val
+    if b.geometry_check is not None:
+        obj[CHECK_PROP] = json.dumps({"codes": b.geometry_check["codes"], "closed": b.geometry_check["closed"]})
+    run.coll.objects.link(obj)
+    return obj
+
+
+def clean_attributes(attrs: dict) -> dict:
+    """Keys as the producer meant them: UTF-8 read as Latin-1 ('GrundhÃ¶he') is repaired."""
+    out = {}
+    for k, v in attrs.items():
+        key = str(k)
+        if "Ã" in key or "Â" in key:
+            try:
+                key = key.encode("latin-1").decode("utf-8")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                pass
+        out.setdefault(key, v)
+    return out
+
+
+def _clean(me, planar: bool) -> None:
+    import bmesh
+    import math
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.001)
+    if planar:
+        bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(1.0), verts=bm.verts, edges=bm.edges)
+    bm.to_mesh(me)
+    bm.free()
+
+
+# ------------------------------------------------------------------------ geometry check
+
+def check_object(obj) -> dict:
+    from ..shared.tiles3d.geo import check_mesh
+    mw = obj.matrix_world
+    verts = [tuple(mw @ v.co) for v in obj.data.vertices]
+    faces = [tuple(p.vertices) for p in obj.data.polygons]
+    return check_mesh(verts, faces)
+
+
+class CGML3_OT_Tiles3DCheckGeometry(Operator):
+    bl_idname = "cgml3.tiles3d_check_geometry"
+    bl_label = "Check Loaded Geometry"
+    bl_description = ("Run the add-on's geometry checks (open shell, self-intersecting or non-planar faces) "
+                      "on the selected 3D Tiles buildings")
+
+    @classmethod
+    def poll(cls, context):
+        return any(o.type == 'MESH' and o.get(SOURCE_ID) for o in context.selected_objects)
+
+    def execute(self, context):
+        from .validation import _report_findings
+        buildings, total = {}, {}
+        for o in context.selected_objects:
+            if o.type != 'MESH' or not o.get(SOURCE_ID):
+                continue
+            res = check_object(o)
+            o[CHECK_PROP] = json.dumps({"codes": res["codes"], "closed": res["closed"]})
+            buildings[o.name] = {"checks": res["codes"], "citydoctor": None, "details": res["details"]}
+            for k, v in res["codes"].items():
+                total[k] = total.get(k, 0) + v
+        _report_findings(self.report, buildings, total, None)
+        return {'FINISHED'}
+
+
+# ------------------------------------------------------------------------------ adoption
+
+def prepare_adoption(context, identity: str) -> tuple:
+    """Before Make City Object: give selected 3D Tiles meshes their gml:id by the identity policy.
+
+    SAME: the source id becomes the gml:id (it is the same real-world building), unless it is not a
+    persistent id, not a valid gml:id, or another city object already has it (then that mesh is
+    deselected and not adopted: an identity conflict). NEW: no gml:id here, Make City Object mints one.
+    Returns ``(adopted, refused_messages)``."""
+    from ..shared.authoring_core.domain.ids import is_ncname
+    taken = {}
+    for o in context.scene.objects:
+        if o.get("gml_id") and o.get("cgml3_feature"):
+            taken.setdefault(str(o["gml_id"]), o.name)
+    adopted, refused = [], []
+    for o in list(context.selected_objects):
+        if o.type != 'MESH' or not o.get(SOURCE_ID) or o.get("cgml3_feature"):
+            continue
+        sid = str(o[SOURCE_ID])
+        mode = identity
+        if mode == 'SAME' and (not o.get("tiles3d_persistent_id", True) or not is_ncname(sid)):
+            mode = 'NEW'   # a made-up or non-NCName id cannot stand for the real building
+        if mode == 'SAME':
+            if sid in taken and taken[sid] != o.name:
+                o.select_set(False)
+                refused.append(f"{o.name}: {sid} is already the gml:id of '{taken[sid]}'")
+                continue
+            o["gml_id"] = sid
+            taken[sid] = o.name
+        elif o.get("gml_id") == sid:
+            del o["gml_id"]
+        o[ADOPTION_PROP] = mode
+        adopted.append(o)
+    return adopted, refused
+
+
+# ------------------------------------------------------------------------------ register
+
+classes = (CGML3_Tiles3DProps, CGML3_OT_Tiles3DSetCredentials, CGML3_OT_Tiles3DForgetCredentials,
+           CGML3_OT_Tiles3DLoad, CGML3_OT_Tiles3DCheckGeometry)
+
+
+def register():
+    bpy.types.Scene.cgml3_tiles3d = bpy.props.PointerProperty(type=CGML3_Tiles3DProps)
+
+
+def unregister():
+    try:
+        del bpy.types.Scene.cgml3_tiles3d
+    except AttributeError:
+        pass

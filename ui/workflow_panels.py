@@ -12,6 +12,7 @@ __init__.
 import os
 
 import bpy
+from bpy.props import EnumProperty
 from bpy.types import Operator, Panel
 
 from ..ops import browse_gml
@@ -113,11 +114,25 @@ class CGML_OT_make_citygml(Operator):
     bl_label = "Make City Object"
     bl_options = {'REGISTER', 'UNDO'}
 
+    identity: EnumProperty(name="Identity", items=[
+        ('SCENE', "As set in the panel", "Use the identity chosen in the Edit panel"),
+        ('SAME', "Same real-world building", "3D Tiles: keep the source building ID as gml:id"),
+        ('NEW', "New independent feature", "3D Tiles: generate a new gml:id; the source ID stays as a reference"),
+    ], default='SCENE', options={'SKIP_SAVE'})
+
     @classmethod
     def poll(cls, context):
         return any(o.type == 'MESH' for o in context.selected_objects)
 
     def execute(self, context):
+        # 3DT-1: a building loaded from 3D Tiles gets its gml:id by the identity policy first
+        from ..ops import tiles3d
+        identity = self.identity if self.identity != 'SCENE' else tiles3d.props(context).adopt_identity
+        adopted, refused = tiles3d.prepare_adoption(context, identity)
+        for msg in refused:
+            self.report({'WARNING'}, f"Not adopted (identity conflict): {msg}")
+        if not any(o.type == 'MESH' for o in context.selected_objects):
+            return {'CANCELLED'}
         context.scene.cgml3_modeltyper_props.assignment_mode = 'SELECTION'
         return bpy.ops.cgml3_modeltyper.auto_assign()
 
@@ -173,6 +188,9 @@ class CGML3_PT_Edit(Panel):
         props = getattr(context.scene, "cgml3_modeltyper_props", None)
         if props is not None:
             box.prop(props, "feature_type", text="Type")
+        if obj.get("tiles3d_source_id"):  # 3DT-1: loaded from 3D Tiles
+            box.label(text=f"3D Tiles source ID: {obj['tiles3d_source_id']}", icon='URL')
+            box.prop(context.scene.cgml3_tiles3d, "adopt_identity", text="")
         row = box.row()
         row.scale_y = 1.3
         colors.add(row, "cgml.make_citygml", icon='MOD_BUILD')
@@ -183,7 +201,8 @@ class CGML3_PT_Edit(Panel):
         if root.get("cgml_source") == "authored":
             source = "drawn here"
         else:
-            source = {"citydb": "3DCityDB", "file": "file preview"}.get(root.get(browse_gml.SOURCE_KIND_PROP), "file")
+            source = {"citydb": "3DCityDB", "file": "file preview", "3dtiles": "3D Tiles"}.get(
+                root.get(browse_gml.SOURCE_KIND_PROP), "file")
         col.label(text=f"{_feature(root)}: {root.name}", icon='COLLECTION_COLOR_04')
         col.label(text=f"ID: {root.get('gml_id') or '(none yet)'}", icon='BLANK1')
         lods = top_level_lods(root)

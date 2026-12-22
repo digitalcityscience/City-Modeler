@@ -80,6 +80,26 @@ def top_level_feature_objects(scene) -> dict:
     return out
 
 
+def identity_conflicts(scene) -> dict[str, list[str]]:
+    """3DT-1: ``{gml_id: [object names]}`` of top-level features sharing a gml:id where one of them
+    was adopted from 3D Tiles. Such a file would hold two features with one id; nothing is written.
+    (Older duplicate cases without a 3D Tiles object are left to the writers as before.)"""
+    from .export_helpers import is_export_helper
+
+    groups: dict = {}
+    for obj in scene.objects:
+        feat, gid = _feature_name(obj), _gml_id(obj)
+        if not feat or not gid or gid.endswith(("_outer", "_geom")) or is_export_helper(obj):
+            continue
+        parent = obj.parent
+        while parent is not None and not _feature_name(parent):
+            parent = parent.parent
+        if parent is None:
+            groups.setdefault(gid, []).append(obj)
+    return {gid: [o.name for o in objs] for gid, objs in groups.items()
+            if len(objs) > 1 and any(o.get("tiles3d_source_id") for o in objs)}
+
+
 def top_level_features(scene) -> dict[str, str]:
     """``{gml_id: feature type}`` of the scene's top-level features (no feature ancestor)."""
     return {gid: _feature_name(obj) for gid, obj in top_level_feature_objects(scene).items()}
@@ -97,6 +117,12 @@ def validate_scope(view_layer, scene, scope: str, gml_ids=()) -> set:
     and ids that are not top-level features of the scene with IDS (nothing is written then)."""
     if scope not in SCOPES:
         raise ValueError(f"unknown export scope {scope!r} (use one of {', '.join(SCOPES)})")
+    conflicts = identity_conflicts(scene)
+    if conflicts:
+        gid, names = next(iter(conflicts.items()))
+        raise ValueError(f"identity conflict: gml:id {gid} is used by {', '.join(names)} (one adopted from "
+                         f"3D Tiles as the same building); delete one or adopt it as a new feature"
+                         + (f" (+{len(conflicts) - 1} more)" if len(conflicts) > 1 else ""))
     if scope == "SELECTION" and not any(o.select_get(view_layer=view_layer) for o in view_layer.objects):
         raise ValueError("export scope SELECTION but nothing is selected")
     if scope != "IDS":
