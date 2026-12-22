@@ -9,6 +9,7 @@ Developed and maintained by [Mehmet Akif Ortak](https://github.com/orttak) as pa
 - CityJSON 2.0 / 1.1 and CityJSONSeq open (`.city.json`, `.city.jsonl`); export as CityJSON 2.0 or CityJSONSeq; changes can be saved back into the CityJSON file they came from (see [File formats](#file-formats-how-citygml-and-cityjson-are-handled))
 - Large files open as a preview first: outlines only, pick the buildings you need, then load them
 - 3DCityDB 5.x import/export via the bundled `citydb-tool` (3DCityDB 4.x is not supported)
+- Context buildings from OGC 3D Tiles endpoints (Hamburg LoD3 by default, any other URL, optional authentication) as plain meshes around a building; Make City Object adopts one (see [3D Tiles](#3d-tiles-context-buildings))
 - Drawing tools for buildings: footprint and height, roofs (AdV roof types), windows, doors, balconies, chimneys, Copy / Paste
 - Semantics: assign surface classes (roof, wall, ground …), attribute card with code lists, building parts and installations
 - Focus: Building, Transportation (road, railway, track, square) and CityFurniture. Interiors and the other modules are 3DCityDB 5.x work
@@ -91,6 +92,18 @@ Every source ends up in the same internal model, the CityGML 3.0 feature tree. A
   - Extension types (`+Type`). Save into the source file keeps them untouched.
 - **Not loaded:** interiors (rooms, storeys, units, furniture) and other modules (Bridge, Tunnel, Relief, LandUse, WaterBody, Vegetation, Generic). They are counted in the summary; use 3DCityDB 5.x for them.
 - **IDs:** an id that is a valid `gml:id` (for example `B.1` or `NL.IMBAG.Pand.0503100000000010`) is kept as it is. An id that is not valid (it starts with a digit, or contains a blank or `:`) gets a stable `gml:id`. Its original id is kept and written back on CityJSON export.
+
+## 3D Tiles (context buildings)
+
+**Open → 3D Tiles (URL)** loads the buildings of an OGC 3D Tiles endpoint around the selection, the 3D cursor or a lon/lat point (buffer 100 m by default). They load whole, never clipped, as plain meshes placed on the scene origin.
+
+- **Source:** the default is Hamburg LoD3 (`https://www.daten-hamburg.de/gdi3d/datasource-data/LoD3_untexturiert/tileset.json`). Any other `tileset.json` URL can be entered; each source says how its coordinates and heights are to be read.
+- **Not exported:** plain meshes are not exported. **Edit → Make City Object** adopts one, either as the *same* real-world building (its source id becomes the `gml:id`) or as a *new* feature.
+- **Duplicates and conflicts:** a building that is already in the scene is not loaded again. Two features with one `gml:id` stop the export.
+- **Options:** textures, weld / merge coplanar triangles and a geometry check are options. Unsupported tileset parts (implicit tiling, point clouds, Draco …) are listed in the report.
+- **Authentication:** Basic, Bearer token or a custom header. Credentials go only to the endpoint's own host over HTTPS. They are kept in the session or the system keychain, never in the .blend.
+
+Details: [docs/3D_TILES_SOURCE.md](docs/3D_TILES_SOURCE.md).
 
 ## Geometry Findings
 

@@ -39,10 +39,12 @@ from .ops import building_authoring
 from .ops import roof_authoring
 from .ops import opening_authoring
 from .ops import installation_authoring
+from .ops import tiles3d
 from .common import background_job
 from .ui import citydb_panel
 from .ui import browse_panel
 from .ui import db_browse_panel
+from .ui import tiles3d_panel
 from .ui import header_panel
 from .ui import workflow_panels
 from .ui import colors
@@ -823,6 +825,10 @@ class CGML3_PT_Main(Panel):
             box.label(text="Pick buildings in 3DCityDB Browse below", icon='BLANK1')
         else:
             box.label(text="Connect below, then pick buildings", icon='BLANK1')
+
+        box = layout.box()  # 3DT-1: remote context buildings
+        box.label(text="From 3D Tiles (URL)", icon='URL')
+        box.label(text="Buildings around the selection: open 3D Tiles below", icon='BLANK1')
 
 class CGML3_PT_Filter(Panel):
     """B83: options of Open Whole File and the citydb-tool dialog; rarely needed ones fold away."""
@@ -2666,6 +2672,8 @@ classes = (
     *update_citydb.operator_classes,
     *commit_citydb.operator_classes,
     *db_browse_panel.classes,
+    *tiles3d.classes,
+    *tiles3d_panel.classes,
     CGML3_PT_Filter,
     *scene_origin.classes,
     CGML3_OT_ParseBBoxString, CGML3_OT_BBoxToString, CGML3_OT_DBAreaFill,
@@ -2766,6 +2774,7 @@ def register():
         export_cityjson.register()
     except Exception as e:
         print(f"[CityGML] Browse overlay register failed: {e}")
+    tiles3d.register()
     try:
         gr.register()  # B32: legacy World keys -> cgml_*
     except Exception as e:
@@ -2860,6 +2869,10 @@ def unregister():
         traceback.print_exc()
     try:
         citydb_connection.unregister_window_manager_props()
+    except Exception:
+        traceback.print_exc()
+    try:
+        tiles3d.unregister()
     except Exception:
         traceback.print_exc()
     try:

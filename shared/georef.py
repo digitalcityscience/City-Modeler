@@ -137,9 +137,15 @@ def same_crs(a, b) -> bool:
     return ha != "Unknown CRS" and ha == hb
 
 
+# 3DT-1: a building loaded from 3D Tiles sits on the World origin like a feature does
+TILES3D_SOURCE_ID = "tiles3d_source_id"
+
+
 def city_data_open() -> bool:
-    """Some object is a CityGML feature or a preview box (ops.browse_gml.PROXY_PATH_PROP)."""
-    return any(o.users and (o.get("cgml3_feature") or o.get("cgml3_browse_path")) for o in bpy.data.objects)
+    """Some object is a CityGML feature, a preview box (ops.browse_gml.PROXY_PATH_PROP) or a
+    3D Tiles building."""
+    return any(o.users and (o.get("cgml3_feature") or o.get("cgml3_browse_path") or o.get(TILES3D_SOURCE_ID))
+               for o in bpy.data.objects)
 
 
 def georef_in_use(w=None) -> bool:
@@ -155,7 +161,8 @@ def georef_in_use(w=None) -> bool:
 def scene_crs_lock() -> str | None:
     """EPSG the scene is bound to, or None while re-basing is harmless.
 
-    Bound = World has a known CRS and an X/Y origin and some object carries ``cgml3_feature``.
+    Bound = World has a known CRS and an X/Y origin and some object carries ``cgml3_feature`` (or
+    is a 3D Tiles building, placed in that CRS).
     """
     w = world()
     if w is None or X_ORIGIN not in w or Y_ORIGIN not in w:
@@ -163,7 +170,7 @@ def scene_crs_lock() -> str | None:
     crs = epsg(w.get(CRS))
     if crs == "Unknown CRS":
         return None
-    if not any(o.users and o.get("cgml3_feature") for o in bpy.data.objects):
+    if not any(o.users and (o.get("cgml3_feature") or o.get(TILES3D_SOURCE_ID)) for o in bpy.data.objects):
         return None
     return crs
 

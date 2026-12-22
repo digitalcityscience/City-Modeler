@@ -76,7 +76,7 @@ wheels = [
 
 [permissions]
 files = "Import and export CityGML files and load bundled tools"
-network = "Connect to 3DCityDB instances and Docker services"
+network = "Connect to 3DCityDB instances and Docker services, and download 3D Tiles from the endpoints you enter"
 
 [build]
 paths_exclude_pattern = [
