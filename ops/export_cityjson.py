@@ -69,8 +69,10 @@ def scene_cityjson_keys(scene):
     return ids, lods
 
 
-def scene_to_ir(context, scope="SCENE", gml_ids=(), report=None):
+def scene_to_ir(context, scope="SCENE", gml_ids=(), report=None, textures_out=None):
     """``(IR roots, GML export record)`` of what the CityGML 3.0 export writes for ``scope`` (K1).
+    ``textures_out`` (a dict, with "dir"): filled with the pivot's textures by ring id (written only when the
+    Save tab's "Export textures" is on); their images are copied into ``<dir>/appearance``.
     Raises ``ValueError`` for a scope problem (nothing written)."""
     from .. import _write_scene_gml
     try:
@@ -83,7 +85,16 @@ def scene_to_ir(context, scope="SCENE", gml_ids=(), report=None):
     try:
         path = os.path.join(tmp, "pivot.gml")
         rec = _write_scene_gml(op, context, path)
-        roots = read_document(ET.parse(path).getroot(), upgrade=False)
+        root = ET.parse(path).getroot()
+        roots = read_document(root, upgrade=False)
+        if textures_out is not None:
+            dest = textures_out.pop("dir")
+            textures_out.update(cw.gml_textures(root))
+            for uri in {t[1] for t in textures_out.values()}:
+                src = os.path.join(tmp, uri)
+                if os.path.isfile(src):
+                    os.makedirs(os.path.dirname(os.path.join(dest, uri)), exist_ok=True)
+                    shutil.copy2(src, os.path.join(dest, uri))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     ids, lods = scene_cityjson_keys(context.scene)
@@ -111,8 +122,10 @@ def export_file(context, path, scope="SCENE", gml_ids=(), seq=False, precision=3
         raise ValueError(REFUSE_SOURCE.format(name=os.path.basename(path)))
     if export_preflight(report=report):
         raise ValueError("consistency errors, see above")
-    roots, rec3 = scene_to_ir(context, scope, export_scope.parse_ids(gml_ids), report)
-    doc, rep = cw.write_document(roots, _scene_crs(), precision)
+    want_tex = context.scene.cgml3.export_textures and not seq   # shortcut: no textures in CityJSONSeq yet
+    textures = {"dir": os.path.dirname(path)} if want_tex else None
+    roots, rec3 = scene_to_ir(context, scope, export_scope.parse_ids(gml_ids), report, textures)
+    doc, rep = cw.write_document(roots, _scene_crs(), precision, textures)
     if not rep["written"]:
         raise ValueError("no Building, Road, Railway, Square or CityFurniture in the export scope: nothing written"
                          + (f" (not written: {rep['not_written']})" if rep["not_written"] else ""))
@@ -120,6 +133,8 @@ def export_file(context, path, scope="SCENE", gml_ids=(), seq=False, precision=3
     for w in rep["warnings"]:
         print(f"[CityJSON] {w}")
     notes = cw.loss_notes(rep)      # CJ-07: what the core profile flattened, what has no core type
+    if seq and context.scene.cgml3.export_textures:
+        notes.append("textures are not written in CityJSONSeq (use CityJSON for textures)")
     partial = co.partly_loaded(world)
     if partial:
         notes.append(PARTIAL_NOTE.format(names=", ".join(os.path.basename(p) for p in partial)))

@@ -3629,6 +3629,8 @@ def export_blender_to_citygml3(
                     uvs_ext = _order_uvs_for_loop_vertices(mesh, poly.loop_indices, ring_xyz_local, uvs_ext, world_matrix=obj_eval.matrix_world)
                 except Exception as e:
                     pass
+                if len(uvs_ext) == len(poly.loop_indices):   # last corner has the first's UV: not a closing pair
+                    uvs_ext = uvs_ext + uvs_ext[:1]
                 # If this scene was imported from CityGML, preserve the original TexCoordList start point
                 # No in-place rotation here; TexCoordList rotation handled in appearance writer using uv_start.
                 # Optional: V-Achse flippen, wenn Szene/Objekt es verlangt.

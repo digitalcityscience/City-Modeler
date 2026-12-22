@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "about": "CityJSON web services offered in the CityJSON (URL) panel: an OGC API Features 'items' URL that answers a bbox query with CityJSONFeature pages (header in 'metadata'). Same place/content/provenance groups as tiles3d/catalog.json. 'number' is the stored enum value in .blend files: never change or reuse one (1 = Custom). bbox_crs is the CRS of the bbox the service expects.",
+ "sources": [
+  {
+   "key": "NL_3DBAG",
+   "number": 0,
+   "name": "3DBAG (all buildings of the Netherlands)",
+   "url": "https://api.3dbag.nl/collections/pand/items",
+   "service": {"api": "OGC API Features", "format": "CityJSON 2.0 (CityJSONFeature)", "bbox_crs": "EPSG:28992",
+               "lods": ["2.2", "1.3", "1.2"]},
+   "place": {"country": "Netherlands", "country_code": "NL", "region": "", "city": "", "lon": 4.3571, "lat": 52.0116,
+             "point": "Lon/Lat start point is Delft (TU Delft campus)"},
+   "content": {"theme": "Building", "lod": "LoD1.2, LoD1.3, LoD2.2", "textured": false},
+   "provenance": {"attribution": "3DBAG by TU Delft 3D geoinformation group and 3DGI", "licence": "CC BY 4.0",
+                  "listed_in": "awesome-citygml", "found_via": "https://api.3dbag.nl/collections",
+                  "verified": "2026-12-22",
+                  "note": "storage CRS EPSG:7415 (RD New + NAP); the bbox is given in RD New (EPSG:28992)"}
+  }
+ ]
+}

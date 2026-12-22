@@ -323,6 +323,40 @@ def review_queue(building_id=None, state=None) -> list:
     return sorted(out, key=lambda it: it["history"][0]["time"], reverse=True)
 
 
+def review_todo(items, in_scene) -> tuple:
+    """What a person has to decide now, from ``review_queue()`` (newest first) and the gml_ids in the scene.
+
+    Only the newest attempt per (building, repair) counts: an older waiting attempt of the same repair is
+    superseded by it (shown as ``earlier``, never decided twice). Returns ``(rows, elsewhere)``: rows
+    ``{"item", "earlier"}`` for buildings in the scene whose newest attempt waits, and how many wait for
+    buildings that are not in it. Display only: no state is changed."""
+    latest, earlier = {}, {}
+    for it in items:
+        k = (it.get("building_id"), it.get("repair"))
+        if k in latest:
+            earlier[k] = earlier.get(k, 0) + (it["state"] == "NEEDS_HUMAN_REVIEW")
+        else:
+            latest[k] = it
+    waiting = [(k, it) for k, it in latest.items() if it["state"] == "NEEDS_HUMAN_REVIEW"]
+    rows = [{"item": it, "earlier": earlier.get(k, 0)} for k, it in waiting if k[0] in in_scene]
+    return rows, len(waiting) - len(rows)
+
+
+def review_effect(it) -> str:
+    """One line for a person: what the repair did to the finding it was run for, and what it moved."""
+    code = it.get("finding_code") or ""
+
+    def count(findings):
+        return sum(n for k, n in (findings or {}).items() if k.split(":")[-1] == code)
+
+    b, a = count(it.get("findings_before")), count(it.get("findings_after"))
+    gc = it.get("geometry_changes") or {}
+    moved = len(gc.get("changed") or []) + len(gc.get("created") or []) + len(gc.get("deleted") or [])
+    if not moved and b == a:
+        return "changed nothing"
+    return f"{code}: {b} -> {a}" + (f", {moved} part(s) changed" if moved else "")
+
+
 # ----------------------------------------------------------------------------- justified surface repair (pure)
 # Roof policy "justified" (2026-12-10, replaces "no roof polygon may change" for autonomous repairs): a repair may
 # correct a DEFECTIVE polygon (off its plane, needle) by the smallest change, never invent or remove architecture.

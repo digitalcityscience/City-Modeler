@@ -626,13 +626,25 @@ def fix_planarity(building_id=None, tolerance=DEFAULT_TOLERANCE_M) -> dict:
 
 @_command
 def export(path, version="3.0", scope="SCENE", gml_ids=None, xsd=True, format="citygml", seq=False,
-           precision=3) -> dict:
+           precision=3, textures=None) -> dict:
     """Write a CityGML file, or with ``format="cityjson"`` a CityJSON 2.0 file (``seq``: CityJSONSeq,
     ``precision``: decimals; Building, CityFurniture and Transportation in the CityJSON core profile, where
     Section / Intersection / TrafficSpace are flattened into their road and a Track is not written: the
     counts are in ``export["reduced"]`` / ``export["not_written"]`` and in the warnings). ``scope``: SCENE (default), SELECTION or IDS
-    (``gml_ids``). The result has the written / skipped top-level ids and the XSD result (CityGML) or
+    (``gml_ids``). ``textures``: write texture images + coordinates (None: the Save tab's "Export textures",
+    off by default). The result has the written / skipped top-level ids and the XSD result (CityGML) or
     the self-check result (CityJSON); geometry is not checked."""
+    props = bpy.context.scene.cgml3
+    old = props.export_textures
+    if textures is not None:
+        props.export_textures = bool(textures)
+    try:
+        return _export(path, version, scope, gml_ids, xsd, format, seq, precision)
+    finally:
+        props.export_textures = old
+
+
+def _export(path, version, scope, gml_ids, xsd, format, seq, precision) -> dict:
     import os
     from . import export_scope
     if format not in ("citygml", "cityjson"):

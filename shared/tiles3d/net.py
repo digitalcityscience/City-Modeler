@@ -14,6 +14,7 @@ Authentication rules:
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -258,6 +259,11 @@ class Fetcher:
             raise Unsupported("FETCH_FAILED", redact(f"{url}: {getattr(exc, 'reason', exc)}", self.auth)) from None
         self.stats["requests"] += 1
         self.stats["bytes_downloaded"] += len(data)
+        if data[:2] == b"\x1f\x8b":   # VC Map hosts serve pre-gzipped files without Content-Encoding
+            try:
+                data = gzip.decompress(data)
+            except (OSError, EOFError) as exc:
+                raise Unsupported("FETCH_FAILED", redact(f"{url}: broken gzip ({exc})", self.auth)) from None
         if headers:
             self.stats["authenticated_requests"] += 1
         return data

@@ -1,0 +1,1027 @@
+{
+ "schema": 1,
+ "about": "Public 3D Tiles sources offered in the 3D Tiles (URL) panel. One entry per root tileset.json. 'number' is the stored enum value in .blend files: never change or reuse one. place.lon/lat is a WGS 84 point with buildings, used as the Lon/Lat start point. georef says how the tiles' coordinates and heights are read (see geo.py). verified = date the URL answered and the add-on loaded buildings from it.",
+ "sources": [
+  {
+   "key": "HH_LOD3",
+   "number": 0,
+   "name": "Hamburg LoD3 (untextured)",
+   "url": "https://www.daten-hamburg.de/gdi3d/datasource-data/LoD3_untexturiert/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Hamburg",
+    "city": "Hamburg",
+    "lon": 9.9937,
+    "lat": 53.5511
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD3",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "the producer wrote ETRS89 coordinates and DHHN2016 heights into the ellipsoidal slots; read like this the tiles match LGV's CityGML to 0.1 mm (2026-12-22)"
+   },
+   "provenance": {
+    "attribution": "Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV)",
+    "licence": "Licence of this 3D Tiles service not confirmed (LGV LoD2: dl-de/by-2.0)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://geoportal-hamburg.de/geo-online/",
+    "verified": "2026-12-22"
+   }
+  },
+  {
+   "key": "HH_LOD3_TEX",
+   "number": 3,
+   "name": "Hamburg LoD3 (textured, 20 cm)",
+   "url": "https://www.daten-hamburg.de/gdi3d/datasource-data/LoD3_tex20cm/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Hamburg",
+    "city": "Hamburg",
+    "lon": 9.9937,
+    "lat": 53.5511
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD3",
+    "textured": true
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "same producer and placement as HH_LOD3 (checked on Area1 2026-12-22); .../LoD3_tex20cm_Area1/ was 404"
+   },
+   "provenance": {
+    "attribution": "Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV)",
+    "licence": "Licence of this 3D Tiles service not confirmed (LGV LoD2: dl-de/by-2.0)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://geoportal-hamburg.de/geo-online/",
+    "verified": "2026-12-22"
+   }
+  },
+  {
+   "key": "HH_LOD2",
+   "number": 1,
+   "name": "Hamburg LoD2 (untextured)",
+   "url": "https://www.daten-hamburg.de/gdi3d/datasource-data/LoD2/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Hamburg",
+    "city": "Hamburg",
+    "lon": 9.9937,
+    "lat": 53.5511
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "same producer as HH_LOD3"
+   },
+   "provenance": {
+    "attribution": "Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV)",
+    "licence": "Licence of this 3D Tiles service not confirmed (LGV LoD2: dl-de/by-2.0)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://geoportal-hamburg.de/geo-online/",
+    "verified": "2026-12-22"
+   }
+  },
+  {
+   "key": "DE_BW_LOD2_VCM",
+   "number": 10,
+   "name": "Baden-Württemberg LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/34e3595b-2806-49ab-bb64-d1a042dff47d/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Baden-Württemberg",
+    "city": "",
+    "lon": 9.177,
+    "lat": 48.7758,
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Stuttgart 247 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Baden-Württemberg survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_BY_LOD2_VCM",
+   "number": 11,
+   "name": "Bavaria LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/40af565a-821b-4e23-9a2b-f9e69ba9a4d2/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Bavaria",
+    "city": "",
+    "lon": 11.5755,
+    "lat": 48.1374,
+    "local_name": "Bayern",
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Munich 515 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Bavaria survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_BE_LOD2_VCM",
+   "number": 12,
+   "name": "Berlin LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/f892f6af-180a-4eef-917f-5ff03c260b32/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Berlin",
+    "city": "Berlin",
+    "lon": 13.3889,
+    "lat": 52.517
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25833",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Berlin 30 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Berlin survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_BE_LOD2_TEX_VCM",
+   "number": 13,
+   "name": "Berlin LoD2 textured (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/632b42e6-b44c-450b-9436-93e48ca78ea2/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Berlin",
+    "city": "Berlin",
+    "lon": 13.3889,
+    "lat": 52.517
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": true
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25833",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Berlin 30 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Senatsverwaltung Berlin",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_BB_LOD2_VCM",
+   "number": 14,
+   "name": "Brandenburg LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/71640b45-eaee-4576-8caa-0dd12543b2bd/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Brandenburg",
+    "city": "",
+    "lon": 13.0645,
+    "lat": 52.3906,
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25833",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Potsdam 32 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Brandenburg survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_HE_LOD2_VCM",
+   "number": 15,
+   "name": "Hesse LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/5077faba-e3ac-4109-bfd9-3f18e8faf9b2/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Hesse",
+    "city": "",
+    "lon": 8.2398,
+    "lat": 50.0782,
+    "local_name": "Hessen",
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Wiesbaden 116 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Hesse survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_MV_LOD2_VCM",
+   "number": 16,
+   "name": "Mecklenburg-Vorpommern LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/9f08ac0b-eefd-4136-a82a-c6014c601c7f/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Mecklenburg-Vorpommern",
+    "city": "",
+    "lon": 11.4148,
+    "lat": 53.6288,
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Schwerin 42 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Mecklenburg-Vorpommern survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_NW_LOD2_VCM",
+   "number": 17,
+   "name": "North Rhine-Westphalia LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/ef0479d6-2c12-4510-b7c2-9d49f28507e4/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "North Rhine-Westphalia",
+    "city": "",
+    "lon": 6.7735,
+    "lat": 51.2277,
+    "local_name": "Nordrhein-Westfalen",
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Düsseldorf 34 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / North Rhine-Westphalia survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_NI_LOD2_VCM",
+   "number": 18,
+   "name": "Lower Saxony LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/72077dac-9695-4147-bb4a-c8840a529c14/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Lower Saxony",
+    "city": "",
+    "lon": 9.732,
+    "lat": 52.3759,
+    "local_name": "Niedersachsen",
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Hannover 56 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Lower Saxony survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_SN_LOD2_VCM",
+   "number": 19,
+   "name": "Saxony LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/fd876dab-dc81-46ae-bce1-fc7913981ed2/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Saxony",
+    "city": "",
+    "lon": 13.7373,
+    "lat": 51.0504,
+    "local_name": "Sachsen",
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25833",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Dresden 112 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Saxony survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_ST_LOD2_VCM",
+   "number": 20,
+   "name": "Saxony-Anhalt LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/3efd2b28-f83b-469b-a33b-a08e79384da6/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Saxony-Anhalt",
+    "city": "",
+    "lon": 11.6276,
+    "lat": 52.1205,
+    "local_name": "Sachsen-Anhalt",
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Magdeburg 51 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Saxony-Anhalt survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_TH_LOD2_VCM",
+   "number": 21,
+   "name": "Thuringia LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/628b571c-1e93-4f27-a9c0-e13a15848cfe/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Thuringia",
+    "city": "",
+    "lon": 11.0299,
+    "lat": 50.9787,
+    "local_name": "Thüringen",
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Erfurt 193 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Thuringia survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_HB_LOD2_TEX",
+   "number": 22,
+   "name": "Bremen LoD2 textured",
+   "url": "https://3d.bremen.de/datasource-data/de596a22-9f05-4e2b-9629-1f19fdc0e3bf/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Bremen",
+    "city": "Bremen",
+    "lon": 8.8017,
+    "lat": 53.0793
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": true
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Bremen 5 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Landesamt GeoInformation Bremen",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://3d.bremen.de/app.config.json (same as bremen.virtualcitymap.de)",
+    "verified": "2026-12-22",
+    "note": "tileset.json (and tiles) served as raw gzip bytes without Content-Encoding header; client must gunzip."
+   }
+  },
+  {
+   "key": "DE_HB_LOD2",
+   "number": 23,
+   "name": "Bremen LoD2 white",
+   "url": "https://3d.bremen.de/datasource-data/15ecfa7c-abc0-40f9-9e1e-2279d24e53b9/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Bremen",
+    "city": "Bremen",
+    "lon": 8.8017,
+    "lat": 53.0793
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Bremen 5 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Landesamt GeoInformation Bremen",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://3d.bremen.de/app.config.json (same as bremen.virtualcitymap.de)",
+    "verified": "2026-12-22",
+    "note": "tileset.json (and tiles) served as raw gzip bytes without Content-Encoding header; client must gunzip."
+   }
+  },
+  {
+   "key": "DE_HB_LOD1",
+   "number": 24,
+   "name": "Bremen LoD1 white",
+   "url": "https://3d.bremen.de/datasource-data/16a95b2f-b6a9-4157-a474-2c6d31f5808a/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Bremen",
+    "city": "Bremen",
+    "lon": 8.8017,
+    "lat": 53.0793
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD1",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Bremen 5 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Landesamt GeoInformation Bremen",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://3d.bremen.de/app.config.json (same as bremen.virtualcitymap.de)",
+    "verified": "2026-12-22",
+    "note": "tileset.json (and tiles) served as raw gzip bytes without Content-Encoding header; client must gunzip."
+   }
+  },
+  {
+   "key": "FI_HEL_MESH_2017",
+   "number": 25,
+   "name": "Helsinki reality mesh 2017",
+   "url": "https://kartta.hel.fi/3d/mesh/Helsinki_2017/tileset.json",
+   "place": {
+    "country": "Finland",
+    "country_code": "FI",
+    "region": "Uusimaa",
+    "city": "Helsinki",
+    "lon": 25.0242,
+    "lat": 60.2215
+   },
+   "content": {
+    "theme": "Mesh",
+    "lod": "Mesh",
+    "textured": true
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4978",
+    "geographic_crs": "EPSG:4979",
+    "height_mode": "ELLIPSOIDAL",
+    "vertical_crs": "",
+    "default_scene_crs": "EPSG:3067",
+    "id_property": "id",
+    "note": "WGS 84 ECEF and ellipsoidal heights as the 3D Tiles spec says; not checked against another source"
+   },
+   "provenance": {
+    "attribution": "Helsingin kaupunki (City of Helsinki)",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://kartta.hel.fi/3d/configs/c4f95e20-bb50-44ec-b175-c6724b354d68.json",
+    "verified": "2026-12-22"
+   }
+  },
+  {
+   "key": "NL_RTM_LOD2_TEX",
+   "number": 26,
+   "name": "Rotterdam buildings LoD2 textured",
+   "url": "https://www.3drotterdam.nl/datasource-data/3adbe5af-d05c-475a-b34c-59e69ba8dadc/tileset.json",
+   "place": {
+    "country": "Netherlands",
+    "country_code": "NL",
+    "region": "South Holland",
+    "city": "Rotterdam",
+    "lon": 4.4777,
+    "lat": 51.9244
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": true
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:5709",
+    "default_scene_crs": "EPSG:28992",
+    "id_property": "id",
+    "note": "heights are NAP normal heights in the ellipsoidal slot (lowest building vertex near the centre: Rotterdam -1 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "Gemeente Rotterdam",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.3drotterdam.nl/app.config.json",
+    "verified": "2026-12-22"
+   }
+  },
+  {
+   "key": "PL_POZ_LOD2_TEX",
+   "number": 27,
+   "name": "Poznan buildings textured",
+   "url": "https://sip.poznan.pl/model3d/dane/94edf024-96b0-4716-8cf2-56aa41346a15/tileset.json",
+   "place": {
+    "country": "Poland",
+    "country_code": "PL",
+    "region": "Greater Poland",
+    "city": "Poznan",
+    "lon": 16.9339,
+    "lat": 52.4083,
+    "local_name": "Poznań"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": true
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:9651",
+    "default_scene_crs": "EPSG:2180",
+    "id_property": "id",
+    "note": "heights are EVRF2007-PL normal heights in the ellipsoidal slot (lowest building vertex near the centre: Poznań 56 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "Geodetic and Cartographic Office of Poznan (ZGiKM GEOPOZ) / Miasto Poznan",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://sip.poznan.pl/model3d/app.config.json",
+    "verified": "2026-12-22"
+   }
+  },
+  {
+   "key": "PL_POZ_LOD1",
+   "number": 28,
+   "name": "Poznan buildings LoD1",
+   "url": "https://sip.poznan.pl/model3d/dane/dadcaea8-79ee-4ae6-bf02-638a444266a9/tileset.json",
+   "place": {
+    "country": "Poland",
+    "country_code": "PL",
+    "region": "Greater Poland",
+    "city": "Poznan",
+    "lon": 16.9339,
+    "lat": 52.4083,
+    "local_name": "Poznań"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD1",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:9651",
+    "default_scene_crs": "EPSG:2180",
+    "id_property": "id",
+    "note": "heights are EVRF2007-PL normal heights in the ellipsoidal slot (lowest building vertex near the centre: Poznań 58 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "Geodetic and Cartographic Office of Poznan (ZGiKM GEOPOZ) / Miasto Poznan",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://sip.poznan.pl/model3d/app.config.json",
+    "verified": "2026-12-22"
+   }
+  },
+  {
+   "key": "PL_POZ_LOD2",
+   "number": 29,
+   "name": "Poznan buildings LoD2",
+   "url": "https://sip.poznan.pl/model3d/dane/7e33f7d8-1e49-4e91-84d0-d6be67b3b1de/tileset.json",
+   "place": {
+    "country": "Poland",
+    "country_code": "PL",
+    "region": "Greater Poland",
+    "city": "Poznan",
+    "lon": 16.9339,
+    "lat": 52.4083,
+    "local_name": "Poznań"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:9651",
+    "default_scene_crs": "EPSG:2180",
+    "id_property": "id",
+    "note": "heights are EVRF2007-PL normal heights in the ellipsoidal slot (lowest building vertex near the centre: Poznań 58 m); horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "Geodetic and Cartographic Office of Poznan (ZGiKM GEOPOZ) / Miasto Poznan",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://sip.poznan.pl/model3d/app.config.json",
+    "verified": "2026-12-22"
+   }
+  },
+  {
+   "key": "DE_BASEMAP_LOD2",
+   "number": 30,
+   "name": "basemap.de 3D buildings LoD2 (BKG, all of Germany)",
+   "url": "https://sgx.geodatenzentrum.de/gdz_basemapde_3d_gebaeude/lod2_4326_dgm5.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "",
+    "city": "",
+    "local_name": "Deutschland",
+    "lon": 8.6821,
+    "lat": 50.1109,
+    "point": "Lon/Lat start point is Frankfurt (Römerberg)"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "gml_id",
+    "note": "pg2b3dm 3D Tiles: glb tiles placed by tile 'transform', building ids (gml_id, e.g. DEHE06200002fhOd) and roof/wall in EXT_structural_metadata; one building = the rows with one gml_id. Heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex: Frankfurt 97 m, Berlin 33 m, Munich 515 m, Hamburg 3.95 m = the Hamburg LoD2 service's 3.96 m); horizontal placement not compared with CityGML. The sibling lod2_4326_null.json puts every building at height 0 and is not offered."
+   },
+   "provenance": {
+    "attribution": "© basemap.de / BKG, data sources © GeoBasis-DE",
+    "licence": "Licence of this 3D service not confirmed (basemap.de products: CC BY 4.0)",
+    "listed_in": "not in awesome-citygml; found while checking its German entries",
+    "found_via": "https://sgx.geodatenzentrum.de/gdz_basemapde_3d_gebaeude/",
+    "verified": "2026-12-22"
+   }
+  },
+  {
+   "key": "DE_SH_LOD2_VCM",
+   "number": 31,
+   "name": "Schleswig-Holstein LoD2 (virtualcitymap.de)",
+   "url": "https://www.virtualcitymap.de/datasource-data/ee06ed60-1cbc-4810-a39d-783efc6ff671/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Schleswig-Holstein",
+    "city": "",
+    "lon": 10.1228,
+    "lat": 54.3233,
+    "point": "Lon/Lat start point is the state capital's centre"
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Kiel 16 m); building ids in EXT_structural_metadata; horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "GeoBasis-DE / Schleswig-Holstein survey agency",
+    "licence": "dl-de/by-2-0 (as stated in viewer config)",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+    "verified": "2026-12-22",
+    "note": "demo service of virtualcitySYSTEMS (not the state survey office); the uuid URL may change without notice"
+   }
+  },
+  {
+   "key": "DE_FR_LOD2_TEX",
+   "number": 32,
+   "name": "Freiburg LoD2 textured 2025",
+   "url": "https://3d.freiburg.de/datasource-data/fb8c16e3-1216-446a-8418-ad0f6e2a0e83/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Baden-Württemberg",
+    "city": "Freiburg",
+    "lon": 7.8494,
+    "lat": 47.9959
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": true
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Freiburg 276 m); building ids in EXT_structural_metadata; horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "Stadt Freiburg im Breisgau",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://3d.freiburg.de/configs/320baca2-a351-4702-8d85-56da1ff88cc0.json",
+    "verified": "2026-12-22",
+    "note": "tileset.json (and tiles) served as raw gzip bytes without Content-Encoding header; client must gunzip."
+   }
+  },
+  {
+   "key": "DE_FR_LOD2",
+   "number": 33,
+   "name": "Freiburg LoD2 untextured",
+   "url": "https://3d.freiburg.de/datasource-data/122862e9-5f4c-4597-a9d6-c7b4880a56a3/tileset.json",
+   "place": {
+    "country": "Germany",
+    "country_code": "DE",
+    "region": "Baden-Württemberg",
+    "city": "Freiburg",
+    "lon": 7.8494,
+    "lat": 47.9959
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:7837",
+    "default_scene_crs": "EPSG:25832",
+    "id_property": "id",
+    "note": "heights are DHHN2016 normal heights in the ellipsoidal slot (lowest building vertex near the centre: Freiburg 276 m); building ids in EXT_structural_metadata; horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "Stadt Freiburg im Breisgau",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://3d.freiburg.de/configs/320baca2-a351-4702-8d85-56da1ff88cc0.json",
+    "verified": "2026-12-22",
+    "note": "tileset.json (and tiles) served as raw gzip bytes without Content-Encoding header; client must gunzip."
+   }
+  },
+  {
+   "key": "NL_RTM_LOD2",
+   "number": 34,
+   "name": "Rotterdam buildings LoD2",
+   "url": "https://www.3drotterdam.nl/datasource-data/d0c755ef-ba1b-43fc-bc44-24fc7bb152ce/tileset.json",
+   "place": {
+    "country": "Netherlands",
+    "country_code": "NL",
+    "region": "South Holland",
+    "city": "Rotterdam",
+    "lon": 4.4777,
+    "lat": 51.9244
+   },
+   "content": {
+    "theme": "Building",
+    "lod": "LoD2",
+    "textured": false
+   },
+   "georef": {
+    "geocentric_crs": "EPSG:4936",
+    "geographic_crs": "EPSG:4937",
+    "height_mode": "AS_DELIVERED",
+    "vertical_crs": "EPSG:5709",
+    "default_scene_crs": "EPSG:28992",
+    "id_property": "id",
+    "note": "heights are NAP normal heights in the ellipsoidal slot (lowest building vertex near the centre: Rotterdam -1 m); building ids in EXT_structural_metadata; horizontal placement not compared with the producer's CityGML"
+   },
+   "provenance": {
+    "attribution": "Gemeente Rotterdam",
+    "licence": "",
+    "listed_in": "awesome-citygml",
+    "found_via": "https://www.3drotterdam.nl/app.config.json",
+    "verified": "2026-12-22"
+   }
+  }
+ ]
+}

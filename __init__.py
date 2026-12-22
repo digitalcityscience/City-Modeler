@@ -40,11 +40,13 @@ from .ops import roof_authoring
 from .ops import opening_authoring
 from .ops import installation_authoring
 from .ops import tiles3d
+from .ops import cityjson_url
 from .common import background_job
 from .ui import citydb_panel
 from .ui import browse_panel
 from .ui import db_browse_panel
 from .ui import tiles3d_panel
+from .ui import cityjson_url_panel
 from .ui import header_panel
 from .ui import workflow_panels
 from .ui import colors
@@ -240,6 +242,8 @@ def _write_scene_gml_scoped(op, ctx, out_path: str) -> None:
         split_wall_roof_surfaces=op.split_wall_roof_surfaces,
         write_lod_solid_refs=op.write_lod_solid_refs,
         export_types=_export_types(op),
+        export_ptx=ctx.scene.cgml3.export_textures,   # Save tab, off by default
+        export_gtx=ctx.scene.cgml3.export_textures,
     )
     if hasattr(op, "unclassified_surface_type"):  # file export only
         kwargs["unclassified_surface_type"] = op.unclassified_surface_type
@@ -290,60 +294,79 @@ class CGML3_PT_Reload(Panel):
         return header_panel.on_tab(context, "OPEN") and not header_panel.in_sidebar(context)
 
     def draw(self, context):
+        from .common import code_freshness as cf
         col = self.layout.column(align=True)
         col.separator()
+        st, changed = cf.state(), cf.changed_since_load()
+        loaded = datetime.datetime.fromtimestamp(st["time"]).strftime("%H:%M:%S") if st["time"] else "?"
+        col.label(text=f"Code {st['id']} loaded {loaded} ({st['modules']} modules)", icon='SCRIPT')
+        if changed:
+            row = col.row()
+            row.alert = True
+            row.label(text=f"{len(changed)} file(s) changed since: {os.path.basename(changed[0])} - Reload",
+                      icon='ERROR')
+        else:
+            col.label(text="Same as the files on disk", icon='CHECKMARK')
         col.operator("cgml3.reload_addon", text="Reload Extension", icon='FILE_REFRESH')
 
 
+def reload_from_disk() -> list:
+    """Re-import every module of this add-on from disk and register it again; returns the lines that prove it
+    (code id before -> after). Raises on failure (the add-on is then half registered: restart Blender)."""
+    # The addon's own dotted module name - NOT its first path segment: a Blender Extension is loaded as
+    # "bl_ext.<repo>.<extension_id>", and "bl_ext" is the namespace of every installed extension.
+    module_name = __package__ or __name__
+    # Never addon_utils.disable()/enable(): disable() refreshes the extension wheels while this add-on is
+    # off, Blender then deletes its pyproj/lxml/psycopg wheels and, with their DLLs loaded, stops halfway
+    # (see common/wheel_repair.py).
+    from .common import code_freshness
+    old = code_freshness.state()
+    sys.modules[module_name].unregister()
+    for m in [m for m in list(sys.modules) if m == module_name or m.startswith(module_name + ".")]:
+        del sys.modules[m]
+    importlib.invalidate_caches()
+    importlib.import_module(module_name).register()
+    # B97: proof the new code is in: the code id of what is loaded now and the newest source file on disk
+    skip = {"scripts", "wheels", "docs", "test_files", "cac-out", "tickets", "__pycache__"}
+    newest = (0.0, "")
+    root = os.path.dirname(os.path.abspath(__file__))
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
+        for name in files:
+            if name.endswith(".py"):
+                path = os.path.join(base, name)
+                newest = max(newest, (os.path.getmtime(path), os.path.relpath(path, root)))
+    new = sys.modules[module_name + ".common.code_freshness"].state()
+    stamp = datetime.datetime.fromtimestamp(newest[0]).strftime("%H:%M:%S")
+    return [f"Code {old['id'] or '?'} -> {new['id']}" + ("  (no change)" if old["id"] == new["id"] else ""),
+            f"{new['modules']} modules from disk; newest file: {newest[1]} ({stamp})"]
+
+
 class CGML3_OT_ReloadAddon(Operator):
-    """Reload the extension's code from disk without restarting Blender (shows the newest source file's time)"""
+    """Reload the extension's code from disk without restarting Blender (shows the code id before and after)"""
     bl_idname = "cgml3.reload_addon"
     bl_label = "Reload City Modeler"
 
     def execute(self, context):
         def _reload_addon_safe():
             try:
-                # The addon's own dotted module name - NOT its first path
-                # segment. A legacy single-folder addon's __package__ has no
-                # dots, so this was harmless there, but a Blender Extension
-                # is loaded as "bl_ext.<repo>.<extension_id>": splitting on
-                # "." and keeping [0] left just "bl_ext" - Blender's *shared*
-                # namespace package for every installed extension, not this
-                # addon. disable()/enable() then operated on "bl_ext" itself,
-                # and the sys.modules cleanup below deleted every extension's
-                # loaded modules from that namespace, not just this addon's.
-                module_name = __package__ or __name__
-
-                # Never addon_utils.disable()/enable(): disable() refreshes the
-                # extension wheels while this add-on is off, Blender then deletes
-                # its pyproj/lxml/psycopg wheels and, with their DLLs loaded,
-                # stops halfway (see common/wheel_repair.py).
-                sys.modules[module_name].unregister()
-                to_delete = [m for m in list(sys.modules)
-                             if m == module_name or m.startswith(module_name + ".")]
-                for m in to_delete:
-                    del sys.modules[m]
-                importlib.invalidate_caches()
-                importlib.import_module(module_name).register()
-
-                # B97: proof the new code is in: how many modules came back and the newest source file
-                skip = {"scripts", "wheels", "docs", "test_files", "cac-out", "tickets", "__pycache__"}
-                newest = (0.0, "")
-                for base, dirs, files in os.walk(os.path.dirname(os.path.abspath(__file__))):
-                    dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
-                    for name in files:
-                        if name.endswith(".py"):
-                            path = os.path.join(base, name)
-                            newest = max(newest, (os.path.getmtime(path), os.path.relpath(path, os.path.dirname(__file__))))
-                loaded = sum(1 for m in sys.modules if m == module_name or m.startswith(module_name + "."))
-                stamp = datetime.datetime.fromtimestamp(newest[0]).strftime("%H:%M:%S")
-                text = f"Reloaded {loaded} modules. Newest file: {newest[1]} ({stamp})"
-                print(f"✅ {text}")
+                lines = reload_from_disk()
+                print("✅ Reloaded: " + "; ".join(lines))
+                if not bpy.app.background:
+                    def _draw(self, ctx):
+                        for line in lines:
+                            self.layout.label(text=line)
+                    bpy.context.window_manager.popup_menu(_draw, title="Extension reloaded", icon='CHECKMARK')
+            except Exception as e:
+                # a failed reload leaves the add-on half registered: say so on screen, not only in the console
+                traceback.print_exc()
+                msg = f"{type(e).__name__}: {e}"
                 if not bpy.app.background:
                     bpy.context.window_manager.popup_menu(
-                        lambda self, ctx: self.layout.label(text=text), title="Extension reloaded", icon='CHECKMARK')
-            except Exception as e:
-                print(f"❌ Fehler beim Reload: {e}")
+                        lambda self, ctx: (self.layout.label(text=msg[:200]),
+                                           self.layout.label(text="Restart Blender; details in the console")),
+                        title="Reload FAILED", icon='ERROR')
+                print(f"❌ Reload failed: {msg}")
             return None
 
         bpy.app.timers.register(_reload_addon_safe, first_interval=0.1)
@@ -591,6 +614,14 @@ class CGML3_Runtime(PropertyGroup):
         description=(
             "On export, corners closer than 0.1 mm become one coordinate, so neighbouring polygons share "
             "their corners exactly (CityDoctor and val3dity compare exactly; float32 meshes differ in the 6th decimal)"
+        ),
+    )
+    export_textures: BoolProperty(
+        name="Export textures",
+        default=False,
+        description=(
+            "Write the texture images and their texture coordinates (CityGML ParameterizedTexture, CityJSON "
+            "appearance) into an 'appearance' folder next to the file. Off: colours only"
         ),
     )
     xsd_validate: BoolProperty(
@@ -2674,6 +2705,8 @@ classes = (
     *db_browse_panel.classes,
     *tiles3d.classes,
     *tiles3d_panel.classes,
+    *cityjson_url.classes,
+    *cityjson_url_panel.classes,
     CGML3_PT_Filter,
     *scene_origin.classes,
     CGML3_OT_ParseBBoxString, CGML3_OT_BBoxToString, CGML3_OT_DBAreaFill,
@@ -2775,6 +2808,7 @@ def register():
     except Exception as e:
         print(f"[CityGML] Browse overlay register failed: {e}")
     tiles3d.register()
+    cityjson_url.register()
     try:
         gr.register()  # B32: legacy World keys -> cgml_*
     except Exception as e:
@@ -2814,6 +2848,8 @@ def register():
     # changed, and the bundle excludes __pycache__ (blender_manifest.toml).
     # Deleting it on every register made each session recompile all modules;
     # one compile() holds the GIL for the whole module (T09 follow-up).
+    from .common import code_freshness   # which code runs now: shown in the Open tab and after Reload
+    print(f"[CityGML] Code {code_freshness.snapshot(__package__ or __name__)['id']} loaded")
 
 def unregister():
     try:
@@ -2873,6 +2909,7 @@ def unregister():
         traceback.print_exc()
     try:
         tiles3d.unregister()
+        cityjson_url.unregister()
     except Exception:
         traceback.print_exc()
     try:

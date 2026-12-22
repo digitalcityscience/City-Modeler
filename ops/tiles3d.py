@@ -54,11 +54,34 @@ _HEIGHT_ITEMS = [
 ]
 
 
+# coplanar triangles merge up to this dihedral angle: measured on Hamburg LoD3 (12 buildings), 0.1° halves the
+# faces with no new finding, 0.5° already makes non-planar polygons (> 1 cm)
+PLANAR_ANGLE_DEG = 0.1
+
+
+def _source_items():
+    """Presets sorted by country and place ('Germany › Hamburg — ...'), then Custom. Fixed numbers from
+    catalog.json: a .blend stores the number, so a new preset must not shift the old ones."""
+    presets = sorted(geo.PRESETS.values(), key=lambda c: c.label.lower())
+    return ([(c.key, c.label, f"{c.lod} {'textured' if c.textured else 'untextured'} · {c.url}", c.number)
+             for c in presets]
+            + [("CUSTOM", "Custom endpoint", "Any 3D Tiles tileset.json URL", geo.CUSTOM_NUMBER)])
+
+
+_SOURCE_ITEMS = _source_items()
+
+
+def _source_changed(self, context):
+    cfg = geo.PRESETS.get(self.source)
+    if cfg is not None:   # a preset brings its own URL, texture default and a point with buildings
+        self.url, self.with_textures = cfg.url, cfg.textured
+        if cfg.lon is not None and cfg.lat is not None:
+            self.lon, self.lat = cfg.lon, cfg.lat
+
+
 class CGML3_Tiles3DProps(PropertyGroup):
     """Scene settings of the 3D Tiles source. No secret is ever stored here."""
-    source: EnumProperty(name="Source", items=[(k, p.name, p.url) for k, p in geo.PRESETS.items()]
-                         + [("CUSTOM", "Custom endpoint", "Any 3D Tiles tileset.json URL")],
-                         default=geo.DEFAULT_PRESET)
+    source: EnumProperty(name="Source", items=_SOURCE_ITEMS, default=geo.DEFAULT_PRESET, update=_source_changed)
     url: StringProperty(name="Tileset URL", default=geo.PRESETS[geo.DEFAULT_PRESET].url,
                         description="URL of the root tileset.json (https://, http:// or file://)")
     custom_name: StringProperty(name="Name", default="")
@@ -80,6 +103,8 @@ class CGML3_Tiles3DProps(PropertyGroup):
         ('CURSOR', "3D Cursor", "The 3D cursor"),
         ('COORDINATE', "Lon / Lat", "A WGS 84 point (works in an empty scene)"),
     ], default='SELECTION')
+    place: StringProperty(name="Place", default="",
+                          description="A place name or address; Find sets Lon / Lat (OpenStreetMap Nominatim)")
     lon: FloatProperty(name="Lon", default=9.9937, min=-180, max=180, precision=6)
     lat: FloatProperty(name="Lat", default=53.5511, min=-90, max=90, precision=6)
     buffer_m: FloatProperty(name="Buffer", default=geo.DEFAULT_BUFFER_M, min=0.0, max=geo.MAX_BUFFER_M,
@@ -92,7 +117,7 @@ class CGML3_Tiles3DProps(PropertyGroup):
     weld: BoolProperty(name="Weld vertices", default=False,
                        description="Merge coincident vertices (1 mm); off keeps the source triangles as they are")
     planar: BoolProperty(name="Merge coplanar triangles", default=False,
-                         description="Dissolve triangles of one plane into polygons (1 degree); implies Weld")
+                         description="Dissolve triangles of one plane into polygons (0.1 degree); implies Weld")
     max_tiles: IntProperty(name="Max tiles", default=40, min=1, max=500,
                            description="Stop before downloading more content tiles than this")
 
@@ -182,6 +207,43 @@ def credential_state(p) -> str | None:
     if key not in _state_cache:
         _state_cache[key] = credentials.has_password(key)
     return _state_cache[key]
+
+
+class CGML3_OT_Tiles3DSearchSource(Operator):
+    """Find a 3D Tiles source by country, city or LoD ("germany", "zurich", "lod2")"""
+    bl_idname = "cgml3.tiles3d_search_source"
+    bl_label = "Search 3D Tiles Sources"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+    bl_property = "source"
+
+    source: EnumProperty(name="Source", items=_SOURCE_ITEMS)
+
+    def invoke(self, context, event):
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        props(context).source = self.source   # the update brings URL, textures and the Lon/Lat point
+        return {'FINISHED'}
+
+
+class CGML3_OT_FindPlace(Operator):
+    """Find the place name with OpenStreetMap (Nominatim) and set Lon / Lat to it"""
+    bl_idname = "cgml3.find_place"
+    bl_label = "Find Place"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+
+    def execute(self, context):
+        from ..shared import geocode
+        p = props(context)
+        try:
+            lon, lat, name = geocode.search(p.place)
+        except ValueError as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        p.lon, p.lat, p.aoi_mode = lon, lat, 'COORDINATE'
+        self.report({'INFO'}, f"{name}: {lat:.6f}, {lon:.6f} ({geocode.ATTRIBUTION})")
+        return {'FINISHED'}
 
 
 # ------------------------------------------------------------------------ credentials ops
@@ -333,7 +395,8 @@ class CGML3_OT_Tiles3DLoad(Operator):
             _check_url(cfg.url)
             cfg.validate()
             crs, origin = scene_georef(context)
-            scene_crs = crs or cfg.default_scene_crs
+            scene_crs = crs or (geo.scene_crs_for(cfg.default_scene_crs, p.lon, p.lat)
+                                if p.aoi_mode == 'COORDINATE' else cfg.default_scene_crs)
             if not scene_crs:
                 raise ValueError("the scene has no CRS: set it with Set Origin Before Opening, or give "
                                  "this source a scene CRS")
@@ -645,16 +708,123 @@ def clean_attributes(attrs: dict) -> dict:
     return out
 
 
+SLIVER_M = 0.001   # same as the weld distance
+
+
+def _drop_slivers(bm, faces) -> None:
+    """Delete faces thinner than SLIVER_M (height = 2·area / longest edge for a triangle): three nearly collinear
+    corners keep long edges, so dissolve_degenerate leaves them; the writers refuse zero area and CityDoctor
+    calls the rest GE_R_SELF_INTERSECTION ("point touches edge"). A removed sliver leaves a gap < 1 mm."""
+    import bmesh
+    thin = [f for f in faces if f.is_valid and (
+        f.calc_area() <= 1e-5 or 2 * f.calc_area() / max(e.calc_length() for e in f.edges) < SLIVER_M)]
+    if thin:
+        bmesh.ops.delete(bm, geom=thin, context='FACES_ONLY')
+
+
+def _ring_touches_itself(pts, tol=SLIVER_M) -> bool:
+    """A corner closer than ``tol`` to an edge it is not on, or two edges crossing (CityDoctor
+    GE_R_SELF_INTERSECTION; the add-on's own check has no tolerance)."""
+    import numpy as np
+    from ..shared.geometry_checks import ring_self_intersects
+    p = np.asarray(pts, float)
+    a, b = p, np.roll(p, -1, axis=0)
+    ab = b - a
+    t = np.clip(np.einsum("ijk,jk->ij", p[:, None] - a[None], ab) / np.maximum((ab * ab).sum(1), 1e-18), 0, 1)
+    d = np.linalg.norm(p[:, None] - (a[None] + t[..., None] * ab[None]), axis=2)
+    n = len(p)
+    idx = np.arange(n)
+    d[idx, idx] = d[(idx + 1) % n, idx] = np.inf   # a corner lies on its own two edges
+    return bool((d < tol).any()) or ring_self_intersects([tuple(q) for q in p])
+
+
 def _clean(me, planar: bool) -> None:
     import bmesh
     import math
     bm = bmesh.new()
     bm.from_mesh(me)
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.001)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=SLIVER_M)
+    # zero-area triangles (slivers, collapsed corners) of the source: the GML/CityJSON writers refuse them
+    bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=SLIVER_M)
+    _drop_slivers(bm, list(bm.faces))
     if planar:
-        bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(1.0), verts=bm.verts, edges=bm.edges)
+        bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(PLANAR_ANGLE_DEG), verts=bm.verts, edges=bm.edges)
     bm.to_mesh(me)
     bm.free()
+
+
+def group_surfaces(obj, dist_m=0.005, prefilter_deg=0.5) -> int:
+    """One boundary surface per plane of one class, as official LoD2/LoD3 data has it (a facade is one
+    WallSurface even where windows or T-junctions split it), instead of one per polygon: the writers mint
+    a surface per polygon without ``con_surface_id``. A face joins a plane when every corner lies within
+    ``dist_m`` of it and its normal is within ``prefilter_deg`` (CityDoctor SE_BS_UNFRAGMENTED: polygons of one
+    surface more than ~1° apart); faces whose noisy normal fails that stay a surface of their own. Each group gets a copy of its
+    class material carrying ``con_surface_id`` + a MultiSurface id; then the edges inside a group are
+    dissolved, so its triangles become polygons that stay planar within ``dist_m``.
+    Returns the number of surfaces."""
+    import bmesh
+    import math
+    from ..shared.authoring_core.domain.ids import mint_gml_id
+    from ..modeltyper.core.materials import cleanup_unused_materials
+    import numpy as np
+    me = obj.data
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    cos_pre = math.cos(math.radians(prefilter_deg))
+    nf = len(me.polygons)
+
+    def per_face(attr, width, dtype=float):
+        a = np.empty(nf * width, dtype=dtype)
+        me.polygons.foreach_get(attr, a)
+        return a.reshape(nf, width) if width > 1 else a
+
+    normal, center, area = per_face("normal", 3), per_face("center", 3), per_face("area", 1)
+    mat, start, total = per_face("material_index", 1, int), per_face("loop_start", 1, int), per_face("loop_total", 1, int)
+    loop_vert = np.empty(len(me.loops), dtype=int)
+    me.loops.foreach_get("vertex_index", loop_vert)
+    gn, gd, gm = np.empty((nf, 3)), np.empty(nf), np.empty(nf, dtype=int)
+    groups = []   # [material index, face indices]
+    for i in np.argsort(-area, kind="stable"):   # the largest face of a plane sets the plane
+        k, n, mi = len(groups), normal[i], mat[i]
+        cand = np.nonzero((gm[:k] == mi) & (gn[:k] @ n >= cos_pre))[0]
+        if len(cand):
+            corners = co[loop_vert[start[i]:start[i] + total[i]]]
+            on = np.all(np.abs(corners @ gn[cand].T - gd[cand]) <= dist_m, axis=0)
+            if on.any():
+                groups[cand[np.argmax(on)]][1].append(int(i))
+                continue
+        gn[k], gd[k], gm[k] = n, n @ center[i], mi
+        groups.append([int(mi), [int(i)]])
+    mats = list(me.materials)
+    index = mat.tolist()
+    for mi, members in groups:
+        if not 0 <= mi < len(mats) or mats[mi] is None:
+            continue
+        m = mats[mi].copy()
+        m["con_surface_id"] = mint_gml_id("ID")
+        m["gml_multisurface_id"] = mint_gml_id("ID")
+        m["is_multisurface_member"] = True   # the writers group polygons into one surface only then
+        me.materials.append(m)
+        for i in members:
+            index[i] = len(me.materials) - 1
+    me.polygons.foreach_set("material_index", index)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    inner = [e for e in bm.edges if len(e.link_faces) == 2
+             and e.link_faces[0].material_index == e.link_faces[1].material_index]
+    if inner:   # verts stay: dissolving a corner would also bend the neighbouring polygon
+        bmesh.ops.dissolve_edges(bm, edges=inner, use_verts=False, use_face_split=False)
+    # a merged ring (here or by the 0.1° merge before) that runs back over itself around a notch, or whose
+    # corner touches another of its edges, is not a valid polygon: it becomes triangles again
+    bad = [f for f in bm.faces if len(f.verts) > 3 and _ring_touches_itself([tuple(v.co) for v in f.verts])]
+    if bad:
+        bmesh.ops.triangulate(bm, faces=bad)   # a spike leaves slivers: dropped below
+    _drop_slivers(bm, list(bm.faces))
+    bm.to_mesh(me)
+    bm.free()
+    cleanup_unused_materials(obj)
+    return len(groups)
 
 
 # ------------------------------------------------------------------------ geometry check
@@ -723,6 +893,7 @@ def prepare_adoption(context, identity: str) -> tuple:
             taken[sid] = o.name
         elif o.get("gml_id") == sid:
             del o["gml_id"]
+        _clean(o.data, planar=True)   # the context mesh stays as delivered; a city object must be exportable
         o[ADOPTION_PROP] = mode
         adopted.append(o)
     return adopted, refused
@@ -730,7 +901,7 @@ def prepare_adoption(context, identity: str) -> tuple:
 
 # ------------------------------------------------------------------------------ register
 
-classes = (CGML3_Tiles3DProps, CGML3_OT_Tiles3DSetCredentials, CGML3_OT_Tiles3DForgetCredentials,
+classes = (CGML3_Tiles3DProps, CGML3_OT_Tiles3DSearchSource, CGML3_OT_FindPlace, CGML3_OT_Tiles3DSetCredentials, CGML3_OT_Tiles3DForgetCredentials,
            CGML3_OT_Tiles3DLoad, CGML3_OT_Tiles3DCheckGeometry)
 
 

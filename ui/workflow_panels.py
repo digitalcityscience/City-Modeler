@@ -133,8 +133,19 @@ class CGML_OT_make_citygml(Operator):
             self.report({'WARNING'}, f"Not adopted (identity conflict): {msg}")
         if not any(o.type == 'MESH' for o in context.selected_objects):
             return {'CANCELLED'}
-        context.scene.cgml3_modeltyper_props.assignment_mode = 'SELECTION'
-        return bpy.ops.cgml3_modeltyper.auto_assign()
+        mt = context.scene.cgml3_modeltyper_props
+        mt.assignment_mode = 'SELECTION'
+        keep = mt.preserve_existing_colors
+        # a textured 3D Tiles building keeps its texture (the semantic class still changes)
+        mt.preserve_existing_colors = keep or any(o.get("tiles3d_textures") for o in adopted)
+        try:
+            res = bpy.ops.cgml3_modeltyper.auto_assign()
+        finally:
+            mt.preserve_existing_colors = keep
+        if res == {'FINISHED'}:
+            for o in adopted:   # one WallSurface per facade plane, not per triangle
+                tiles3d.group_surfaces(o)
+        return res
 
 
 class CGML3_PT_Edit(Panel):
@@ -321,6 +332,49 @@ class CGML3_PT_RepairReview(Panel):
     def draw(self, context):
         from ..shared import finding_catalog as fc
         layout = self.layout
+        in_scene = {str(o["gml_id"]) for o in context.scene.objects if o.get("gml_id")}
+        rows, elsewhere = fc.review_todo(fc.review_queue(), in_scene)
+        col = layout.column(align=True)
+        if not rows:
+            col.label(text="Nothing in this scene waits for your review", icon='CHECKMARK')
+        else:
+            col.label(text=f"{len(rows)} repair(s) wait for your decision", icon='TIME')
+            col.label(text="An agent changed these buildings on its own.")
+            col.label(text="Show the building, then Keep or Undo the change.")
+        for r in rows[:self.MAX_ROWS]:
+            it = r["item"]
+            box = layout.box()
+            row = box.row(align=True)
+            row.operator("cgml.show_repair_building", text=it["building_id"], icon='VIEWZOOM').building = \
+                it["building_id"]
+            op = row.operator("cgml.review_repair", text="Keep", icon='CHECKMARK')
+            op.attempt_id, op.decision = it["attempt_id"], 'ACCEPT'
+            op = row.operator("cgml.review_repair", text="Undo", icon='LOOP_BACK')
+            op.attempt_id, op.decision = it["attempt_id"], 'REJECT'
+            row.operator("cgml.repair_review_details", text="", icon='INFO').attempt_id = it["attempt_id"]
+            title = (fc.repair_entry(it.get("repair")) or {}).get("title") or it.get("repair") or "?"
+            box.label(text=f"{title}: {fc.review_effect(it)}")
+            if r["earlier"]:
+                box.label(text=f"{r['earlier']} earlier identical attempt(s) are replaced by this one")
+        if elsewhere:
+            layout.label(text=f"{elsewhere} more wait for buildings not in this scene (see History)", icon='INFO')
+
+
+class CGML3_PT_RepairReviewHistory(Panel):
+    """Every repair attempt ever recorded, in any file (geometry_review.jsonl)."""
+    bl_label = "History"
+    bl_idname = "CGML3_PT_RepairReviewHistory"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Tool"
+    bl_parent_id = "CGML3_PT_RepairReview"
+    bl_options = {'DEFAULT_CLOSED'}
+    MAX_ROWS = 15
+    ICONS = CGML3_PT_RepairReview.ICONS
+
+    def draw(self, context):
+        from ..shared import finding_catalog as fc
+        layout = self.layout
         items = fc.review_queue()
         if not items:
             layout.label(text="No repair attempts recorded", icon='INFO')
@@ -367,6 +421,7 @@ class CGML3_PT_Save(Panel):
             colors.add(row, "cgml3.export_cityjson_file", text="Export CityJSON File...", icon='EXPORT')
         else:
             colors.add(row, "cgml3.export_gml_file", text="Export CityGML File...", icon='EXPORT')
+        layout.prop(context.scene.cgml3, "export_textures", icon='TEXTURE')
         # CJ-06: one button per CityJSON file the scene came from; writes the changes back into it
         from ..shared import cityjson_open as cjo
         from ..shared import georef as gr
@@ -465,4 +520,5 @@ def draw_object_context_menu(self, context):
 
 operator_classes = (CGML_OT_facade_edit_start, CGML_OT_make_citygml, CGML_MT_object_context)
 # Parents before children: CGML3_PT_Tools must be registered before the panels that attach to it.
-panel_classes = (CGML3_PT_Edit, CGML3_PT_AssignSurface, CGML3_PT_Findings, CGML3_PT_RepairReview, CGML3_PT_Save, CGML3_PT_ExportOptions, CGML3_PT_Tools)
+panel_classes = (CGML3_PT_Edit, CGML3_PT_AssignSurface, CGML3_PT_Findings, CGML3_PT_RepairReview,
+                 CGML3_PT_RepairReviewHistory, CGML3_PT_Save, CGML3_PT_ExportOptions, CGML3_PT_Tools)

@@ -424,8 +424,8 @@ def unify_coplanar_groups(bm, labels):
                     continue
                 fb = bm.faces[b]
                 nb = fb.normal.normalized()
-                # Winkel
-                ang = math.degrees(ns.angle(nb))
+                # Winkel (a zero-area face has no normal: it joins no group)
+                ang = math.degrees(ns.angle(nb, math.pi))
                 if ang > COPLANAR_ANG_MAX:
                     continue
                 # Abstand zur Ebene des Seeds

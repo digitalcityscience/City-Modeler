@@ -82,6 +82,20 @@ def main():
     p = bpy.context.scene.cgml3_tiles3d
     check("Hamburg LoD3 is the default endpoint",
           p.source == "HH_LOD3" and p.url.endswith("/LoD3_untexturiert/tileset.json") and p.buffer_m == 100.0)
+    # catalog.json presets: label carries country and place for the search popup; choosing one brings URL + point
+    items = {i.identifier: i for i in p.bl_rna.properties["source"].enum_items}
+    geo = import_module(f"{addon}.shared.tiles3d.geo")
+    check("every catalog source is offered, labelled 'country › place — name'",
+          set(geo.PRESETS) | {"CUSTOM"} == set(items)
+          and items["PL_POZ_LOD2"].name.startswith("Poland › Poznan (Poznań) — ")
+          and items["HH_LOD2"].value == 1, str(len(items)))
+    p.source = "DE_BY_LOD2_VCM"
+    check("a preset sets its URL and Lon/Lat point", p.url == geo.PRESETS["DE_BY_LOD2_VCM"].url
+          and abs(p.lon - 11.5755) < 1e-4 and abs(p.lat - 48.1374) < 1e-4)
+    check("source search operator registered", hasattr(bpy.types, "CGML3_OT_Tiles3DSearchSource")
+          or "tiles3d_search_source" in dir(bpy.ops.cgml3))
+    bpy.ops.cgml3.tiles3d_search_source('EXEC_DEFAULT', source="NL_RTM_LOD2_TEX")
+    check("search result becomes the source", p.source == "NL_RTM_LOD2_TEX" and p.with_textures)
     p.source, p.url = "CUSTOM", fix["url"]
     for k, v in fx.source_kwargs().items():
         setattr(p, k, v)
@@ -158,6 +172,9 @@ def main():
     a = objs["BLDG_A"]
     check("SAME: source id becomes the gml:id", a.get("gml_id") == "BLDG_A" and a.get("cgml3_feature") == "Building"
           and a.get("tiles3d_adoption") == "SAME" and a.get("tiles3d_source_id") == "BLDG_A")
+    sids = {str(a.data.materials[p.material_index].get("con_surface_id")) for p in a.data.polygons}
+    check("adopted: triangles merged into polygons, one surface per plane",
+          len(a.data.polygons) == 6 and len(sids) == 6 and "None" not in sids, f"{len(a.data.polygons)} {sids}")
     select_only(objs["BLDG_B"])
     bpy.ops.cgml.make_citygml(identity='NEW')
     bb = objs["BLDG_B"]

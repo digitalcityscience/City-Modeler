@@ -74,8 +74,11 @@ def _pad(b: bytes, fill=b"\0") -> bytes:
 
 
 def glb(meshes, *, node_matrix=None, extensions_used=(), extensions_required=(), feature_ext=False,
-        image_png=None, cesium_rtc=None) -> bytes:
-    """meshes: list of dict(positions (N,3) float, triangles (M,3), batch (N,) int, uv (N,2) or None)."""
+        image_png=None, cesium_rtc=None, property_table=None) -> bytes:
+    """meshes: list of dict(positions (N,3) float, triangles (M,3), batch (N,) int, uv (N,2) or None).
+    ``property_table``: {name: [string per feature id]} written as an EXT_structural_metadata table
+    (implies ``feature_ext``; the pg2b3dm / basemap.de layout)."""
+    feature_ext = feature_ext or property_table is not None
     blob, views, accs, prims = bytearray(), [], [], []
 
     def add(arr, ctype, typ, target=None, minmax=False):
@@ -98,8 +101,10 @@ def glb(meshes, *, node_matrix=None, extensions_used=(), extensions_required=(),
                                                     "SCALAR", 34963), "mode": 4, "material": 0}
         if feature_ext:
             attrs["_FEATURE_ID_0"] = add(ids, 5126, "SCALAR", 34962)
-            prim["extensions"] = {"EXT_mesh_features": {"featureIds": [{"featureCount": int(ids.max()) + 1,
-                                                                        "attribute": 0}]}}
+            fid = {"featureCount": int(ids.max()) + 1, "attribute": 0}
+            if property_table is not None:
+                fid["propertyTable"] = 0
+            prim["extensions"] = {"EXT_mesh_features": {"featureIds": [fid]}}
         else:
             attrs["_BATCHID"] = add(ids, 5126, "SCALAR", 34962)
         if m.get("uv") is not None:
@@ -124,6 +129,22 @@ def glb(meshes, *, node_matrix=None, extensions_used=(), extensions_required=(),
         extensions_used = tuple(extensions_used) + ("CESIUM_RTC",)
     if feature_ext:
         extensions_used = tuple(extensions_used) + ("EXT_mesh_features",)
+    if property_table is not None:
+        cols, count = {}, len(next(iter(property_table.values())))
+        for name, vals in property_table.items():
+            raw = [str(v).encode() for v in vals]
+            offs = np.cumsum([0] + [len(r) for r in raw]).astype(np.uint32)
+            col = {}
+            for key, data in (("values", b"".join(raw)), ("stringOffsets", offs.tobytes())):
+                views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
+                blob.extend(_pad(data))
+                col[key] = len(views) - 1
+            cols[name] = col
+        js.setdefault("extensions", {})["EXT_structural_metadata"] = {
+            "schema": {"id": "schema", "classes": {"building": {"properties": {
+                n: {"type": "STRING"} for n in property_table}}}},
+            "propertyTables": [{"class": "building", "count": count, "properties": cols}]}
+        extensions_used = tuple(extensions_used) + ("EXT_structural_metadata",)
     if extensions_used:
         js["extensionsUsed"] = sorted(set(extensions_used))
     if extensions_required:

@@ -4842,6 +4842,8 @@ def export_blender_to_citygml3(
                     uvs_ext = _order_uvs_for_loop_vertices(mesh, poly.loop_indices, ring_xyz_local, uvs_ext, world_matrix=obj_eval.matrix_world)
                 except Exception:
                     pass
+                if len(uvs_ext) == len(poly.loop_indices):   # last corner has the first's UV: not a closing pair
+                    uvs_ext = uvs_ext + uvs_ext[:1]
                 # CityGML ParameterizedTexture erwartet (u,v) im Texturraum.
                 # Blender-UVs sind bereits Texturkoordinaten, aber einige Pipelines
                 # (z.B. aus Fremdimporten) haben die V-Achse invertiert. Der Importer
@@ -5289,128 +5291,128 @@ def export_blender_to_citygml3(
                     grp["int_xyz"].append(ring_xyz)
                     grp["int_ids"].append(ring_id)
 
-            def _remap_appearance_targets_for_merged_interiors(poly_id_map: Dict[str, str]):
-                if not poly_id_map:
-                    return
+        def _remap_appearance_targets_for_merged_interiors(poly_id_map: Dict[str, str]):
+            if not poly_id_map:
+                return
 
-                for entries in ptx_by_image.values():
-                    for entry in entries:
-                        try:
-                            pid = str(entry.get("poly_id") or "").strip()
-                        except Exception:
-                            pid = ""
-                        if pid in poly_id_map:
-                            entry["poly_id"] = poly_id_map[pid]
-                            entry["is_interior"] = True
+            for entries in ptx_by_image.values():
+                for entry in entries:
+                    try:
+                        pid = str(entry.get("poly_id") or "").strip()
+                    except Exception:
+                        pid = ""
+                    if pid in poly_id_map:
+                        entry["poly_id"] = poly_id_map[pid]
+                        entry["is_interior"] = True
 
-                for entries in gtx_by_image.values():
-                    for entry in entries:
-                        try:
-                            pid = str(entry.get("poly_id") or "").strip()
-                        except Exception:
-                            pid = ""
-                        if pid in poly_id_map:
-                            entry["poly_id"] = poly_id_map[pid]
+            for entries in gtx_by_image.values():
+                for entry in entries:
+                    try:
+                        pid = str(entry.get("poly_id") or "").strip()
+                    except Exception:
+                        pid = ""
+                    if pid in poly_id_map:
+                        entry["poly_id"] = poly_id_map[pid]
 
-                for key in list(x3d_by_key.keys()):
-                    kept_ids = []
-                    for pid in x3d_by_key.get(key, []):
-                        pid_txt = str(pid or "").strip()
-                        if pid_txt in poly_id_map:
-                            continue
-                        kept_ids.append(pid)
-                    if kept_ids:
-                        x3d_by_key[key] = kept_ids
-                    else:
-                        x3d_by_key.pop(key, None)
-
-            def _canonicalize_poly_group_ring_ids():
-                if not poly_groups:
-                    return
-
-                ring_maps_by_poly: Dict[str, Dict[str, str]] = {}
-                for _poly_id, _grp in poly_groups.items():
-                    poly_txt = str(_poly_id or "").strip()
-                    if not poly_txt:
+            for key in list(x3d_by_key.keys()):
+                kept_ids = []
+                for pid in x3d_by_key.get(key, []):
+                    pid_txt = str(pid or "").strip()
+                    if pid_txt in poly_id_map:
                         continue
+                    kept_ids.append(pid)
+                if kept_ids:
+                    x3d_by_key[key] = kept_ids
+                else:
+                    x3d_by_key.pop(key, None)
 
-                    ext_new = f"{poly_txt}_0_"
-                    ring_map: Dict[str, str] = {}
+        def _canonicalize_poly_group_ring_ids():
+            if not poly_groups:
+                return
 
-                    ext_old = str(_grp.get("ext_id") or "").strip()
-                    if ext_old:
-                        ring_map[_norm_id(ext_old)] = ext_new
-                    ring_map[_norm_id(ext_new)] = ext_new
-                    _grp["ext_id"] = ext_new
-
-                    int_new_ids: List[str] = []
-                    for _idx, _old in enumerate(list(_grp.get("int_ids") or []), start=1):
-                        int_new = f"{poly_txt}_{_idx}_"
-                        old_txt = str(_old or "").strip()
-                        if old_txt:
-                            ring_map[_norm_id(old_txt)] = int_new
-                        ring_map[_norm_id(int_new)] = int_new
-                        int_new_ids.append(int_new)
-                    _grp["int_ids"] = int_new_ids
-
-                    ring_maps_by_poly[poly_txt] = ring_map
-
-                if not ring_maps_by_poly:
-                    return
-
-                for entries in ptx_by_image.values():
-                    for entry in entries:
-                        try:
-                            pid = str(entry.get("poly_id") or "").strip()
-                        except Exception:
-                            pid = ""
-                        ring_map = ring_maps_by_poly.get(pid)
-                        if not ring_map:
-                            continue
-                        try:
-                            rid = str(entry.get("ring_id") or "").strip()
-                        except Exception:
-                            rid = ""
-                        rid_norm = _norm_id(rid)
-                        mapped = ring_map.get(rid_norm)
-                        if mapped:
-                            entry["ring_id"] = mapped
-
-            # ---------------------------------------------------------------
-            # Interior-Ring-Polygone mit ExteriorPolyId in ihr Exterior-Polygon mergen.
-            # Der Importer legt für Interior-Ringe eigene gml_polygon_id-Einträge an
-            # (z.B. "{OriginalPolyId}_{N}"). Diese werden hier als gml:interior
-            # in das zugehörige Exterior-Polygon eingefügt und danach entfernt.
-            # ---------------------------------------------------------------
-            _interior_to_remove = []
-            _merged_interior_poly_targets: Dict[str, str] = {}
-            for _pg_id, _pg in poly_groups.items():
-                _mat_pg = _pg.get("mat")
-                if not _mat_pg:
+            ring_maps_by_poly: Dict[str, Dict[str, str]] = {}
+            for _poly_id, _grp in poly_groups.items():
+                poly_txt = str(_poly_id or "").strip()
+                if not poly_txt:
                     continue
-                try:
-                    _is_int = bool(_mat_pg.get("Interior", False))
-                except Exception:
-                    _is_int = False
-                if not _is_int:
-                    continue
-                try:
-                    _ext_pid = str(_mat_pg.get("ExteriorPolyId", "")).strip()
-                except Exception:
-                    _ext_pid = ""
-                if not _ext_pid:
-                    continue
-                _ext_pid = _claim_poly_id(_ext_pid)
-                _ext_grp = poly_groups.get(_ext_pid)
-                if _ext_grp and _pg.get("ext_xyz"):
-                    _ext_grp["int_xyz"].append(_pg["ext_xyz"])
-                    _ext_grp["int_ids"].append(_pg.get("ext_id", ""))
-                    _merged_interior_poly_targets[_pg_id] = _ext_pid
-                    _interior_to_remove.append(_pg_id)
-            for _pg_id in _interior_to_remove:
-                del poly_groups[_pg_id]
-            _remap_appearance_targets_for_merged_interiors(_merged_interior_poly_targets)
-            _canonicalize_poly_group_ring_ids()
+
+                ext_new = f"{poly_txt}_0_"
+                ring_map: Dict[str, str] = {}
+
+                ext_old = str(_grp.get("ext_id") or "").strip()
+                if ext_old:
+                    ring_map[_norm_id(ext_old)] = ext_new
+                ring_map[_norm_id(ext_new)] = ext_new
+                _grp["ext_id"] = ext_new
+
+                int_new_ids: List[str] = []
+                for _idx, _old in enumerate(list(_grp.get("int_ids") or []), start=1):
+                    int_new = f"{poly_txt}_{_idx}_"
+                    old_txt = str(_old or "").strip()
+                    if old_txt:
+                        ring_map[_norm_id(old_txt)] = int_new
+                    ring_map[_norm_id(int_new)] = int_new
+                    int_new_ids.append(int_new)
+                _grp["int_ids"] = int_new_ids
+
+                ring_maps_by_poly[poly_txt] = ring_map
+
+            if not ring_maps_by_poly:
+                return
+
+            for entries in ptx_by_image.values():
+                for entry in entries:
+                    try:
+                        pid = str(entry.get("poly_id") or "").strip()
+                    except Exception:
+                        pid = ""
+                    ring_map = ring_maps_by_poly.get(pid)
+                    if not ring_map:
+                        continue
+                    try:
+                        rid = str(entry.get("ring_id") or "").strip()
+                    except Exception:
+                        rid = ""
+                    rid_norm = _norm_id(rid)
+                    mapped = ring_map.get(rid_norm)
+                    if mapped:
+                        entry["ring_id"] = mapped
+
+        # ---------------------------------------------------------------
+        # Interior-Ring-Polygone mit ExteriorPolyId in ihr Exterior-Polygon mergen.
+        # Der Importer legt für Interior-Ringe eigene gml_polygon_id-Einträge an
+        # (z.B. "{OriginalPolyId}_{N}"). Diese werden hier als gml:interior
+        # in das zugehörige Exterior-Polygon eingefügt und danach entfernt.
+        # ---------------------------------------------------------------
+        _interior_to_remove = []
+        _merged_interior_poly_targets: Dict[str, str] = {}
+        for _pg_id, _pg in poly_groups.items():
+            _mat_pg = _pg.get("mat")
+            if not _mat_pg:
+                continue
+            try:
+                _is_int = bool(_mat_pg.get("Interior", False))
+            except Exception:
+                _is_int = False
+            if not _is_int:
+                continue
+            try:
+                _ext_pid = str(_mat_pg.get("ExteriorPolyId", "")).strip()
+            except Exception:
+                _ext_pid = ""
+            if not _ext_pid:
+                continue
+            _ext_pid = _claim_poly_id(_ext_pid)
+            _ext_grp = poly_groups.get(_ext_pid)
+            if _ext_grp and _pg.get("ext_xyz"):
+                _ext_grp["int_xyz"].append(_pg["ext_xyz"])
+                _ext_grp["int_ids"].append(_pg.get("ext_id", ""))
+                _merged_interior_poly_targets[_pg_id] = _ext_pid
+                _interior_to_remove.append(_pg_id)
+        for _pg_id in _interior_to_remove:
+            del poly_groups[_pg_id]
+        _remap_appearance_targets_for_merged_interiors(_merged_interior_poly_targets)
+        _canonicalize_poly_group_ring_ids()
 
         # ID-basierter Weg: pro Polygon-ID genau ein Polygon mit exterior + interior schreiben
         # ODER: bei echten MultiSurfaces mehrere Polygone unter einer MultiSurface gruppieren

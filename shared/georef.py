@@ -12,6 +12,7 @@ must not re-base the World (the features would then export at wrong coordinates)
 
 from __future__ import annotations
 
+import functools
 import re
 
 try:
@@ -132,9 +133,28 @@ def epsg(crs) -> str:
 
 
 def same_crs(a, b) -> bool:
-    """Same horizontal EPSG (X/Y of one frame); the vertical part may be named or not."""
-    ha, hb = epsg(a).split("+")[0], epsg(b).split("+")[0]
+    """Same horizontal EPSG (X/Y of one frame); the vertical part may be named or not, and a compound
+    code counts as its horizontal part (3DBAG's EPSG:7415 = EPSG:28992 + NAP)."""
+    ha, hb = horizontal_epsg(a), horizontal_epsg(b)
     return ha != "Unknown CRS" and ha == hb
+
+
+@functools.lru_cache(maxsize=64)
+def _horizontal_of_code(code: str) -> str:
+    try:
+        from pyproj import CRS
+        c = CRS(code)
+        if c.is_compound and c.sub_crs_list and c.sub_crs_list[0].to_epsg():
+            return f"EPSG:{c.sub_crs_list[0].to_epsg()}"
+    except Exception:   # no pyproj or an unknown code: compare the code as written
+        pass
+    return code
+
+
+def horizontal_epsg(crs) -> str:
+    """``EPSG:<h>`` of ``crs``: the part before '+', a compound EPSG code resolved to its horizontal CRS."""
+    h = epsg(crs).split("+")[0]
+    return h if h == "Unknown CRS" else _horizontal_of_code(h)
 
 
 # 3DT-1: a building loaded from 3D Tiles sits on the World origin like a feature does

@@ -38,6 +38,11 @@ quantised minimum.
 
 ``save`` checks the document (``validate_document``) before anything reaches the target: the file is
 written next to it under a temporary name and only then renamed over it.
+
+Textures (optional, the Save tab's "Export textures"): ``write_document(textures=...)`` takes the pivot's
+ParameterizedTextures by ring id (``gml_textures``); a polygon whose rings all have coordinates of one
+PNG/JPG image gets ``texture`` values, the others ``[[null]]``; ``appearance`` holds the images and
+``vertices-texture``.
 """
 from __future__ import annotations
 
@@ -154,8 +159,38 @@ def attributes(node, thematic: bool = True) -> Dict[str, Any]:
     return out
 
 
+_TEXTURE_TYPES = {".png": "PNG", ".jpg": "JPG", ".jpeg": "JPG"}
+
+
+def gml_textures(root) -> Dict[str, tuple]:
+    """``{ring id: (theme, image URI, [(u, v), ...])}`` of the ParameterizedTextures of a CityGML
+    document (TexCoordList: ``textureCoordinates`` and ``ring`` in the same order)."""
+    def ln(e):
+        return e.tag.rsplit("}", 1)[-1] if isinstance(e.tag, str) else ""
+
+    out: Dict[str, tuple] = {}
+    for app in (e for e in root.iter() if ln(e) == "Appearance"):
+        theme = next((c.text or "" for c in app if ln(c) == "theme"), "") or "Default"
+        for ptx in (e for e in app.iter() if ln(e) == "ParameterizedTexture"):
+            uri = next((e.text or "" for e in ptx.iter() if ln(e) == "imageURI"), "").strip()
+            if not uri:
+                continue
+            for tcl in (e for e in ptx.iter() if ln(e) == "TexCoordList"):
+                coords = [e for e in tcl if ln(e) == "textureCoordinates"]
+                rings = [e for e in tcl if ln(e) == "ring"]
+                for c, r in zip(coords, rings):
+                    vals = [float(x) for x in (c.text or "").split()]
+                    rid = (r.text or "").strip().lstrip("#")
+                    if rid and vals:
+                        out[rid] = (theme, uri, list(zip(vals[0::2], vals[1::2])))
+    return out
+
+
 class _Writer:
-    def __init__(self, precision: int):
+    def __init__(self, precision: int, textures: Optional[Dict[str, tuple]] = None):
+        self.textures = textures or {}
+        self.images: Dict[str, int] = {}           # image URI -> appearance.textures index
+        self.uv_keys: Dict[tuple, int] = {}        # vertices-texture
         self.precision = precision
         self.scale = 10.0 ** -precision
         self.keys: Dict[tuple, int] = {}    # quantised world vertex -> index
@@ -175,14 +210,42 @@ class _Writer:
         return self.keys.setdefault(key, len(self.keys))
 
     def ring(self, coords) -> list:
-        out = []
-        for p in coords:
+        return self.ring_kept(coords)[0]
+
+    def ring_kept(self, coords) -> tuple:
+        """``(vertex keys, positions in coords they come from)``."""
+        out, pos = [], []
+        for i, p in enumerate(coords):
             k = self.key(p)
             if not out or out[-1] != k:   # points closer than the precision collapse
                 out.append(k)
+                pos.append(i)
         if len(out) > 1 and out[0] == out[-1]:
             out.pop()
-        return out
+            pos.pop()
+        return out, pos
+
+    def texture(self, poly) -> Optional[tuple]:
+        """``(theme, [[image, uv, ...] per written ring])`` of ``poly``, or None (no or broken texture)."""
+        rings, theme, image = [], None, None
+        for i, r in enumerate((poly.exterior, *poly.interiors)):
+            keys, pos = self.ring_kept(r.coords)
+            if len(keys) < 3:
+                if i == 0:
+                    return None
+                continue   # dropped by polygon() as well
+            t = self.textures.get(r.ring_id)
+            if t is None or len(t[2]) != len(r.coords) or (image is not None and t[1] != image):
+                return None
+            theme, image = t[0], t[1]
+            if os.path.splitext(image)[1].lower() not in _TEXTURE_TYPES:
+                return None   # CityJSON textures are PNG or JPG
+            rings.append([t[2][j] for j in pos])
+        if not rings:
+            return None
+        ti = self.images.setdefault(image, len(self.images))
+        return theme, [[ti] + [self.uv_keys.setdefault(tuple(round(c, 7) for c in uv), len(self.uv_keys))
+                               for uv in r] for r in rings]
 
     def polygon(self, poly, where: str) -> Optional[list]:
         ext = self.ring(poly.exterior.coords)
@@ -211,7 +274,7 @@ class _Writer:
 
     def geometry(self, gtype: str, lod: str, items, where: str) -> Optional[dict]:
         """``items``: ``[(polygon, (surface or opening node, host node or None) or None)]``."""
-        sems, index, values, boundaries, seen = [], {}, [], [], set()
+        sems, index, values, boundaries, seen, tex = [], {}, [], [], set(), []
 
         def sem(entry) -> int:
             node, host = entry
@@ -237,12 +300,17 @@ class _Writer:
             seen.add(poly.polygon_id)
             boundaries.append(rings)
             values.append(sem(entry) if entry else None)
+            tex.append(self.texture(poly) if self.textures else None)
         if not boundaries:
             return None
         solid = gtype == "Solid"
         g = {"type": gtype, "lod": lod, "boundaries": [boundaries] if solid else boundaries}
         if sems:
             g["semantics"] = {"surfaces": sems, "values": [values] if solid else values}
+        themes = {t[0] for t in tex if t}
+        if themes:   # shortcut: one theme per geometry (the 3.0 writer writes only "Default")
+            tv = [t[1] if t else [[None]] for t in tex]
+            g["texture"] = {sorted(themes)[0]: {"values": [tv] if solid else tv}}
         return g
 
     def _slot(self, by_lod: dict, key: str, owner, where: str):
@@ -479,17 +547,22 @@ class _Writer:
                "transform": {"scale": [self.scale] * 3, "translate": [round(c * self.scale, p) for c in low]},
                "metadata": meta, "CityObjects": self.objects,
                "vertices": [[k[0] - low[0], k[1] - low[1], k[2] - low[2]] for k in keys]}
+        if self.images:
+            doc["appearance"] = {
+                "textures": [{"type": _TEXTURE_TYPES[os.path.splitext(u)[1].lower()], "image": u} for u in self.images],
+                "vertices-texture": [list(uv) for uv in self.uv_keys]}
         if self.templates:
             doc["geometry-templates"] = {"templates": self.templates,
                                          "vertices-templates": [list(v) for v in self.template_vertices]}
         return doc
 
 
-def write_document(roots, crs: str = "", precision: int = 3) -> Tuple[dict, dict]:
+def write_document(roots, crs: str = "", precision: int = 3, textures=None) -> Tuple[dict, dict]:
     """``(document, report)``. ``report``: ``written`` (top-level ids), ``objects`` (count),
     ``not_written`` ({kind: count}), ``reduced`` ({type: count} flattened into their road, CJ-07) with
-    ``reduced_ids`` ({type: [gml ids]}), ``warnings``. Raises ``CityJSONError`` on duplicate ids."""
-    w = _Writer(int(precision))
+    ``reduced_ids`` ({type: [gml ids]}), ``warnings``. ``textures``: ``gml_textures`` of the pivot.
+    Raises ``CityJSONError`` on duplicate ids."""
+    w = _Writer(int(precision), textures)
     written = []
     for r in roots:
         if r.feature_type in TOP_TYPES:
@@ -565,6 +638,8 @@ def validate_document(doc: dict) -> List[str]:
     if doc.get("version") != VERSION:
         problems.append(f"version {doc.get('version')!r}, the writer writes {VERSION}")
     objects, nv = doc["CityObjects"], len(doc["vertices"])
+    app = doc.get("appearance") or {}
+    ntex, nuv = len(app.get("textures") or ()), len(app.get("vertices-texture") or ())
     gt = doc.get("geometry-templates") or {}
     templates, nt = gt.get("templates") or [], len(gt.get("vertices-templates") or ())
     for ti, t in enumerate(templates):
@@ -600,6 +675,9 @@ def validate_document(doc: dict) -> List[str]:
             except CityJSONError as e:
                 problems.append(str(e))
                 continue
+            for theme, t in (g.get("texture") or {}).items():
+                if not _texture_values_ok((t or {}).get("values"), g["boundaries"], ntex, nuv):
+                    problems.append(f"{where}: texture {theme!r} values do not match the boundaries or the appearance")
             sems = (g.get("semantics") or {}).get("surfaces") or []
             for i, s in enumerate(sems):
                 p = s.get("parent")
@@ -619,6 +697,26 @@ def validate_document(doc: dict) -> List[str]:
                 if not (isinstance(i, int) and 0 <= i < nv):
                     problems.append(f"{where}: address location index {i!r} out of range")
     return problems
+
+
+def _texture_values_ok(values, boundaries, ntex: int, nuv: int) -> bool:
+    """Texture ``values`` mirror ``boundaries`` down to the rings: ``[[null]]`` for an untextured
+    surface, else per ring ``[texture, uv per vertex]`` with indices in range."""
+    if not isinstance(values, list) or len(values) != len(boundaries):
+        return False
+    for v, b in zip(values, boundaries):
+        if b and isinstance(b[0], list) and b[0] and isinstance(b[0][0], list):   # one level above a surface
+            if not _texture_values_ok(v, b, ntex, nuv):
+                return False
+        elif v != [[None]]:
+            if not isinstance(v, list) or len(v) != len(b):
+                return False
+            for ring_v, ring_b in zip(v, b):
+                if not (isinstance(ring_v, list) and len(ring_v) == len(ring_b) + 1
+                        and isinstance(ring_v[0], int) and 0 <= ring_v[0] < ntex
+                        and all(isinstance(i, int) and 0 <= i < nuv for i in ring_v[1:])):
+                    return False
+    return True
 
 
 def validate_feature(header: dict, feature: dict) -> List[str]:

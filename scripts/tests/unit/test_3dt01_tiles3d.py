@@ -110,6 +110,79 @@ def test_geometry_check_on_loaded_meshes(fixture):
     assert "CGML_SHELL_OPEN" in open_box["codes"] and not open_box["closed"]
 
 
+def test_metadata_table_ids_and_tile_transform(tmp_path):
+    """basemap.de layout: glb placed by the tile's 'transform' (no RTC), ids in EXT_structural_metadata,
+    one building = its roof row + its wall row."""
+    cx, cy = fx.CENTER
+    b1, b2 = fx.box(cx - 10, cy, 8, 8, 6), fx.box(cx + 10, cy, 6, 6, 9)
+    e1, ll = fx.to_ecef(b1[0])
+    e2, _ = fx.to_ecef(b2[0])
+    centre = np.vstack([e1, e2]).mean(0)
+    to_y_up = lambda e: (e - centre) @ fx.Z_UP_TO_Y_UP.T  # noqa: E731
+    # B1 split into two feature rows (first 6 triangles 'roof', rest 'wall'), B2 one row
+    pos = np.vstack([to_y_up(e1), to_y_up(e1), to_y_up(e2)])
+    tris = np.vstack([b1[1][:6], b1[1][6:] + 8, b2[1] + 16])
+    batch = np.concatenate([np.zeros(8), np.ones(8), np.full(8, 2)])
+    g = fx.glb([{"positions": pos, "triangles": tris, "batch": batch}],
+               property_table={"gml_id": ["DEB1", "DEB1", "DEB2"], "surface": ["roof", "wall", "roof"]})
+    (tmp_path / "c.glb").write_bytes(g)
+    tf = np.eye(4)
+    tf[:3, 3] = centre
+    region = [float(ll[:, 0].min()) - 1e-4, float(ll[:, 1].min()) - 1e-4, float(ll[:, 0].max()) + 1e-4,
+              float(ll[:, 1].max()) + 1e-4, 0, 100]
+    ts = {"asset": {"version": "1.0"}, "geometricError": 10,
+          "root": {"boundingVolume": {"region": region}, "geometricError": 10, "refine": "REPLACE",
+                   "children": [{"boundingVolume": {"region": region}, "geometricError": 0,
+                                 "transform": tf.ravel(order="F").tolist(), "content": {"uri": "c.glb"}}]}}
+    (tmp_path / "tileset.json").write_text(json.dumps(ts))
+    url = "file:///" + str(tmp_path / "tileset.json").replace("\\", "/").lstrip("/")
+    cfg = geo.custom_source(url, **dict(fx.source_kwargs(), id_property="gml_id"))
+    req = pipeline.LoadRequest(cfg, fx.CRS, geo.buffered(cx, cy, cx, cy, 100.0))
+    res = pipeline.run(req, net.Fetcher(url, use_cache=False))
+    got = {b.key: b for b in res.buildings}
+    assert set(got) == {"DEB1", "DEB2"} and got["DEB1"].persistent_id
+    assert got["DEB1"].attributes["surface"] == "roof, wall" and len(got["DEB1"].triangles) == 12
+    assert _max_nn(got["DEB1"].vertices, b1[0]) < 1e-3 and _max_nn(got["DEB2"].vertices, b2[0]) < 1e-3
+    assert "FEATURE_METADATA_NOT_READ" not in res.notes.counts()
+
+
+def test_scene_crs_for_an_empty_scene():
+    assert geo.utm_crs(13.39, 52.52) == "EPSG:25833" and geo.utm_crs(9.99, 53.55) == "EPSG:25832"
+    assert geo.utm_crs(139.75, 35.68) == "EPSG:32654" and geo.utm_crs(-58.4, -34.6) == "EPSG:32721"
+    assert geo.scene_crs_for("EPSG:25832", 13.39, 52.52) == "EPSG:25833"   # German preset used at Berlin
+    assert geo.scene_crs_for("EPSG:28992", 4.36, 52.01) == "EPSG:28992"    # national grid kept
+    assert geo.scene_crs_for("", 4.36, 52.01) == "EPSG:25831"
+
+
+def test_place_search_answer_is_read_and_throttled():
+    from shared import geocode
+    import io
+    import time
+
+    class _R(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    seen = []
+
+    def opener(req, timeout):
+        seen.append(req)
+        return _R(json.dumps([{"lon": "9.993", "lat": "53.550", "display_name": "Hamburg"}]).encode())
+
+    t = time.monotonic()
+    assert geocode.search("  Hamburg   Rathaus ", opener=opener) == (9.993, 53.55, "Hamburg")
+    assert geocode.search("Hamburg", opener=opener)[2] == "Hamburg"
+    assert time.monotonic() - t >= 1.0                       # Nominatim policy: one request per second
+    assert "q=Hamburg+Rathaus" in seen[0].full_url and "City-Modeler" in seen[0].get_header("User-agent")
+    with pytest.raises(ValueError):
+        geocode.search("x", opener=lambda req, timeout: _R(b"[]"))
+    with pytest.raises(ValueError):
+        geocode.search("   ")
+
+
 # ------------------------------------------------------------------ format details
 
 def test_bounding_volume_tests():
@@ -152,6 +225,23 @@ def test_hamburg_preset_is_source_config_not_code():
     with pytest.raises(ValueError):
         geo.custom_source("https://x/t.json", height_mode=geo.HEIGHT_TO_VERTICAL).validate()
     assert geo.buffered(0, 0, 0, 0, 1e9) == (-geo.MAX_BUFFER_M, -geo.MAX_BUFFER_M, geo.MAX_BUFFER_M, geo.MAX_BUFFER_M)
+
+
+def test_catalog_is_searchable_by_place_and_numbers_are_stable(tmp_path):
+    # .blend files store these numbers: the first presets must keep theirs
+    assert {k: geo.PRESETS[k].number for k in ("HH_LOD3", "HH_LOD2", "HH_LOD3_TEX")} == \
+        {"HH_LOD3": 0, "HH_LOD2": 1, "HH_LOD3_TEX": 3}
+    for cfg in geo.PRESETS.values():
+        assert cfg.country and len(cfg.country_code) == 2 and (cfg.city or cfg.region or cfg.country)
+        assert cfg.lod and -180 <= cfg.lon <= 180 and -90 <= cfg.lat <= 90
+        assert cfg.label.startswith(f"{cfg.country} › ") and cfg.name in cfg.label
+        assert cfg.number != geo.CUSTOM_NUMBER
+    doc = json.loads(Path(geo.CATALOG_PATH).read_text(encoding="utf-8"))
+    doc["sources"].append(dict(doc["sources"][0], key="DUP"))   # same number and URL
+    bad = tmp_path / "c.json"
+    bad.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ValueError):
+        geo.load_catalog(str(bad))
 
 
 # ------------------------------------------------------------------ authentication + cache
@@ -206,6 +296,20 @@ def test_credentials_go_only_to_the_endpoint_origin(tmp_path):
     finally:
         home.shutdown()
         other.shutdown()
+
+
+def test_gzip_bytes_without_content_encoding_are_unpacked():
+    import gzip
+    # virtualcitymap.de, 3d.bremen.de: pre-gzipped files served as they are
+    srv, url = _server({"/tileset.json": gzip.compress(b'{"asset": {"version": "1.0"}, "root": {}}'),
+                        "/bad.b3dm": b"\x1f\x8bnot gzip"})
+    try:
+        f = net.Fetcher(url + "/tileset.json", use_cache=False)
+        assert f.get_json(url + "/tileset.json")["asset"]["version"] == "1.0"
+        with pytest.raises(fmt.Unsupported):
+            f.get(url + "/bad.b3dm")
+    finally:
+        srv.shutdown()
 
 
 def test_no_credentials_over_plain_http_except_localhost():

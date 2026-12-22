@@ -311,3 +311,18 @@ def test_identity_changes():
     assert fc.identity_changes(before, {**before, "R1": "WallSurface"}) == ["R1: RoofSurface -> WallSurface"]
     assert fc.identity_changes(before, {k: v for k, v in before.items() if k != "W1"}) == ["W1: WallSurface removed"]
     assert fc.identity_changes(before, {**before, "X": "RoofSurface"}) == ["X: new RoofSurface"]
+
+
+def test_review_todo_shows_only_the_newest_attempt_in_the_scene():
+    def it(aid, b, rep, state):
+        return {"attempt_id": aid, "building_id": b, "repair": rep, "state": state}
+    items = [it("4", "B1", "R", "NEEDS_HUMAN_REVIEW"), it("3", "B1", "R", "NEEDS_HUMAN_REVIEW"),  # newest first
+             it("2", "B1", "Q", "HUMAN_APPROVED"), it("1", "B1", "Q", "NEEDS_HUMAN_REVIEW"),
+             it("0", "B9", "R", "NEEDS_HUMAN_REVIEW")]
+    rows, elsewhere = fc.review_todo(items, {"B1"})
+    assert [(r["item"]["attempt_id"], r["earlier"]) for r in rows] == [("4", 1)]  # Q decided: its older draft drops
+    assert elsewhere == 1
+    assert fc.review_effect({"finding_code": "X", "findings_before": {"CityModeler:X": 3},
+                             "findings_after": {"CityModeler:X": 3}, "geometry_changes": {}}) == "changed nothing"
+    assert fc.review_effect({"finding_code": "X", "findings_before": {"CityModeler:X": 3, "CityDoctor:X": 1},
+                             "findings_after": {}, "geometry_changes": {"changed": [{}]}}) == "X: 4 -> 0, 1 part(s) changed"

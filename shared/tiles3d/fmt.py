@@ -56,7 +56,7 @@ class Notes:
 
 # glTF extensions we either implement or that are harmless to ignore
 GLTF_EXT_HANDLED = {"CESIUM_RTC", "KHR_texture_transform", "EXT_texture_webp", "EXT_mesh_features",
-                    "KHR_materials_unlit"}
+                    "EXT_structural_metadata", "KHR_materials_unlit"}
 TILESET_EXT_HANDLED: set = set()
 
 # ------------------------------------------------------------------ bounding volumes
@@ -348,6 +348,56 @@ def _batch_table(js: dict, binary: bytes, n: int, notes: Notes, url: str) -> dic
     return out
 
 
+_META_SCALAR = {"INT8": np.int8, "UINT8": np.uint8, "INT16": np.int16, "UINT16": np.uint16, "INT32": np.int32,
+                "UINT32": np.uint32, "INT64": np.int64, "UINT64": np.uint64, "FLOAT32": np.float32,
+                "FLOAT64": np.float64}
+
+
+def _property_table(js, binc, index: int, notes: Notes, url: str) -> dict | None:
+    """EXT_structural_metadata property table ``index`` as ``{property: [value per feature id]}``:
+    STRING, SCALAR and ENUM columns; arrays, vectors, booleans and offset/scale columns are noted and left out.
+    None when the table cannot be read (external schema, missing table)."""
+    meta = (js.get("extensions") or {}).get("EXT_structural_metadata") or {}
+    tables, schema = meta.get("propertyTables") or [], meta.get("schema")
+    if not isinstance(schema, dict) or not 0 <= index < len(tables):
+        notes.add("FEATURE_METADATA_NOT_READ", f"{url}: {'external schema' if meta.get('schemaUri') else 'no table'}")
+        return None
+    t = tables[index]
+    n = int(t.get("count") or 0)
+    cls = ((schema.get("classes") or {}).get(t.get("class")) or {}).get("properties") or {}
+
+    def view(i):
+        bv = js["bufferViews"][i]
+        o = bv.get("byteOffset", 0)
+        return binc[o:o + bv["byteLength"]]
+
+    out = {}
+    for name, col in (t.get("properties") or {}).items():
+        spec = cls.get(name) or {}
+        typ = spec.get("type")
+        if spec.get("array") or any(k in col for k in ("arrayOffsets", "offset", "scale")) or spec.get("normalized"):
+            notes.add("METADATA_PROPERTY_NOT_READ", f"{url}: {name}")
+            continue
+        try:
+            if typ == "STRING":
+                ot = _META_SCALAR[col.get("stringOffsetType", "UINT32")]
+                offs = np.frombuffer(view(col["stringOffsets"]), ot, n + 1)
+                raw = view(col["values"])
+                out[name] = [raw[int(offs[i]):int(offs[i + 1])].decode("utf-8", "replace") for i in range(n)]
+            elif typ == "SCALAR":
+                out[name] = np.frombuffer(view(col["values"]), _META_SCALAR[spec["componentType"]], n).tolist()
+            elif typ == "ENUM":
+                enum = (schema.get("enums") or {}).get(spec.get("enumType")) or {}
+                names = {v["value"]: v["name"] for v in enum.get("values") or []}
+                vals = np.frombuffer(view(col["values"]), _META_SCALAR[enum.get("valueType", "UINT16")], n)
+                out[name] = [names.get(int(v), int(v)) for v in vals]
+            else:
+                notes.add("METADATA_PROPERTY_NOT_READ", f"{url}: {name} ({typ})")
+        except (KeyError, ValueError, IndexError):
+            notes.add("METADATA_PROPERTY_NOT_READ", f"{url}: {name} (unreadable)")
+    return out
+
+
 def _parse_glb(g: bytes) -> tuple:
     magic, version, length = struct.unpack_from("<4sII", g, 0)
     if magic != b"glTF" or version != 2:
@@ -481,22 +531,31 @@ def _decode_glb(glb, url, rtc, table, with_textures, id_property, fetch, notes, 
         base[:3, 3] = rtc
     base = base @ Y_UP_TO_Z_UP
     materials = _materials(js, binc, url, with_textures, fetch, notes)
-    ids = (table or {}).get(id_property) or (table or {}).get("id")
-    attrs_list = (table or {}).get("attributes")
     features: dict = {}
     stem = posixpath.basename(urlparse(url).path) or url
     tri_total = 0
+    meta_tables: dict = {}
 
-    def feature_key(fid: int) -> tuple:
+    def property_table(index: int):
+        if index not in meta_tables:
+            meta_tables[index] = _property_table(js, binc, index, notes, url)
+        return meta_tables[index]
+
+    # ``tbl``: the primitive's EXT_structural_metadata table, else the b3dm batch table
+    def feature_key(fid: int, tbl=None) -> tuple:
+        tbl = table if tbl is None else tbl
+        ids = (tbl or {}).get(id_property) or (tbl or {}).get("id")
         if ids is not None and 0 <= fid < len(ids) and ids[fid] not in (None, ""):
             return str(ids[fid]), True
         return f"{stem}#{fid}", False
 
-    def attributes(fid: int) -> dict:
+    def attributes(fid: int, tbl=None) -> dict:
+        tbl = table if tbl is None else tbl
         out = {}
+        attrs_list = (tbl or {}).get("attributes")
         if attrs_list is not None and 0 <= fid < len(attrs_list) and isinstance(attrs_list[fid], dict):
             out.update(attrs_list[fid])
-        for k, col in (table or {}).items():
+        for k, col in (tbl or {}).items():
             if k in ("attributes", id_property) or not isinstance(col, list) or not (0 <= fid < len(col)):
                 continue
             out[k] = col[fid]
@@ -509,7 +568,7 @@ def _decode_glb(glb, url, rtc, table, with_textures, id_property, fetch, notes, 
         if "mesh" in nd:
             for prim in js["meshes"][nd["mesh"]]["primitives"]:
                 tri_total += _primitive(js, binc, prim, m, materials, features, feature_key, attributes,
-                                        with_textures, url, notes)
+                                        with_textures, url, notes, property_table)
         for c in nd.get("children", []):
             visit(c, m)
 
@@ -522,7 +581,8 @@ def _decode_glb(glb, url, rtc, table, with_textures, id_property, fetch, notes, 
     return Content(url, feats, materials, batch_length or len(features), tri_total)
 
 
-def _primitive(js, binc, prim, m, materials, features, feature_key, attributes, with_textures, url, notes) -> int:
+def _primitive(js, binc, prim, m, materials, features, feature_key, attributes, with_textures, url, notes,
+               property_table=lambda _i: None) -> int:
     mode = prim.get("mode", 4)
     if mode != 4:
         notes.add("GLTF_PRIMITIVE_MODE", f"{url}: mode {mode}")
@@ -534,17 +594,21 @@ def _primitive(js, binc, prim, m, materials, features, feature_key, attributes, 
     n = len(pos)
     idx = (_accessor(js, binc, prim["indices"])[:, 0].astype(np.int64) if "indices" in prim
            else np.arange(n, dtype=np.int64)).reshape(-1, 3)
-    fid = None
+    fid, tbl = None, None
     for name in ("_BATCHID", "BATCHID"):
         if name in attrs:
             fid = _accessor(js, binc, attrs[name], allow_normalized=True)[:, 0].astype(np.int64)
             break
     if fid is None and "EXT_mesh_features" in (prim.get("extensions") or {}):
         fids = prim["extensions"]["EXT_mesh_features"].get("featureIds") or []
-        attr = next((f.get("attribute") for f in fids if f.get("attribute") is not None), None)
-        if attr is not None and f"_FEATURE_ID_{attr}" in attrs:
-            fid = _accessor(js, binc, attrs[f"_FEATURE_ID_{attr}"], allow_normalized=True)[:, 0].astype(np.int64)
-            notes.add("FEATURE_METADATA_NOT_READ", url)  # EXT_structural_metadata tables: ids only
+        f_id = next((f for f in fids if f.get("attribute") is not None), None)
+        if f_id is not None and f"_FEATURE_ID_{f_id['attribute']}" in attrs:
+            fid = _accessor(js, binc, attrs[f"_FEATURE_ID_{f_id['attribute']}"],
+                            allow_normalized=True)[:, 0].astype(np.int64)
+            if f_id.get("propertyTable") is not None:   # EXT_structural_metadata (basemap.de, pg2b3dm 2)
+                tbl = property_table(int(f_id["propertyTable"]))
+            else:
+                notes.add("FEATURE_METADATA_NOT_READ", url)  # ids without a property table
     if fid is None:
         fid = np.zeros(n, np.int64)
         notes.add("NO_FEATURE_IDS", url)
@@ -565,9 +629,17 @@ def _primitive(js, binc, prim, m, materials, features, feature_key, attributes, 
     for f in np.unique(tri_fid[:, 0]):
         t = idx[tri_fid[:, 0] == f]
         used, inv = np.unique(t, return_inverse=True)
-        key, persistent = feature_key(int(f))
-        rec = features.setdefault(key, {"p": [], "t": [], "m": [], "uv": [], "n": 0,
-                                        "attrs": attributes(int(f)), "persistent": persistent})
+        key, persistent = feature_key(int(f), tbl)
+        attrs_f = attributes(int(f), tbl)
+        rec = features.get(key)
+        if rec is None:
+            rec = features[key] = {"p": [], "t": [], "m": [], "uv": [], "n": 0, "attrs": attrs_f,
+                                   "persistent": persistent}
+        else:   # several feature rows of one building (basemap.de: roof row + wall row): keep every value
+            for k, v in attrs_f.items():
+                old = rec["attrs"].get(k)
+                if old != v and str(v) not in str(old).split(", "):
+                    rec["attrs"][k] = v if old is None else f"{old}, {v}"
         rec["t"].append(inv.reshape(-1, 3) + rec["n"])
         rec["p"].append(world[used])
         rec["m"].append(np.full(len(t), mi, np.int32))

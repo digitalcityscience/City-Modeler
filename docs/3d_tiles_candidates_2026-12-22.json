@@ -1,0 +1,1401 @@
+{
+ "about": "3D Tiles endpoints found from the awesome-citygml list on 2026-12-22, with the add-on pipeline's load result at a point (60 m). Loading ones are in shared/tiles3d/catalog.json.",
+ "candidates": [
+  {
+   "name": "Baden-Württemberg LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Baden-Württemberg",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/34e3595b-2806-49ab-bb64-d1a042dff47d/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 50,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 1
+    },
+    "zmin": 247.36,
+    "s": 1.3
+   }
+  },
+  {
+   "name": "Mecklenburg-Vorpommern LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Mecklenburg-Vorpommern",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/9f08ac0b-eefd-4136-a82a-c6014c601c7f/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 56,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 2
+    },
+    "zmin": 42.25,
+    "s": 1.2
+   }
+  },
+  {
+   "name": "Berlin LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Berlin",
+   "city": "Berlin",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/f892f6af-180a-4eef-917f-5ff03c260b32/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 11,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 1
+    },
+    "zmin": 30.36,
+    "s": 0.8
+   }
+  },
+  {
+   "name": "Bavaria LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Bavaria",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/40af565a-821b-4e23-9a2b-f9e69ba9a4d2/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 21,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 2
+    },
+    "zmin": 514.79,
+    "s": 1.4
+   }
+  },
+  {
+   "name": "Brandenburg LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Brandenburg",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/71640b45-eaee-4576-8caa-0dd12543b2bd/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 4,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 1
+    },
+    "zmin": 31.92,
+    "s": 0.7
+   }
+  },
+  {
+   "name": "Hesse LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Hesse",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/5077faba-e3ac-4109-bfd9-3f18e8faf9b2/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 30,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 2
+    },
+    "zmin": 115.72,
+    "s": 1.4
+   }
+  },
+  {
+   "name": "North Rhine-Westphalia LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "North Rhine-Westphalia",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/ef0479d6-2c12-4510-b7c2-9d49f28507e4/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 72,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 2
+    },
+    "zmin": 34.28,
+    "s": 1.7
+   }
+  },
+  {
+   "name": "Lower Saxony LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Lower Saxony",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/72077dac-9695-4147-bb4a-c8840a529c14/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 12,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 1
+    },
+    "zmin": 55.52,
+    "s": 0.9
+   }
+  },
+  {
+   "name": "Saxony-Anhalt LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Saxony-Anhalt",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/3efd2b28-f83b-469b-a33b-a08e79384da6/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 26,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 1
+    },
+    "zmin": 50.57,
+    "s": 0.8
+   }
+  },
+  {
+   "name": "Saxony LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Saxony",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/fd876dab-dc81-46ae-bce1-fc7913981ed2/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 5,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 2
+    },
+    "zmin": 112.08,
+    "s": 1.1
+   }
+  },
+  {
+   "name": "Thuringia LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Thuringia",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/628b571c-1e93-4f27-a9c0-e13a15848cfe/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 65,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 2
+    },
+    "zmin": 192.53,
+    "s": 1.6
+   }
+  },
+  {
+   "name": "Schleswig-Holstein LoD2 (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Schleswig-Holstein",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.virtualcitymap.de/datasource-data/ee06ed60-1cbc-4810-a39d-783efc6ff671/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 4,
+     "FEATURE_METADATA_NOT_READ": 2
+    },
+    "zmin": null,
+    "s": 2.2
+   }
+  },
+  {
+   "name": "Berlin LoD2 textured (virtualcitymap.de)",
+   "country": "Germany",
+   "region": "Berlin",
+   "city": "Berlin",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://www.virtualcitymap.de/datasource-data/632b42e6-b44c-450b-9436-93e48ca78ea2/tileset.json",
+   "found_via": "https://www.virtualcitymap.de/ (configs/8aa46140-53e9-46da-975c-1c9b83115e49.json)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 11,
+    "notes": {},
+    "zmin": 30.36,
+    "s": 2.7
+   }
+  },
+  {
+   "name": "Bremen LoD2 textured",
+   "country": "Germany",
+   "region": "Bremen",
+   "city": "Bremen",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://3d.bremen.de/datasource-data/de596a22-9f05-4e2b-9629-1f19fdc0e3bf/tileset.json",
+   "found_via": "https://3d.bremen.de/app.config.json (same as bremen.virtualcitymap.de)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 16,
+    "notes": {},
+    "zmin": 5.19,
+    "s": 2.1
+   }
+  },
+  {
+   "name": "Bremen LoD2 white",
+   "country": "Germany",
+   "region": "Bremen",
+   "city": "Bremen",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://3d.bremen.de/datasource-data/15ecfa7c-abc0-40f9-9e1e-2279d24e53b9/tileset.json",
+   "found_via": "https://3d.bremen.de/app.config.json (same as bremen.virtualcitymap.de)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 16,
+    "notes": {},
+    "zmin": 5.19,
+    "s": 0.6
+   }
+  },
+  {
+   "name": "Bremen LoD1 white",
+   "country": "Germany",
+   "region": "Bremen",
+   "city": "Bremen",
+   "lod": "LoD1",
+   "textured": false,
+   "url": "https://3d.bremen.de/datasource-data/16a95b2f-b6a9-4157-a474-2c6d31f5808a/tileset.json",
+   "found_via": "https://3d.bremen.de/app.config.json (same as bremen.virtualcitymap.de)",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 17,
+    "notes": {},
+    "zmin": 5.19,
+    "s": 0.6
+   }
+  },
+  {
+   "name": "Bremen 3D mesh 2025 (10 cm)",
+   "country": "Germany",
+   "region": "Bremen",
+   "city": "Bremen",
+   "lod": "Mesh",
+   "textured": true,
+   "url": "https://3d.bremen.de/datasource-data/HB_Mesh2025_10cm/CESIUM/3d_tiles/tileset.json",
+   "found_via": "https://3d.bremen.de/app.config.json (same as bremen.virtualcitymap.de)",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "NO_FEATURE_IDS": 34
+    },
+    "zmin": null,
+    "s": 11.1
+   }
+  },
+  {
+   "name": "Germany LoD2 (basemap.de 3D, with DGM5 terrain heights)",
+   "country": "Germany",
+   "region": "",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://sgx.geodatenzentrum.de/gdz_basemapde_3d_gebaeude/lod2_4326_dgm5.json",
+   "found_via": "https://sg.geodatenzentrum.de/web_public/gdz/dokumentation/deu/basemap.de_3d.pdf",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 4,
+     "FEATURE_METADATA_NOT_READ": 4
+    },
+    "zmin": null,
+    "s": 3.6
+   }
+  },
+  {
+   "name": "Germany LoD2 (basemap.de 3D, height 0)",
+   "country": "Germany",
+   "region": "",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://sgx.geodatenzentrum.de/gdz_basemapde_3d_gebaeude/lod2_4326_null.json",
+   "found_via": "https://sg.geodatenzentrum.de/web_public/gdz/dokumentation/deu/basemap.de_3d.pdf",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 4,
+     "FEATURE_METADATA_NOT_READ": 4
+    },
+    "zmin": null,
+    "s": 3.4
+   }
+  },
+  {
+   "name": "NRW LoD2 (OGC API 3D Tiles, official)",
+   "country": "Germany",
+   "region": "North Rhine-Westphalia",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://ogc-api.nrw.de/3dg/v1/collections/building/3dtiles?f=json",
+   "found_via": "https://ogc-api.nrw.de/3dg/v1/collections/building?f=json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "error": "Unsupported: TILESET_EXTENSION_REQUIRED: 3DTILES_content_gltf, 3DTILES_implicit_tiling",
+    "s": 0.2
+   }
+  },
+  {
+   "name": "Freiburg LoD2 textured 2025",
+   "country": "Germany",
+   "region": "Baden-Württemberg",
+   "city": "Freiburg",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://3d.freiburg.de/datasource-data/fb8c16e3-1216-446a-8418-ad0f6e2a0e83/tileset.json",
+   "found_via": "https://3d.freiburg.de/configs/320baca2-a351-4702-8d85-56da1ff88cc0.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 7,
+     "FEATURE_METADATA_NOT_READ": 15
+    },
+    "zmin": null,
+    "s": 3.6
+   }
+  },
+  {
+   "name": "Freiburg LoD2 untextured",
+   "country": "Germany",
+   "region": "Baden-Württemberg",
+   "city": "Freiburg",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://3d.freiburg.de/datasource-data/122862e9-5f4c-4597-a9d6-c7b4880a56a3/tileset.json",
+   "found_via": "https://3d.freiburg.de/configs/320baca2-a351-4702-8d85-56da1ff88cc0.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 2,
+     "FEATURE_METADATA_NOT_READ": 1
+    },
+    "zmin": null,
+    "s": 2.1
+   }
+  },
+  {
+   "name": "Freiburg surroundings LoD2 untextured",
+   "country": "Germany",
+   "region": "Baden-Württemberg",
+   "city": "Freiburg",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://3d.freiburg.de/datasource-data/61ee7b36-3614-459c-82c0-08492105b0b0/tileset.json",
+   "found_via": "https://3d.freiburg.de/configs/320baca2-a351-4702-8d85-56da1ff88cc0.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {},
+    "zmin": null,
+    "s": 0.8
+   }
+  },
+  {
+   "name": "Freiburg 3D mesh 2025 (textured surface model)",
+   "country": "Germany",
+   "region": "Baden-Württemberg",
+   "city": "Freiburg",
+   "lod": "Mesh",
+   "textured": true,
+   "url": "https://3d.freiburg.de/datasource-data/2025_befliegung/22_Mesh3D_Cesium/tileset.json",
+   "found_via": "https://3d.freiburg.de/configs/320baca2-a351-4702-8d85-56da1ff88cc0.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "NO_FEATURE_IDS": 32
+    },
+    "zmin": null,
+    "s": 10.1
+   }
+  },
+  {
+   "name": "Helsinki LoD2 textured",
+   "country": "Finland",
+   "region": "Uusimaa",
+   "city": "Helsinki",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://kartta.hel.fi/3d/datasource-data/e5e7158a-52df-45a1-9be0-1be8f2828abd/tileset.json",
+   "found_via": "https://kartta.hel.fi/3d/configs/c4f95e20-bb50-44ec-b175-c6724b354d68.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 7
+    },
+    "zmin": null,
+    "s": 5.1
+   }
+  },
+  {
+   "name": "Helsinki LoD2",
+   "country": "Finland",
+   "region": "Uusimaa",
+   "city": "Helsinki",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://kartta.hel.fi/3d/datasource-data/16fc3fd5-df6d-4f48-bfd5-9aeee430a02f/tileset.json",
+   "found_via": "https://kartta.hel.fi/3d/configs/c4f95e20-bb50-44ec-b175-c6724b354d68.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 7
+    },
+    "zmin": null,
+    "s": 3.3
+   }
+  },
+  {
+   "name": "Helsinki LoD1",
+   "country": "Finland",
+   "region": "Uusimaa",
+   "city": "Helsinki",
+   "lod": "LoD1",
+   "textured": false,
+   "url": "https://kartta.hel.fi/3d/datasource-data/28b3e52b-761b-4211-aff8-682c11648c3e/tileset.json",
+   "found_via": "https://kartta.hel.fi/3d/configs/c4f95e20-bb50-44ec-b175-c6724b354d68.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 7
+    },
+    "zmin": null,
+    "s": 3.3
+   }
+  },
+  {
+   "name": "Helsinki bridges LoD3",
+   "country": "Finland",
+   "region": "Uusimaa",
+   "city": "Helsinki",
+   "lod": "LoD3",
+   "textured": false,
+   "url": "https://kartta.hel.fi/3d/datasource-data/b1300b5d-3ebb-4bd4-9ade-5c810c4a3a4b/tileset.json",
+   "found_via": "https://kartta.hel.fi/3d/configs/c4f95e20-bb50-44ec-b175-c6724b354d68.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {},
+    "zmin": null,
+    "s": 1.2
+   }
+  },
+  {
+   "name": "Helsinki reality mesh 2024",
+   "country": "Finland",
+   "region": "Uusimaa",
+   "city": "Helsinki",
+   "lod": "Mesh",
+   "textured": true,
+   "url": "https://kartta.hel.fi/3d/mesh/Helsinki_2024/tileset.json",
+   "found_via": "https://kartta.hel.fi/3d/configs/c4f95e20-bb50-44ec-b175-c6724b354d68.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "error": "Unsupported: TOO_MANY_TILES: more than 40 content tiles",
+    "s": 4.2
+   }
+  },
+  {
+   "name": "Helsinki reality mesh 2017",
+   "country": "Finland",
+   "region": "Uusimaa",
+   "city": "Helsinki",
+   "lod": "Mesh",
+   "textured": true,
+   "url": "https://kartta.hel.fi/3d/mesh/Helsinki_2017/tileset.json",
+   "found_via": "https://kartta.hel.fi/3d/configs/c4f95e20-bb50-44ec-b175-c6724b354d68.json",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 23,
+    "notes": {
+     "NO_FEATURE_IDS": 30
+    },
+    "zmin": 18.95,
+    "s": 16.5
+   }
+  },
+  {
+   "name": "Linz buildings 2026 (textured)",
+   "country": "Austria",
+   "region": "Upper Austria",
+   "city": "Linz",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://3d.linz.at/static/tiles/d95a9e98-00ff-49be-8921-8315c7ac8f07_6/tileset.json",
+   "found_via": "https://3d.linz.at/static/fv/bb09079d-3681-4ba5-b610-063fb050e8e8/config.json (tiles_url /static/tiles/ + layer id + /tileset.json)",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {},
+    "zmin": null,
+    "s": 3.0
+   }
+  },
+  {
+   "name": "Linz buildings 2026 (untextured roofs)",
+   "country": "Austria",
+   "region": "Upper Austria",
+   "city": "Linz",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://3d.linz.at/static/tiles/be27a90b-65dc-4af0-a70a-9c127a7b029a_3/tileset.json",
+   "found_via": "https://3d.linz.at/static/fv/bb09079d-3681-4ba5-b610-063fb050e8e8/config.json (tiles_url /static/tiles/ + layer id + /tileset.json)",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 2
+    },
+    "zmin": null,
+    "s": 1.8
+   }
+  },
+  {
+   "name": "Lyon 2018 buildings (whole city)",
+   "country": "France",
+   "region": "Auvergne-Rhône-Alpes",
+   "city": "Lyon",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://dataset-dl.liris.cnrs.fr/three-d-tiles-lyon-metropolis/2018/Lyon_2018/tileset.json",
+   "found_via": "https://dataset-dl.liris.cnrs.fr/three-d-tiles-lyon-metropolis/",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {},
+    "zmin": null,
+    "s": 0.2
+   }
+  },
+  {
+   "name": "Lyon 1st arrondissement 2018 textured",
+   "country": "France",
+   "region": "Auvergne-Rhône-Alpes",
+   "city": "Lyon",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://dataset-dl.liris.cnrs.fr/three-d-tiles-lyon-metropolis/2018/Lyon-1_2018_Textured/tileset.json",
+   "found_via": "https://dataset-dl.liris.cnrs.fr/three-d-tiles-lyon-metropolis/",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {},
+    "zmin": null,
+    "s": 0.3
+   }
+  },
+  {
+   "name": "Villeurbanne 2018 buildings",
+   "country": "France",
+   "region": "Auvergne-Rhône-Alpes",
+   "city": "Villeurbanne",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://dataset-dl.liris.cnrs.fr/three-d-tiles-lyon-metropolis/2018/Villeurbanne_2018_TileSet/tileset.json",
+   "found_via": "https://dataset-dl.liris.cnrs.fr/three-d-tiles-lyon-metropolis/",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {},
+    "zmin": null,
+    "s": 0.2
+   }
+  },
+  {
+   "name": "Switzerland swissBUILDINGS3D",
+   "country": "Switzerland",
+   "region": "",
+   "city": "",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://3d.geo.admin.ch/ch.swisstopo.swissbuildings3d.3d/v1/tileset.json",
+   "found_via": "https://docs.geo.admin.ch/visualize-data/3d-tiles.html",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 2.8
+   }
+  },
+  {
+   "name": "Switzerland swissTLM3D 3D objects (bridges, cableways)",
+   "country": "Switzerland",
+   "region": "",
+   "city": "",
+   "lod": "LoD1-LoD2 (other structures)",
+   "textured": false,
+   "url": "https://3d.geo.admin.ch/ch.swisstopo.swisstlm3d.3d/v1/tileset.json",
+   "found_via": "https://docs.geo.admin.ch/visualize-data/3d-tiles.html",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 2
+    },
+    "zmin": null,
+    "s": 0.7
+   }
+  },
+  {
+   "name": "Netherlands 3DBAG LoD2.2",
+   "country": "Netherlands",
+   "region": "",
+   "city": "",
+   "lod": "LoD2.2",
+   "textured": false,
+   "url": "https://data.3dbag.nl/latest/cesium3dtiles/lod22/tileset.json",
+   "found_via": "https://docs.3dbag.nl/en/delivery/webservices/",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 2
+    },
+    "zmin": null,
+    "s": 2.2
+   }
+  },
+  {
+   "name": "Netherlands 3DBAG LoD1.3",
+   "country": "Netherlands",
+   "region": "",
+   "city": "",
+   "lod": "LoD1.3",
+   "textured": false,
+   "url": "https://data.3dbag.nl/latest/cesium3dtiles/lod13/tileset.json",
+   "found_via": "https://docs.3dbag.nl/en/delivery/webservices/",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 2
+    },
+    "zmin": null,
+    "s": 2.1
+   }
+  },
+  {
+   "name": "Netherlands 3DBAG LoD1.2",
+   "country": "Netherlands",
+   "region": "",
+   "city": "",
+   "lod": "LoD1.2",
+   "textured": false,
+   "url": "https://data.3dbag.nl/latest/cesium3dtiles/lod12/tileset.json",
+   "found_via": "https://docs.3dbag.nl/en/delivery/webservices/",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 2
+    },
+    "zmin": null,
+    "s": 2.0
+   }
+  },
+  {
+   "name": "Netherlands PDOK 3D Basisvoorziening buildings",
+   "country": "Netherlands",
+   "region": "",
+   "city": "",
+   "lod": "LoD2.2 (LoD1.3 where no AHN)",
+   "textured": false,
+   "url": "https://api.pdok.nl/kadaster/3d-basisvoorziening/ogc/v1/collections/gebouwen/3dtiles/tileset.json",
+   "found_via": "https://api.pdok.nl/kadaster/3d-basisvoorziening/ogc/v1/collections?f=json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "error": "Unsupported: TILESET_EXTENSION_REQUIRED: 3DTILES_content_gltf",
+    "s": 0.3
+   }
+  },
+  {
+   "name": "Rotterdam buildings LoD2",
+   "country": "Netherlands",
+   "region": "South Holland",
+   "city": "Rotterdam",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://www.3drotterdam.nl/datasource-data/d0c755ef-ba1b-43fc-bc44-24fc7bb152ce/tileset.json",
+   "found_via": "https://www.3drotterdam.nl/app.config.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 8,
+     "FEATURE_METADATA_NOT_READ": 21
+    },
+    "zmin": null,
+    "s": 2.9
+   }
+  },
+  {
+   "name": "Rotterdam buildings LoD2 textured",
+   "country": "Netherlands",
+   "region": "South Holland",
+   "city": "Rotterdam",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://www.3drotterdam.nl/datasource-data/3adbe5af-d05c-475a-b34c-59e69ba8dadc/tileset.json",
+   "found_via": "https://www.3drotterdam.nl/app.config.json",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 4,
+    "notes": {},
+    "zmin": -1.1,
+    "s": 3.9
+   }
+  },
+  {
+   "name": "Rotterdam bridges",
+   "country": "Netherlands",
+   "region": "South Holland",
+   "city": "Rotterdam",
+   "lod": "LoD2 (bridges)",
+   "textured": false,
+   "url": "https://www.3drotterdam.nl/datasource-data/06595036-c78e-4081-ab25-e8f88b66bc19/tileset.json",
+   "found_via": "https://www.3drotterdam.nl/app.config.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {},
+    "zmin": null,
+    "s": 0.2
+   }
+  },
+  {
+   "name": "Rotterdam mesh Center",
+   "country": "Netherlands",
+   "region": "South Holland",
+   "city": "Rotterdam",
+   "lod": "Mesh",
+   "textured": false,
+   "url": "https://www.3drotterdam.nl/3dmesh/datasource-data/Rotterdam_Center/tileset.json",
+   "found_via": "https://www.3drotterdam.nl/app.config.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "error": "Unsupported: TOO_MANY_TILES: more than 40 content tiles",
+    "s": 3.1
+   }
+  },
+  {
+   "name": "Rotterdam mesh West",
+   "country": "Netherlands",
+   "region": "South Holland",
+   "city": "Rotterdam",
+   "lod": "Mesh",
+   "textured": false,
+   "url": "https://www.3drotterdam.nl/3dmesh/datasource-data/Rotterdam_West/tileset.json",
+   "found_via": "https://www.3drotterdam.nl/app.config.json",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 2,
+    "notes": {
+     "AUTH_REQUIRED": 8,
+     "GLTF_EXTENSION_IGNORED": 4,
+     "NO_FEATURE_IDS": 2
+    },
+    "zmin": -2.37,
+    "s": 3.3
+   }
+  },
+  {
+   "name": "Rotterdam mesh East South",
+   "country": "Netherlands",
+   "region": "South Holland",
+   "city": "Rotterdam",
+   "lod": "Mesh",
+   "textured": false,
+   "url": "https://www.3drotterdam.nl/3dmesh/datasource-data/Rotterdam_East_South/tileset.json",
+   "found_via": "https://www.3drotterdam.nl/app.config.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "error": "Unsupported: TOO_MANY_TILES: more than 40 content tiles",
+    "s": 1.6
+   }
+  },
+  {
+   "name": "Rotterdam mesh East North",
+   "country": "Netherlands",
+   "region": "South Holland",
+   "city": "Rotterdam",
+   "lod": "Mesh",
+   "textured": false,
+   "url": "https://www.3drotterdam.nl/3dmesh/datasource-data/Rotterdam_East_North/tileset.json",
+   "found_via": "https://www.3drotterdam.nl/app.config.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "error": "Unsupported: TOO_MANY_TILES: more than 40 content tiles",
+    "s": 1.6
+   }
+  },
+  {
+   "name": "Rotterdam mesh East Center",
+   "country": "Netherlands",
+   "region": "South Holland",
+   "city": "Rotterdam",
+   "lod": "Mesh",
+   "textured": false,
+   "url": "https://www.3drotterdam.nl/3dmesh/datasource-data/Rotterdam_East_Center/tileset.json",
+   "found_via": "https://www.3drotterdam.nl/app.config.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "error": "Unsupported: TOO_MANY_TILES: more than 40 content tiles",
+    "s": 1.7
+   }
+  },
+  {
+   "name": "Poznan buildings textured",
+   "country": "Poland",
+   "region": "Greater Poland",
+   "city": "Poznan",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://sip.poznan.pl/model3d/dane/94edf024-96b0-4716-8cf2-56aa41346a15/tileset.json",
+   "found_via": "https://sip.poznan.pl/model3d/app.config.json",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 30,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 1
+    },
+    "zmin": 56.16,
+    "s": 9.4
+   }
+  },
+  {
+   "name": "Poznan buildings LoD1",
+   "country": "Poland",
+   "region": "Greater Poland",
+   "city": "Poznan",
+   "lod": "LoD1",
+   "textured": false,
+   "url": "https://sip.poznan.pl/model3d/dane/dadcaea8-79ee-4ae6-bf02-638a444266a9/tileset.json",
+   "found_via": "https://sip.poznan.pl/model3d/app.config.json",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 30,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 1
+    },
+    "zmin": 58.17,
+    "s": 0.9
+   }
+  },
+  {
+   "name": "Poznan buildings LoD2",
+   "country": "Poland",
+   "region": "Greater Poland",
+   "city": "Poznan",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://sip.poznan.pl/model3d/dane/7e33f7d8-1e49-4e91-84d0-d6be67b3b1de/tileset.json",
+   "found_via": "https://sip.poznan.pl/model3d/app.config.json",
+   "probe_2026_12_22": {
+    "ok": true,
+    "buildings": 30,
+    "notes": {
+     "GLTF_EXTENSION_IGNORED": 1
+    },
+    "zmin": 57.62,
+    "s": 1.2
+   }
+  },
+  {
+   "name": "Poznan bridges and viaducts",
+   "country": "Poland",
+   "region": "Greater Poland",
+   "city": "Poznan",
+   "lod": "LoD2 (bridges)",
+   "textured": false,
+   "url": "https://sip.poznan.pl/model3d/dane/9bf54278-75d0-4daa-9d70-c972b047cb99/tileset.json",
+   "found_via": "https://sip.poznan.pl/model3d/app.config.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {},
+    "zmin": null,
+    "s": 0.2
+   }
+  },
+  {
+   "name": "Poznan Ostrow Tumski detailed model",
+   "country": "Poland",
+   "region": "Greater Poland",
+   "city": "Poznan",
+   "lod": "LoD3",
+   "textured": false,
+   "url": "https://sip.poznan.pl/model3d/dane/mpu/3dt_ostrow/tileset/tileset.json",
+   "found_via": "https://sip.poznan.pl/model3d/app.config.json",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {},
+    "zmin": null,
+    "s": 0.2
+   }
+  },
+  {
+   "name": "Tokyo Chiyoda ward LoD2",
+   "country": "Japan",
+   "region": "Tokyo",
+   "city": "Tokyo",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/28/07d0a1-b6be-46ef-bd87-4f0683b5ef6e/13101_chiyoda-ku_pref_2025_citygml_1_op_bldg_3dtiles_13101_chiyoda-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 2
+    },
+    "zmin": null,
+    "s": 4.0
+   }
+  },
+  {
+   "name": "Tokyo Chiyoda ward LoD2 untextured",
+   "country": "Japan",
+   "region": "Tokyo",
+   "city": "Tokyo",
+   "lod": "LoD2",
+   "textured": false,
+   "url": "https://assets.cms.plateau.reearth.io/assets/72/e900e5-938c-4376-a9de-a124b270880c/13101_chiyoda-ku_pref_2025_citygml_1_op_bldg_3dtiles_13101_chiyoda-ku_lod2_no_texture/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 2
+    },
+    "zmin": null,
+    "s": 1.0
+   }
+  },
+  {
+   "name": "Tokyo Chuo ward LoD2",
+   "country": "Japan",
+   "region": "Tokyo",
+   "city": "Tokyo",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/09/83a3f6-6605-477c-84dc-a973008b5a27/13102_chuo-ku_pref_2025_citygml_1_op_bldg_3dtiles_13102_chuo-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 16.9
+   }
+  },
+  {
+   "name": "Tokyo Minato ward LoD2",
+   "country": "Japan",
+   "region": "Tokyo",
+   "city": "Tokyo",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/b5/b5f79e-0c6c-4fc7-adde-6522014243a2/13103_minato-ku_pref_2025_citygml_1_op_bldg_3dtiles_13103_minato-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 10.7
+   }
+  },
+  {
+   "name": "Tokyo Minato ward LoD3",
+   "country": "Japan",
+   "region": "Tokyo",
+   "city": "Tokyo",
+   "lod": "LoD3",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/c7/ffcc73-1d33-434b-a49a-aa0289160814/13103_minato-ku_pref_2025_citygml_1_op_bldg_3dtiles_13103_minato-ku_lod3/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 10.6
+   }
+  },
+  {
+   "name": "Tokyo Shinjuku ward LoD2",
+   "country": "Japan",
+   "region": "Tokyo",
+   "city": "Tokyo",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/bd/b65e04-6bec-44ac-9320-da09ce196d06/13104_shinjuku-ku_pref_2025_citygml_1_op_bldg_3dtiles_13104_shinjuku-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 8.5
+   }
+  },
+  {
+   "name": "Tokyo Shibuya ward LoD2",
+   "country": "Japan",
+   "region": "Tokyo",
+   "city": "Tokyo",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/16/b016d3-42ef-4428-ad99-d229310b39fd/13113_shibuya-ku_pref_2025_citygml_1_op_bldg_3dtiles_13113_shibuya-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 6.6
+   }
+  },
+  {
+   "name": "Tokyo Taito ward LoD3",
+   "country": "Japan",
+   "region": "Tokyo",
+   "city": "Tokyo",
+   "lod": "LoD3",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/db/8ef7d4-2a4c-42e0-8701-ac85aa28238e/13106_taito-ku_city_2025_citygml_1_op_bldg_3dtiles_lod3/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 11.3
+   }
+  },
+  {
+   "name": "Tokyo Taito ward LoD4",
+   "country": "Japan",
+   "region": "Tokyo",
+   "city": "Tokyo",
+   "lod": "LoD4",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/8b/17cb7e-3e1f-4738-81ce-c944ca73a161/13106_taito-ku_city_2025_citygml_1_op_bldg_3dtiles_lod4/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 11.6
+   }
+  },
+  {
+   "name": "Yokohama Nishi ward LoD2",
+   "country": "Japan",
+   "region": "Kanagawa",
+   "city": "Yokohama",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/4a/84f474-71c4-4b33-a328-0c5798b79f2f/14100_yokohama-shi_city_2024_citygml_2_op_bldg_3dtiles_14103_nishi-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 10.9
+   }
+  },
+  {
+   "name": "Yokohama Nishi ward LoD3",
+   "country": "Japan",
+   "region": "Kanagawa",
+   "city": "Yokohama",
+   "lod": "LoD3",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/57/4b4e13-9239-4570-b4c3-18f695ef7035/14100_yokohama-shi_city_2024_citygml_2_op_bldg_3dtiles_14103_nishi-ku_lod3/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 9.4
+   }
+  },
+  {
+   "name": "Kawasaki Kawasaki ward LoD3",
+   "country": "Japan",
+   "region": "Kanagawa",
+   "city": "Kawasaki",
+   "lod": "LoD3",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/21/8d6b38-7c1f-4170-ba55-3f4cdecdb0bc/14130_kawasaki-shi_city_2022_citygml_4_op_bldg_3dtiles_14131_kawasaki-ku_lod3/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 3
+    },
+    "zmin": null,
+    "s": 5.6
+   }
+  },
+  {
+   "name": "Nagoya Naka ward LoD2",
+   "country": "Japan",
+   "region": "Aichi",
+   "city": "Nagoya",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/40/8090fa-6b99-4e7c-b21c-0e2634f65e01/23100_nagoya-shi_city_2022_citygml_4_op_bldg_3dtiles_23106_naka-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 11.9
+   }
+  },
+  {
+   "name": "Kyoto Shimogyo ward LoD2",
+   "country": "Japan",
+   "region": "Kyoto",
+   "city": "Kyoto",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/f0/2ed501-5480-4ccb-8293-9469a3856f9a/26100_kyoto-shi_city_2025_citygml_1_op_bldg_3dtiles_26106_shimogyo-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 18.9
+   }
+  },
+  {
+   "name": "Kyoto Shimogyo ward LoD3",
+   "country": "Japan",
+   "region": "Kyoto",
+   "city": "Kyoto",
+   "lod": "LoD3",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/d3/4c620c-1c8b-44fa-9168-b50ed86f27f1/26100_kyoto-shi_city_2025_citygml_1_op_bldg_3dtiles_26106_shimogyo-ku_lod3/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 13.9
+   }
+  },
+  {
+   "name": "Osaka Kita ward LoD2",
+   "country": "Japan",
+   "region": "Osaka",
+   "city": "Osaka",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/92/1459fa-4102-4cfe-a56f-6fe5c7764178/27100_osaka-shi_city_2025_citygml_1_op_bldg_3dtiles_27127_kita-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 9.9
+   }
+  },
+  {
+   "name": "Osaka Kita ward LoD3",
+   "country": "Japan",
+   "region": "Osaka",
+   "city": "Osaka",
+   "lod": "LoD3",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/cf/c419c0-bee1-4810-b9ae-529bafd07124/27100_osaka-shi_city_2025_citygml_1_op_bldg_3dtiles_27127_kita-ku_lod3/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 10.0
+   }
+  },
+  {
+   "name": "Sapporo Chuo ward LoD2",
+   "country": "Japan",
+   "region": "Hokkaido",
+   "city": "Sapporo",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/16/06e56d-a2d4-4fe4-ac91-b2762b96e033/01100_sapporo-shi_city_2020_citygml_7_op_bldg_3dtiles_01101_chuo-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 9.5
+   }
+  },
+  {
+   "name": "Sendai Aoba ward LoD2",
+   "country": "Japan",
+   "region": "Miyagi",
+   "city": "Sendai",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/29/10aacf-3830-4ded-8adc-f58ecc71772e/04100_sendai-shi_city_2024_citygml_1_op_bldg_3dtiles_04101_aoba-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 6.8
+   }
+  },
+  {
+   "name": "Hiroshima Naka ward LoD2",
+   "country": "Japan",
+   "region": "Hiroshima",
+   "city": "Hiroshima",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/c3/b0b031-11c9-47c8-90a7-404c5f4c186a/34100_hiroshima-shi_city_2024_citygml_1_op_bldg_3dtiles_34101_naka-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 12.1
+   }
+  },
+  {
+   "name": "Fukuoka Hakata ward LoD2",
+   "country": "Japan",
+   "region": "Fukuoka",
+   "city": "Fukuoka",
+   "lod": "LoD2",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/15/c3e22e-aa0a-411c-b34d-d40035ae940b/40130_fukuoka-shi_city_2024_citygml_2_op_bldg_3dtiles_40132_hakata-ku_lod2/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 8.2
+   }
+  },
+  {
+   "name": "Niigata Chuo ward LoD3",
+   "country": "Japan",
+   "region": "Niigata",
+   "city": "Niigata",
+   "lod": "LoD3",
+   "textured": true,
+   "url": "https://assets.cms.plateau.reearth.io/assets/5b/46882c-4d6a-4547-ad54-d853f758fca0/15100_niigata-shi_city_2023_citygml_2_op_bldg_3dtiles_15103_chuo-ku_lod3/tileset.json",
+   "found_via": "https://api.plateau.reearth.io/datacatalog/plateau-datasets",
+   "probe_2026_12_22": {
+    "ok": false,
+    "buildings": 0,
+    "notes": {
+     "GLTF_EXTENSION_REQUIRED": 4
+    },
+    "zmin": null,
+    "s": 8.9
+   }
+  }
+ ]
+}

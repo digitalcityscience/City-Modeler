@@ -65,6 +65,7 @@ def classify_face_bridge_basic(f, center_z, z_min):
 def enforce_constraints_building(bm, labels):
     """Enforce geometric constraints for building labels"""
     # Roof niemals nach unten; Wall niemals waagerecht
+    mins, maxs = geom.bm_bounds_local(bm)   # once: per face it made this loop quadratic
     for f in bm.faces:
         i = f.index
         n = f.normal.normalized()
@@ -72,13 +73,14 @@ def enforce_constraints_building(bm, labels):
             continue
         if labels[i] == "RoofSurface" and n.z <= 0:
             labels[i] = "WallSurface"
-        if labels[i] == "WallSurface" and geom.face_is_horizontal(n):
-            # bevorzugt Ground wenn unten, sonst Roof wenn aufwärts
+        if labels[i] == "WallSurface" and (geom.face_is_horizontal(n) or n.z < -0.5):
+            # outward normals: facing down (horizontal, or > 30° from vertical) is Ground at the bottom, else
+            # the underside of an overhang (OuterCeiling); facing up is Roof (CityDoctor SE_BS_NOT_WALL /
+            # SE_BS_NOT_GROUND otherwise; it flags downward "walls" from 45°)
             c = f.calc_center_median()
-            mins, maxs = geom.bm_bounds_local(bm)
-            if c.z < mins.z + 0.05*(maxs.z-mins.z) and n.z > 0:
-                labels[i] = "GroundSurface"
-            elif n.z > 0 and math.degrees(n.angle(Vector((0,0,1)))) <= geom.ROOF_MAX_SLOPE_DEG:
+            if n.z < 0:
+                labels[i] = "GroundSurface" if c.z < mins.z + 0.05*(maxs.z-mins.z) else "OuterCeilingSurface"
+            elif math.degrees(n.angle(Vector((0,0,1)))) <= geom.ROOF_MAX_SLOPE_DEG:
                 labels[i] = "RoofSurface"
     return labels
 

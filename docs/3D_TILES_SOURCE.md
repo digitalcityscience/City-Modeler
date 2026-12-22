@@ -27,12 +27,14 @@ Reused unchanged: `common/background_job` (worker + main-thread steps), `shared/
 1. **Area.** The AOI is one of:
    - **Selection:** the bbox of the selected objects plus the World origin.
    - **3D Cursor.**
-   - **Lon / Lat:** WGS 84. This works in an empty scene.
+   - **Lon / Lat:** WGS 84. This works in an empty scene. **Find** next to the place field asks OpenStreetMap Nominatim (`shared/geocode.py`, free, no key; one request per second, identifying User-Agent, only on a button press) and sets Lon / Lat. Choosing a catalogue source also sets its point.
+
+   Selection and 3D Cursor need a georeferenced scene (open city data or Set Origin first). An empty scene loaded around Lon / Lat gets the source's national grid (RD New, LV95, ...) or else the UTM zone of the point (`geo.scene_crs_for`: ETRS89 / UTM 258zz in Europe, WGS 84 / UTM elsewhere), so a German preset used at Berlin gets zone 33.
 
    Then the **buffer** is added (default 100 m, at most 2 km).
 2. **Worker** (`pipeline.run`, no bpy):
    - Fetch the root tileset, always fresh. A changed `asset.version` / `tilesetVersion` clears that tileset's cache.
-   - Select the contents whose bounding volume meets the AOI. External tilesets are followed and `transform`s are chained. REPLACE keeps the deepest content, ADD keeps every level.
+   - Select the contents whose bounding volume meets the AOI. External tilesets are followed and `transform`s are chained. REPLACE keeps the deepest content, ADD keeps every level. The chained tile `transform` is applied to the decoded positions (it was only used for the selection until 2026-12-22; basemap.de places every tile with one).
    - Stop before downloading when the selection exceeds **Max tiles** (default 40).
    - Download (cached), decode, transform every vertex in float64, and keep each building whose bbox meets the AOI. Buildings are kept whole, never clipped.
    - Optionally run the geometry check.
@@ -55,18 +57,56 @@ Reused unchanged: `common/background_job` (worker + main-thread steps), `shared/
 | `id_property` | batch-table property with the building id | `id` |
 | `attribution` / `licence` | shown in the panel and the report, stored on objects | LGV; licence of the service **not confirmed** |
 
-- The presets are `HH_LOD3` (default) and `HH_LOD2`.
+- The presets live in `shared/tiles3d/catalog.json` (see "Source catalogue" below); `HH_LOD3` is the default. Choosing a preset sets its URL, the Textures default and the Lon/Lat point. `.../LoD3_tex20cm_Area1/tileset.json` answered 404 on 2026-12-22; `LoD3_tex20cm` covers the same area.
+- Enum numbers are fixed (`number` in catalog.json, never reused; 2 = Custom), so a new preset never changes the source of a saved .blend.
 - **Custom endpoint** exposes every field. Its URL defaults to the Hamburg LoD3 URL and accepts `https://`, `http://` and `file://`.
 - A preset's URL can be replaced as well.
 - A scene that already has a CRS gets the tiles transformed into it: ECEF is CRS-neutral, so there is no CRS conflict.
 
 Verified for Hamburg (2026-12-22): read with the preset, the tiles match LGV's LoD3 CityGML of the same buildings to 0.1 mm.
 
+### Source catalogue (`catalog.json`)
+
+One entry per root `tileset.json`, grouped by meaning: `place` (country, ISO `country_code`, region, city, `local_name`, a lon/lat point with buildings), `content` (theme, LoD, textured), `georef` (the fields above plus a `note` on how the heights were judged), `provenance` (attribution, licence, `listed_in`, `found_via`, `verified` date). `geo.load_catalog` refuses duplicate keys, numbers or URLs. The dropdown and the search button (magnifier next to it, `cgml3.tiles3d_search_source`) show "Country › City (local name) — name", so typing a country, city, state or LoD finds a source.
+
+Sources were taken from [awesome-citygml](https://github.com/OloOcki/awesome-citygml) (clone in `C:\digitalTwinEditors\awesome-citygml`, commit ec723cb): the list itself has no tileset URLs, so the viewers it links (VC Map, Terria, masterportal, PLATEAU catalogue, ...) were read for their 3D Tiles layers. On 2026-12-22 a source went into the catalogue only when the add-on's own pipeline loaded buildings at its lon/lat point (60 m buffer): Hamburg (3), 11 German states and Berlin textured via virtualcitymap.de, Bremen (3), Helsinki mesh 2017, Rotterdam textured, Poznań (3). Once `EXT_structural_metadata` tables were read: basemap.de (all of Germany, BKG), Schleswig-Holstein, Freiburg (2), Rotterdam LoD2. 28 sources, all loading on 2026-12-22.
+
+Heights: the virtualcitySYSTEMS-produced services (virtualcitymap.de, 3d.bremen.de, 3drotterdam.nl, sip.poznan.pl, 3d.freiburg.de) and basemap.de (pg2b3dm) write national normal heights into the ellipsoidal slot like Hamburg; the lowest building vertex at 19 city centres matched the known ground (DHHN2016, NAP, EVRF2007-PL; basemap.de at Hamburg 3.95 m against the Hamburg LoD2 service's 3.96 m), 40–45 m below the ellipsoid. They are `AS_DELIVERED` with that vertical CRS; their horizontal placement was not compared with CityGML. Helsinki keeps the spec reading (`ELLIPSOIDAL`, not checked).
+
+virtualcitymap.de is a vendor demo, not the state survey offices: its uuid URLs can change.
+
+Answered as 3D Tiles but **not loadable yet** (2026-12-22), with the reason the pipeline gave:
+
+| Source | URL (root) | Reason |
+|---|---|---|
+| Switzerland swissBUILDINGS3D / swissTLM3D | `https://3d.geo.admin.ch/ch.swisstopo.swissbuildings3d.3d/v1/tileset.json` | `KHR_draco_mesh_compression` |
+| Netherlands 3DBAG LoD1.2/1.3/2.2 | `https://data.3dbag.nl/latest/cesium3dtiles/lod22/tileset.json` | `EXT_meshopt_compression`; loads as CityJSON instead (see "CityJSON (URL)") |
+| Netherlands PDOK 3D Basisvoorziening | `https://api.pdok.nl/kadaster/3d-basisvoorziening/ogc/v1/collections/gebouwen/3dtiles/tileset.json` | `3DTILES_content_gltf` required, meshopt |
+| Japan PLATEAU (22 wards tried, e.g. Tokyo Chiyoda LoD2) | from `https://api.plateau.reearth.io/datacatalog/plateau-datasets` | `KHR_draco_mesh_compression` |
+| Germany NRW LoD2 (OGC API) | `https://ogc-api.nrw.de/3dg/v1/collections/building/3dtiles?f=json` | implicit tiling |
+| Helsinki LoD1/LoD2 | `https://kartta.hel.fi/3d/datasource-data/16fc3fd5-df6d-4f48-bfd5-9aeee430a02f/tileset.json` | Draco + KTX2 (`KHR_texture_basisu`) |
+| Lyon / Villeurbanne 2018 (LIRIS) | `https://dataset-dl.liris.cnrs.fr/three-d-tiles-lyon-metropolis/2018/Lyon_2018/tileset.json` | coordinates in EPSG:3946, not ECEF |
+| Linz 2026, Freiburg surroundings, Helsinki bridges, Poznań bridges / Ostrów Tumski | — | no building at the point tried |
+| Bremen / Freiburg / Rotterdam meshes | — | no feature ids, or more than 40 tiles at the point |
+
+## CityJSON (URL)
+
+A second web source in the Open tab, below 3D Tiles: an OGC API Features `/items` URL that answers a `bbox` query with CityJSON (`FeatureCollection` whose `metadata` is the CityJSON header and whose `features` are `CityJSONFeature`s). The first and only preset is 3DBAG (`shared/cityjson_sources.json`, same place/content/provenance groups as `catalog.json`; `https://api.3dbag.nl/collections/pand/items`, bbox in EPSG:28992, data in EPSG:7415 = RD New + NAP, CC BY 4.0).
+
+- Area: the 3D Tiles panel's (Selection / 3D Cursor / Lon-Lat, buffer); choosing the source sets the Lon/Lat point (Delft). The scene-CRS rectangle is transformed into the service's bbox CRS when they differ.
+- A scene bound to another CRS (e.g. Hamburg in EPSG:25832) is refused before anything is downloaded, with the CRS message of every import; open a new file for the Netherlands.
+- Windowed check 2026-12-22 (isolated profile, modal job as in the UI): empty scene, Delft, 30 m: 25 buildings in 3.3 s.
+- Background job (`ops/cityjson_url.py`, `shared/cityjson_api.py`): follows `next` links, keeps a feature once across pages, brings every page's vertices onto the first page's `transform`, refuses more than *Max buildings* (300) instead of loading part of the area, merges with `cityjson_index.build_subdocument` and writes `<cache>/cityjson_url/<source>_<bbox>.city.json`.
+- That file is opened like any CityJSON file (`import_cityjson_with_builder`, chosen LoD, default 2.2): the buildings are city objects with surface classes and the 3DBAG attributes, not plain meshes, and they export like opened CityJSON.
+- `georef.same_crs` now resolves a compound EPSG code to its horizontal part (EPSG:7415 = EPSG:28992), so 3DBAG loads into a scene in RD New and the reverse.
+- Measured 2026-12-22 (`scripts/headless/eval_cityjson_url_3dbag.py`, network): Delft, 50 m: 56 buildings with Ground/Roof/Wall surfaces in 13 s; 100 m: 186 buildings in 4 pages, 24 s (the service answers ~50 per page).
+- Tests: `scripts/tests/unit/test_cityjson_api.py` (two pages, other transform, repeated feature, cap), `scripts/headless/test_cityjson_url_load.py` (local service: bbox, city objects, CRS, placement, semantics).
+
 ## Objects
 
 One plain mesh per source building:
 - The source triangles are kept as they are.
-- **Weld vertices** (1 mm) and **Merge coplanar triangles** (1°) are optional and off by default.
+- **Weld vertices** (1 mm) and **Merge coplanar triangles** (0.1°) are optional and off by default.
 
 | Property | Content |
 |---|---|
@@ -154,6 +194,32 @@ The Edit panel shows the source id of a 3D Tiles mesh and an **Identity** choice
 
 Either way `tiles3d_source_id` and `tiles3d_uuid` stay, and `tiles3d_adoption` records the choice.
 
+**From triangles to city-model geometry at adoption.** The loaded context mesh stays as delivered. Make City Object turns an adopted mesh into polygons and surfaces the way official LoD2/LoD3 data has them:
+
+1. `_clean`: weld (1 mm), dissolve degenerate edges and faces, delete slivers (`_drop_slivers`: area ≤ 1e-5 m² or thinner than 1 mm, height = 2·area / longest edge; three nearly collinear corners keep long edges, so dissolving alone leaves them), merge coplanar triangles up to `PLANAR_ANGLE_DEG` = 0.1°. The Hamburg LoD3 tiles carry such triangles: before this step the writers refused 5 of 12 buildings at one test point ("exterior ring is degenerate (zero area)"), ModelTyper crashed on their zero-length normals, and CityDoctor called the thin ones GE_R_SELF_INTERSECTION ("point touches edge").
+2. ModelTyper assigns the classes. A "wall" facing down (horizontal, or more than 30° from vertical) becomes GroundSurface at the bottom of the building and OuterCeilingSurface above (undersides of overhangs); a horizontal one facing up becomes RoofSurface. Before, the downward ones stayed walls (CityDoctor SE_BS_NOT_WALL) and an upward face at the bottom became ground (SE_BS_NOT_GROUND).
+3. `group_surfaces`: faces of one class whose every corner lies within 5 mm of one plane and whose normal is within 0.5° of it form **one boundary surface** (a facade is one WallSurface even where T-junctions split it; CityDoctor SE_BS_UNFRAGMENTED flags polygons of one surface more than ~1° apart). Each surface gets a copy of its class material with `con_surface_id`, `gml_multisurface_id` and `is_multisurface_member`, which is how the writers group polygons. The edges inside a surface are dissolved, so its triangles become polygons that stay planar within 5 mm. A ring that runs back over itself or whose corner comes within 1 mm of another of its edges is triangulated again, and the slivers are dropped.
+
+The merge angle was measured on 12 Hamburg buildings: 0.1° halves the faces without a new finding, 0.5° already makes non-planar polygons (> 1 cm).
+
+**Measured** (Hamburg LoD3, Area1, `scripts/headless/eval_3dt_real_roundtrip.py` against the official LoD3 CityGML of the same buildings):
+
+| | Official CityGML | Before (one polygon and one surface per triangle) | Now |
+|---|---|---|---|
+| 12 buildings: polygons | 2,822 | 8,843 | 3,584 |
+| 12 buildings: CityGML 3.0 file | 3.2 MB | 12 MB | about 4 MB |
+| 9 buildings (second point): polygons | 4,015 | – | 4,611 |
+| City Modeler checks (1 cm planarity, ring self-intersection, closed shell) | 12 open shells / 22 non-planar (12 buildings) | export refused | open shells only (`CGML_SHELL_OPEN`: written without a Solid) |
+| CityDoctor 3.17.2 (12 / 9 buildings) | 112 / 46 findings (72 / 33 SE_BS_UNFRAGMENTED, 24 / 5 non-planar, 8 / 4 not closed, …) | – | **0 / 0** (shell checks do not apply: no Solid) |
+| Placement (bbox vs official envelope) | – | – | 0.000 m |
+| 55 buildings (100 m): Make City Object / CityGML 3.0 / CityJSON | – | 29 s / not finished after 25 min / – | 30 s / 33 s / 38 s |
+
+CityDoctor runs as part of the script when `CITYDOCTOR_VALIDATE_SH` points at `tools\citydoctor\validate.cmd`.
+
+There are more surfaces than in the official data (about 230 per building against 38): dormers and chimneys are BuildingInstallations there, and ModelTyper has no installation concept, so their faces become Wall/Roof surfaces of their own planes.
+
+The 25-minute export came from the CityGML 3.0 writer: the interior-ring merge and `_canonicalize_poly_group_ring_ids` ran inside the per-face loop (quadratic). They now run once per object, as in the 2.0 writer.
+
 **Before every export** (CityGML file, CityJSON, 3DCityDB commit: all go through `export_scope.validate_scope`), `identity_conflicts` looks for top-level features that share a `gml_id` where one of them came from 3D Tiles. Nothing is written then. Older duplicate cases without a 3D Tiles object are left as they were.
 
 ### Make City Object on the three reference buildings
@@ -196,7 +262,7 @@ Hamburg data is not used in automated tests until the licence of the 3D Tiles se
 
 ## Limits of this phase
 
-- Implicit tiling, i3dm, pnts, Draco and meshopt compression, KTX2, EXT_structural_metadata property tables and binary batch-table strings are not read. They are reported.
+- Implicit tiling, i3dm, pnts, Draco and meshopt compression, KTX2 and binary batch-table strings are not read. They are reported. `EXT_structural_metadata` tables are read for STRING, SCALAR and ENUM columns (arrays, vectors, booleans, offset/scale columns and external schemas are reported); rows with one id value form one building and differing values are joined (basemap.de `surface`: "roof, wall").
 - Endpoints are not stored in the preferences: the custom endpoint lives in the scene (without secrets).
 - API keys passed as URL query parameters are not supported. Use a custom header.
 - The cache has no size limit yet (one tileset folder is dropped when its version changes).

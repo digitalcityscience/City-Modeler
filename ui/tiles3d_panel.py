@@ -12,6 +12,24 @@ from ..shared.tiles3d import geo, net
 from . import colors
 
 
+def draw_area(layout, p):
+    """Around what to load (shared by the 3D Tiles and CityJSON (URL) panels)."""
+    layout.prop(p, "aoi_mode", expand=True)
+    if p.aoi_mode == 'COORDINATE':
+        row = layout.row(align=True)
+        row.prop(p, "place", text="", icon='VIEWZOOM', placeholder="Place name or address")
+        row.operator("cgml3.find_place", text="Find")
+        row = layout.row(align=True)
+        row.prop(p, "lat")
+        row.prop(p, "lon")
+    elif p.aoi_mode == 'SELECTION':
+        layout.label(text="Around the selected objects (scene must be georeferenced)", icon='RESTRICT_SELECT_OFF')
+    else:
+        layout.label(text="Around the 3D cursor, Shift+right-click (scene must be georeferenced)",
+                     icon='PIVOT_CURSOR')
+    layout.prop(p, "buffer_m")
+
+
 class CGML3_PT_Tiles3D(Panel):
     bl_label = "3D Tiles (URL)"
     bl_idname = "CGML3_PT_Tiles3D"
@@ -28,7 +46,9 @@ class CGML3_PT_Tiles3D(Panel):
         p = tiles3d.props(context)
         layout = self.layout
         col = layout.column(align=True)
-        col.prop(p, "source", text="")
+        row = col.row(align=True)
+        row.prop(p, "source", text="")
+        row.operator("cgml3.tiles3d_search_source", text="", icon='VIEWZOOM')
         col.prop(p, "url", text="")
         if p.source == "CUSTOM":
             box = layout.box()
@@ -45,16 +65,14 @@ class CGML3_PT_Tiles3D(Panel):
         else:
             cfg = geo.PRESETS[p.source]
             box = layout.box()
+            box.label(text=f"{cfg.country}, {cfg.city or cfg.region or 'nationwide'} · {cfg.lod}", icon='WORLD')
             box.label(text=f"Heights: {cfg.height_mode.replace('_', ' ').lower()} "
                            f"{cfg.vertical_crs}", icon='ORIENTATION_GLOBAL')
-            box.label(text=cfg.licence, icon='INFO')
+            box.label(text=cfg.attribution, icon='COPY_ID')
+            if cfg.licence:
+                box.label(text=cfg.licence, icon='INFO')
 
-        layout.prop(p, "aoi_mode", expand=True)
-        if p.aoi_mode == 'COORDINATE':
-            row = layout.row(align=True)
-            row.prop(p, "lat")
-            row.prop(p, "lon")
-        layout.prop(p, "buffer_m")
+        draw_area(layout, p)
 
         col = layout.column(align=True)
         row = col.row(align=True)

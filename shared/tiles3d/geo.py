@@ -1,7 +1,7 @@
 """3D Tiles sources and georeferencing (3DT-1). pyproj + numpy, no bpy.
 
 A source says how its ECEF coordinates and heights are to be read; nothing here is specific to
-one city. Hamburg is only the first preset (see ``PRESETS``).
+one city. The presets (``PRESETS``) come from ``catalog.json``: country, region, city, LoD, georeferencing.
 
 Chain, per vertex in float64:
     ECEF (``geocentric_crs``) -> lon/lat/h (``geographic_crs``) -> scene CRS x/y
@@ -13,6 +13,7 @@ Chain, per vertex in float64:
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import asdict, dataclass, replace
 
 import numpy as np
@@ -42,6 +43,24 @@ class SourceConfig:
     attribution: str = ""
     licence: str = ""
     textured: bool = False                 # what the source delivers (the user still chooses)
+    # where it is and what it holds (catalog.json "place" / "content"): what the source search matches
+    country: str = ""
+    country_code: str = ""                 # ISO 3166-1 alpha-2
+    region: str = ""
+    city: str = ""
+    local_name: str = ""                   # the place in its own language ("Bayern", "Poznań"), also searched
+    lon: float | None = None               # a WGS 84 point with buildings
+    lat: float | None = None
+    lod: str = ""
+    number: int = -1                       # stored enum value in .blend files (catalog.json)
+
+    @property
+    def label(self) -> str:
+        """'Germany › Hamburg — Hamburg LoD2 (untextured)': country and place first, so the search finds both."""
+        if not self.country:
+            return self.name
+        local = f" ({self.local_name})" if self.local_name else ""
+        return f"{self.country} › {self.city or self.region or 'nationwide'}{local} — {self.name}"
 
     def validate(self) -> None:
         from urllib.parse import urlparse
@@ -57,26 +76,55 @@ class SourceConfig:
         return asdict(self)
 
 
-HAMBURG_ATTRIBUTION = "Freie und Hansestadt Hamburg, Landesbetrieb Geoinformation und Vermessung (LGV)"
-PRESETS = {
-    "HH_LOD3": SourceConfig(
-        key="HH_LOD3", name="Hamburg LoD3 (untextured)",
-        url="https://www.daten-hamburg.de/gdi3d/datasource-data/LoD3_untexturiert/tileset.json",
-        # verified 2026-12-22: the producer wrote ETRS89 coordinates and DHHN2016 heights into the
-        # ellipsoidal slots; read like this the tiles match LGV's CityGML to 0.1 mm
-        geocentric_crs="EPSG:4936", geographic_crs="EPSG:4937",
-        height_mode=HEIGHT_AS_DELIVERED, vertical_crs="EPSG:7837", default_scene_crs="EPSG:25832",
-        id_property="id", attribution=HAMBURG_ATTRIBUTION,
-        licence="Licence of this 3D Tiles service not confirmed (LGV LoD2: dl-de/by-2.0)"),
-    "HH_LOD2": SourceConfig(
-        key="HH_LOD2", name="Hamburg LoD2 (untextured)",
-        url="https://www.daten-hamburg.de/gdi3d/datasource-data/LoD2/tileset.json",
-        geocentric_crs="EPSG:4936", geographic_crs="EPSG:4937",
-        height_mode=HEIGHT_AS_DELIVERED, vertical_crs="EPSG:7837", default_scene_crs="EPSG:25832",
-        id_property="id", attribution=HAMBURG_ATTRIBUTION,
-        licence="Licence of this 3D Tiles service not confirmed (LGV LoD2: dl-de/by-2.0)"),
-}
+CATALOG_PATH = os.path.join(os.path.dirname(__file__), "catalog.json")
+CUSTOM_NUMBER = 2   # enum value of "Custom endpoint"; catalog numbers never use it
+
+
+def load_catalog(path: str = CATALOG_PATH) -> dict:
+    """catalog.json -> {key: SourceConfig}, in file order. Refuses duplicate keys/numbers/URLs."""
+    import json
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    out, numbers, urls = {}, {CUSTOM_NUMBER}, set()
+    for s in doc["sources"]:
+        place, content, g, prov = s["place"], s.get("content", {}), s.get("georef", {}), s.get("provenance", {})
+        cfg = SourceConfig(
+            key=s["key"], name=s["name"], url=s["url"], number=int(s["number"]),
+            geocentric_crs=g.get("geocentric_crs", "EPSG:4978"), geographic_crs=g.get("geographic_crs", "EPSG:4979"),
+            height_mode=g.get("height_mode", HEIGHT_ELLIPSOIDAL), vertical_crs=g.get("vertical_crs", ""),
+            default_scene_crs=g.get("default_scene_crs", ""), id_property=g.get("id_property", "id"),
+            attribution=prov.get("attribution", ""), licence=prov.get("licence", ""),
+            textured=bool(content.get("textured")), lod=content.get("lod", ""),
+            country=place["country"], country_code=place.get("country_code", ""), region=place.get("region", ""),
+            city=place.get("city", ""), local_name=place.get("local_name", ""), lon=place.get("lon"), lat=place.get("lat"))
+        if cfg.key in out or cfg.key == "CUSTOM" or cfg.number in numbers or cfg.url in urls:
+            raise ValueError(f"catalog.json: duplicate key, number or URL in {cfg.key!r}")
+        cfg.validate()
+        out[cfg.key] = cfg
+        numbers.add(cfg.number)
+        urls.add(cfg.url)
+    return out
+
+
+PRESETS = load_catalog()
 DEFAULT_PRESET = "HH_LOD3"
+
+
+def utm_crs(lon: float, lat: float) -> str:
+    """UTM zone of the point: ETRS89 / UTM (EPSG:258zz) in Europe (zones 28-38, lat 34-72), else WGS 84."""
+    zone = min(60, max(1, int((lon + 180.0) // 6) + 1))
+    if 28 <= zone <= 38 and 34.0 <= lat <= 72.0:
+        return f"EPSG:{25800 + zone}"
+    return f"EPSG:{(32600 if lat >= 0 else 32700) + zone}"
+
+
+def scene_crs_for(default: str, lon: float, lat: float) -> str:
+    """CRS for an empty scene around (lon, lat): the source's own when it is a national grid (RD New,
+    LV95, ...), else the UTM zone of the point (a German preset at Berlin gets zone 33, not 32)."""
+    import re
+    if default and not re.fullmatch(r"EPSG:(258\d\d|326\d\d|327\d\d)", default.split("+")[0].upper()):
+        return default
+    return utm_crs(lon, lat)
 
 
 def custom_source(url: str, **kw) -> SourceConfig:

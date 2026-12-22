@@ -83,7 +83,10 @@ def run(req: LoadRequest, fetcher: Fetcher, progress=lambda done, total, text: N
             if f.key in req.skip_ids:
                 stats["buildings_already_in_scene"] += 1
                 continue
-            xyz = placement.ecef_to_scene(f.positions)
+            # the tiles' own 'transform' (accumulated down the tree): basemap.de places every tile with one
+            ecef = f.positions if np.array_equal(sc.transform, np.eye(4)) else \
+                (np.c_[f.positions, np.ones(len(f.positions))] @ sc.transform.T)[:, :3]
+            xyz = placement.ecef_to_scene(ecef)
             if not geo.bbox_hits(xyz.min(0), xyz.max(0), req.aoi):
                 stats["buildings_outside_aoi"] += 1
                 continue

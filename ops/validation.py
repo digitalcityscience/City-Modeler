@@ -772,9 +772,32 @@ class CGML_OT_fix_finding(Operator):
         return {'FINISHED'}
 
 
+class CGML_OT_show_repair_building(Operator):
+    """Select the repaired building and turn the view to it"""
+    bl_idname = "cgml.show_repair_building"
+    bl_label = "Show Building"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    building: bpy.props.StringProperty(options={'HIDDEN'})
+
+    def execute(self, context):
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        objs = _building_objects(context.scene, self.building)
+        if not objs:
+            self.report({'WARNING'}, f"{self.building} is not in this scene")
+            return {'CANCELLED'}
+        for o in context.view_layer.objects:
+            o.select_set(o in objs)
+        context.view_layer.objects.active = objs[0]
+        _frame_selected(context)
+        return {'FINISHED'}
+
+
 classes = (*classes, CGML_OT_show_finding, CGML_OT_clear_findings, CGML_OT_explain_finding, CGML_OT_report_problem,
            CGML_OT_fix_finding, CGML_OT_record_incident, CGML_OT_kb_browse, CGML_OT_approve_repair,
-           CGML_OT_review_repair, CGML_OT_restore_repair_version, CGML_OT_repair_review_details)
+           CGML_OT_review_repair, CGML_OT_restore_repair_version, CGML_OT_repair_review_details,
+           CGML_OT_show_repair_building)
 
 
 def _draw_findings():
