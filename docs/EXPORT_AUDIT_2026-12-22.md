@@ -51,17 +51,25 @@ Bizim işimiz değil (v2 ↔ v3 dönüşümü, 3DCityDB v5 işi; dokunulmayacak)
 - **2.0 `yearOfConstruction` → 3.0:** 3.0'da bu öğe yok; `bldg:yearOfConstruction` adlı generic attribute olarak kalıyor.
 - **3.0 → 2.0 `relationToConstruction`:** 2.0'da karşılığı yok; yazılmıyor.
 
-v3 tarafında açık kalan:
+v3 tarafında (2026-12-23 kapatıldı):
 
-- **Karışık LoD:** LoD3 binada tek bir LoD2 yüzey (yapay fixture) 3.0 ve CityJSON çıktısında LoD3 oluyor. Gerçek
-  veride görülmedi.
-- **CityJSON çıktısı geometri olarak yalnız writer'ın kendi kontrolünden geçiyor.** CityDoctor CityJSON okumuyor;
-  cjval / val3dity bu makinede kurulu değil.
+- **CityJSON dış doğrulama:** resmi doğrulayıcı cjval (`cjvalpy`, pip; Python 3.12 ve altı) denetime eklendi
+  (`CJVAL_PYTHON`). 9 CityJSON çıktısı ve 2 CityJSON kaynağı geçerli: şema, semantik diziler, texture'lar, tekrar eden /
+  kullanılmayan köşe yok. `cjvalpy` Seq satırlarını doğrudan almaz (listedeki ek metinler Extension şeması sayılır);
+  bir Seq satırı başlıkla birleştirilip tam belge olarak doğrulanır (CityModeler'ın `validate_feature`'ı gibi).
+  cjval geometri doğrulamaz; val3dity pip ile yok, kurulu değil.
+- **CityJSONSeq texture'ları:** artık yazılıyor; her satır kullandığı texture'ları kendi `appearance`'ında taşır
+  (indeksler köşeler gibi satıra göre yeniden numaralanır). cjval'a göre geçerli.
+- **Karışık LoD (tasarım gereği, değişmedi):** 3.0 writer bir binanın yüzeylerini binadaki en yüksek LoD'de yazar.
+  Bu bilinçli: LoD2 binaya pencere eklenince duvarlar yeniden damgalanmaz, bina bu kuralla LoD3'e yükselir. Yüzey
+  başına LoD yazmak yazarlanmış LoD3 binalarda LoD2 duvar içinde LoD3 pencere üretirdi. Yalnız yapay fixture'da
+  görüldü, gerçek veride görülmedi.
 
 ## Tekrar çalıştırmak
 
 ```
 EVAL_AUDIT_ARGS="<out_dir>" CITYDOCTOR_VALIDATE_SH=C:\digitalTwinEditors\tools\citydoctor\validate.cmd \
-  bash scripts/headless/run_regression.sh <out> eval_export_audit.py
+  CJVAL_PYTHON=<python.exe with cjvalpy> bash scripts/headless/run_regression.sh <out> eval_export_audit.py
 ```
-Sonuç `<out_dir>/audit.json`; her çıktı için XSD, geometri, CityDoctor ve semantik farklar.
+`cjvalpy` için: `py -3.11 -m venv cjval && cjval\Scripts\pip install cjvalpy`. Sonuç `<out_dir>/audit.json`; her çıktı
+için XSD, geometri, CityDoctor, cjval ve semantik farklar.

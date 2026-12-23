@@ -1,7 +1,8 @@
 """Export audit (eval, network-free, not in the regression set): open each input (CityGML 2.0 / 3.0 or
 CityJSON), export it as CityGML 3.0, CityGML 2.0 and CityJSON 2.0 (textures on), then per output:
 
-- validity: XSD (CityGML), the CityJSON writer's self-check, City Modeler's own geometry checks and, with
+- validity: XSD (CityGML), the CityJSON writer's self-check and, with CJVAL_PYTHON (a Python with cjvalpy), cjval;
+  City Modeler's own geometry checks and, with
   CITYDOCTOR_VALIDATE_SH set, CityDoctor (CityGML only; also on the CityGML input, as the baseline);
 - semantics: the input and the output read by the add-on's own readers (``citygml_reader`` /
   ``cityjson_reader``) and compared per city object: ids, type, attributes, boundary surfaces (count and
@@ -158,6 +159,28 @@ def geometry(path) -> dict:
     return dict(gc.summary(gc.check_file(path)))
 
 
+_CJVAL = ("import cjvalpy, sys\n"
+          "v = cjvalpy.CJValidator([open(sys.argv[1], encoding='utf-8').read()])\n"
+          "ok = v.validate()\n"
+          "sys.stdout.buffer.write((('VALID' if ok else 'INVALID') + '\\n' + str(v.get_report())).encode('utf-8'))\n")
+
+
+def cjval(path) -> str:
+    """The official CityJSON validator (cjvalpy, pip, Python <= 3.12) through CJVAL_PYTHON: schema, semantics
+    arrays, textures, duplicate / unused vertices. Not a geometry validator."""
+    import subprocess
+    py = os.environ.get("CJVAL_PYTHON")
+    if not py:
+        return "not set up"
+    try:
+        out = subprocess.run([py, "-I", "-c", _CJVAL, path], capture_output=True, timeout=300).stdout.decode("utf-8")
+    except Exception as exc:  # noqa: BLE001
+        return f"failed: {exc}"
+    head, _, report = out.partition("\n")
+    return "valid" if head == "VALID" else "invalid: " + " | ".join(
+        line for line in report.splitlines() if line and not line.startswith(("===", "ok")))[:600]
+
+
 def citydoctor(path) -> dict | str:
     v = os.environ.get("CITYDOCTOR_VALIDATE_SH")
     if not v:
@@ -204,6 +227,8 @@ def audit(src, out_dir) -> dict:
     if not local.lower().endswith(".json"):
         rep["input_geometry"] = geometry(local)
         rep["input_citydoctor"] = citydoctor(local)
+    else:
+        rep["input_cjval"] = cjval(local)
     for tag, fmt, ver, ext in (("gml3", "citygml", "3.0", ".gml"), ("gml2", "citygml", "2.0", ".gml"),
                                ("cityjson", "cityjson", "3.0", ".city.json")):
         d = os.path.join(work, tag)
@@ -222,12 +247,14 @@ def audit(src, out_dir) -> dict:
                 if fmt == "citygml":
                     o["geometry"] = geometry(path)
                     o["citydoctor"] = citydoctor(path)
+                else:
+                    o["cjval"] = cjval(path)
                 o["appearance_files"] = len(os.listdir(os.path.join(d, "appearance"))) \
                     if os.path.isdir(os.path.join(d, "appearance")) else 0
         except Exception:  # noqa: BLE001
             o["crash"] = traceback.format_exc()[-1500:]
         rep["outputs"][tag] = o
-        print("[audit]", name, "->", tag, json.dumps({k: o.get(k) for k in ("ok", "xsd", "geometry", "citydoctor")},
+        print("[audit]", name, "->", tag, json.dumps({k: o.get(k) for k in ("ok", "xsd", "geometry", "citydoctor", "cjval")},
                                                      default=str),
               f"{len(o.get('semantic_diffs') or [])} semantic diff(s)", "CRASH" if o.get("crash") else "")
     return rep

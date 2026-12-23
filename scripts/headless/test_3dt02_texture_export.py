@@ -120,6 +120,20 @@ def main():
                   and not os.path.isdir(os.path.join(out, "appearance")), str(r.get("message"))[:300])
     check("Export textures is off again after the calls", bpy.context.scene.cgml3.export_textures is False)
 
+    # CityJSONSeq: the feature line carries its own appearance, the header none
+    out = os.path.join(tmp, "seq")
+    os.makedirs(out)
+    path = os.path.join(out, "tex.city.jsonl")
+    r = api.export(path, "3.0", scope="IDS", gml_ids=[gid], format="cityjson", seq=True, textures=True)
+    lines = [json.loads(line) for line in open(path, encoding="utf-8")] if os.path.exists(path) else []
+    feat = next((f for f in lines[1:] if f.get("id") == gid), {})
+    app = feat.get("appearance") or {}
+    check("CityJSONSeq textures: in the feature line, not in the header", r.get("ok") and lines
+          and "appearance" not in lines[0] and app.get("textures") and app.get("vertices-texture"),
+          str(r.get("message"))[:300])
+    check("CityJSONSeq textures: the image file exists", all(
+        os.path.isfile(os.path.join(out, t["image"])) for t in app.get("textures") or [{"image": "?"}]))
+
     print("FAILED:" if FAILURES else "ALL OK", FAILURES)
     if FAILURES:
         raise SystemExit(1)

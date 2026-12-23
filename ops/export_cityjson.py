@@ -122,8 +122,7 @@ def export_file(context, path, scope="SCENE", gml_ids=(), seq=False, precision=3
         raise ValueError(REFUSE_SOURCE.format(name=os.path.basename(path)))
     if export_preflight(report=report):
         raise ValueError("consistency errors, see above")
-    want_tex = context.scene.cgml3.export_textures and not seq   # shortcut: no textures in CityJSONSeq yet
-    textures = {"dir": os.path.dirname(path)} if want_tex else None
+    textures = {"dir": os.path.dirname(path)} if context.scene.cgml3.export_textures else None
     roots, rec3 = scene_to_ir(context, scope, export_scope.parse_ids(gml_ids), report, textures)
     doc, rep = cw.write_document(roots, _scene_crs(), precision, textures)
     if not rep["written"]:
@@ -133,8 +132,6 @@ def export_file(context, path, scope="SCENE", gml_ids=(), seq=False, precision=3
     for w in rep["warnings"]:
         print(f"[CityJSON] {w}")
     notes = cw.loss_notes(rep)      # CJ-07: what the core profile flattened, what has no core type
-    if seq and context.scene.cgml3.export_textures:
-        notes.append("textures are not written in CityJSONSeq (use CityJSON for textures)")
     partial = co.partly_loaded(world)
     if partial:
         notes.append(PARTIAL_NOTE.format(names=", ".join(os.path.basename(p) for p in partial)))

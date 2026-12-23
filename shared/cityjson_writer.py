@@ -42,7 +42,7 @@ written next to it under a temporary name and only then renamed over it.
 Textures (optional, the Save tab's "Export textures"): ``write_document(textures=...)`` takes the pivot's
 ParameterizedTextures by ring id (``gml_textures``); a polygon whose rings all have coordinates of one
 PNG/JPG image gets ``texture`` values, the others ``[[null]]``; ``appearance`` holds the images and
-``vertices-texture``.
+``vertices-texture``. In CityJSONSeq each feature carries the textures it uses in its own ``appearance``.
 """
 from __future__ import annotations
 
@@ -593,10 +593,20 @@ def _remap(b, mapping: dict) -> list:
     return [_remap(x, mapping) if isinstance(x, list) else mapping.setdefault(x, len(mapping)) for x in b]
 
 
+def _remap_texture(v, textures: dict, uvs: dict):
+    """Texture values with the feature's own texture and texture-vertex indices (``[[null]]`` stays)."""
+    if isinstance(v, list) and v and not isinstance(v[0], list):   # a ring: [texture, uv, uv, ...]
+        if v[0] is None:
+            return v
+        return [textures.setdefault(v[0], len(textures))] + [uvs.setdefault(i, len(uvs)) for i in v[1:]]
+    return [_remap_texture(x, textures, uvs) for x in v] if isinstance(v, list) else v
+
+
 def features(doc: dict) -> Tuple[dict, List[dict]]:
     """``(header, [CityJSONFeature])`` of ``doc``: one feature per top-level object with its children
-    and its own vertices; the header keeps transform and metadata."""
-    header = {k: v for k, v in doc.items() if k not in ("CityObjects", "vertices")}
+    and its own vertices; the header keeps transform and metadata. Textures go with the feature that
+    uses them (its own ``appearance``, indices renumbered like the vertices)."""
+    header = {k: v for k, v in doc.items() if k not in ("CityObjects", "vertices", "appearance")}
     header.update(CityObjects={}, vertices=[])
     objects, out = doc["CityObjects"], []
     for rid, root in objects.items():
@@ -608,11 +618,15 @@ def features(doc: dict) -> Tuple[dict, List[dict]]:
             ids.append(oid)
             stack += objects[oid].get("children") or []
         mapping: Dict[int, int] = {}
+        tex_map: Dict[int, int] = {}
+        uv_map: Dict[int, int] = {}
         objs = {}
         for oid in ids:
             o = json.loads(json.dumps(objects[oid]))   # deep copy
             for g in o.get("geometry") or ():
                 g["boundaries"] = _remap(g["boundaries"], mapping)
+                for t in (g.get("texture") or {}).values():
+                    t["values"] = _remap_texture(t.get("values"), tex_map, uv_map)
             for a in o.get("address") or ():
                 if isinstance(a.get("location"), dict):
                     a["location"]["boundaries"] = _remap(a["location"]["boundaries"], mapping)
@@ -620,7 +634,14 @@ def features(doc: dict) -> Tuple[dict, List[dict]]:
         verts = [None] * len(mapping)
         for old, new in mapping.items():
             verts[new] = doc["vertices"][old]
-        out.append({"type": "CityJSONFeature", "id": rid, "CityObjects": objs, "vertices": verts})
+        feature = {"type": "CityJSONFeature", "id": rid, "CityObjects": objs, "vertices": verts}
+        if tex_map:
+            app = doc["appearance"]
+            feature["appearance"] = {
+                "textures": [app["textures"][old] for old, _new in sorted(tex_map.items(), key=lambda kv: kv[1])],
+                "vertices-texture": [app["vertices-texture"][old]
+                                     for old, _new in sorted(uv_map.items(), key=lambda kv: kv[1])]}
+        out.append(feature)
     return header, out
 
 
@@ -723,6 +744,8 @@ def validate_feature(header: dict, feature: dict) -> List[str]:
     if feature.get("type") != "CityJSONFeature" or feature.get("id") not in (feature.get("CityObjects") or {}):
         return [f"line {feature.get('id')!r}: not a CityJSONFeature with its id among its CityObjects"]
     doc = dict(header, CityObjects=feature["CityObjects"], vertices=feature.get("vertices"))
+    if feature.get("appearance"):
+        doc["appearance"] = feature["appearance"]
     return [f"feature {feature['id']!r}: {p}" for p in validate_document(doc)]
 
 
