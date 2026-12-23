@@ -36,18 +36,27 @@ akışının işi.
 Bunlar `scripts/headless/test_export_semantics.py` ile regresyon setinde. Golden'lar (t11d sahneleri, CAC export
 parmak izleri) yalnız bu eklemelerle güncellendi (t11d: 51 `gml:name` + 21 `relationToConstruction`, başka fark yok).
 
-## Kalan farklar (bilerek bırakıldı, karar bekleyenler)
+## Değerlendirme ölçütü (kullanıcı kararı, 2026-12-23)
 
-1. **TerrainIntersection kayboluyor** (`lod2/lod3TerrainIntersection`, 2.0 örneklerinde var). İçe aktarıcı bu eğrileri
-   kurmuyor, writer'lar yazmıyor. CityJSON çekirdeğinde zaten karşılığı yok. Düzeltmek ayrı bir iş: eğrileri binada
-   saklamak ve iki CityGML writer'da geri yazmak.
-2. **2.0 `yearOfConstruction` → 3.0:** 3.0'da bu öğe yok; şu an `bldg:yearOfConstruction` adlı generic attribute olarak
-   yazılıyor (bilgi kaybolmuyor). `con:dateOfConstruction "1985-01-01"` yazmak gün/ay uydurmak olur; karar sizin.
-3. **3.0 → 2.0 `relationToConstruction`:** 2.0'da karşılığı yok (2.0'da installation tanım gereği dışarıda); yazılmıyor.
-4. **Karışık LoD:** LoD3 binada tek bir LoD2 yüzey (yapay fixture) 3.0 ve CityJSON çıktısında LoD3 oluyor; 2.0 çıktısı
-   LoD2 bırakıyor.
-5. **CityJSON çıktısı geometri olarak yalnız writer'ın kendi kontrolünden geçiyor.** CityDoctor CityJSON okumuyor;
-   cjval / val3dity bu makinede kurulu değil.
+Esas hedef **CityGML 3.0** (ve 3.0 pivotundan yazılan CityJSON). v2 ↔ v3 dönüşümünün kayıpsız olması bu eklentinin işi
+değil; o 3DCityDB v5'in işi. Yukarıdaki düzeltmelerden v3 için önemli olanlar: `gml:name`, installation adları,
+`relationToConstruction` (3.0→3.0 ve CityJSON'da sessiz kayıptı). `measuredHeight` 2.0→3.0 ve tarih 3.0→2.0 eşlemeleri
+küçük olduğu için yapılmış olarak kalıyor, ama v2 ↔ v3 için yeni iş yapılmayacak.
+
+## Kalan farklar
+
+Bizim işimiz değil (v2 ↔ v3 dönüşümü, 3DCityDB v5 işi; dokunulmayacak):
+
+- **TerrainIntersection** (`lod2/lod3TerrainIntersection`, 2.0 örneklerinde) içe ve dışa aktarmada kayboluyor.
+- **2.0 `yearOfConstruction` → 3.0:** 3.0'da bu öğe yok; `bldg:yearOfConstruction` adlı generic attribute olarak kalıyor.
+- **3.0 → 2.0 `relationToConstruction`:** 2.0'da karşılığı yok; yazılmıyor.
+
+v3 tarafında açık kalan:
+
+- **Karışık LoD:** LoD3 binada tek bir LoD2 yüzey (yapay fixture) 3.0 ve CityJSON çıktısında LoD3 oluyor. Gerçek
+  veride görülmedi.
+- **CityJSON çıktısı geometri olarak yalnız writer'ın kendi kontrolünden geçiyor.** CityDoctor CityJSON okumuyor;
+  cjval / val3dity bu makinede kurulu değil.
 
 ## Tekrar çalıştırmak
 
