@@ -224,7 +224,9 @@ def _write_scene_gml(op, ctx, out_path: str, target: str = "file") -> dict:
     """Write ``op.scope`` of the scene to ``out_path`` with the export operator's options (file and DB
     export). Returns the written/skipped record (also in ``scene["cgml_last_export"]``, B56)."""
     from .shared import export_scope
-    with export_scope.export_selection(ctx.view_layer, ctx.scene, op.scope, op.scope_gml_ids):
+    from .shared.busy import busy
+    with (busy(f"Exporting CityGML {op.citygml_version}"),
+          export_scope.export_selection(ctx.view_layer, ctx.scene, op.scope, op.scope_gml_ids)):
         skipped = _write_scene_gml_scoped(op, ctx, out_path)
     rec = export_scope.record_export(ctx.scene, out_path, op.citygml_version, op.scope, target, skipped)
     print(f"[CityGML] {export_scope.summary(rec)}")
@@ -1713,8 +1715,10 @@ class CGML3_OT_ExportGMLFile(Operator):
 
         # Optional: XSD validation after export (a failure is a warning: the file is written)
         if props.xsd_validate:
+            from .shared.busy import busy
             try:
-                problem, _warning, xsd_log = _validate_citygml(filepath, True, False)
+                with busy("Checking the file against the CityGML schema"):
+                    problem, _warning, xsd_log = _validate_citygml(filepath, True, False)
             except Exception as e:
                 problem, xsd_log = f"Validation failed: {e}", None
             print(f"[CityGML {self.citygml_version}] Validation: {problem or xsd_log}")

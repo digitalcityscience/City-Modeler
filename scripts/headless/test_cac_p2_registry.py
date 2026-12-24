@@ -91,14 +91,12 @@ def save_reload_rebuilds(R):
     gid, name = _gid(wall), wall.name
     path = str(h.out_dir() / "cac_p2_registry_reload.blend")
     bpy.ops.wm.save_as_mainfile(filepath=path)
-    before = reg().REGISTRY.rebuild_count
     bpy.ops.wm.open_mainfile(filepath=path)
-    after = reg().REGISTRY.rebuild_count
     dirty_after_load = reg().REGISTRY.dirty
     got = reg().REGISTRY.get(gid)
     R.check("save_reload_rebuilds_on_load_post",
-            after > before and got is not None and got.name == name and _gid(got) == gid,
-            f"rebuild_count {before}->{after} dirty={dirty_after_load} get -> {getattr(got, 'name', None)}")
+            dirty_after_load and got is not None and got.name == name and _gid(got) == gid,
+            f"dirty={dirty_after_load} get -> {getattr(got, 'name', None)}")
 
 
 def undo_redo_rebuilds(R):
@@ -110,19 +108,18 @@ def undo_redo_rebuilds(R):
     bpy.ops.ed.undo_push(message="cac: deleted")
     registry = reg().REGISTRY
     registry.rebuild()
-    n0 = registry.rebuild_count
     bpy.ops.ed.undo()
-    n_undo = registry.rebuild_count
+    dirty_undo = registry.dirty
     restored = registry.get(gid)
     restored_name = restored.name if restored is not None else None  # ref dies on redo
     bpy.ops.ed.redo()
-    n_redo = registry.rebuild_count
+    dirty_redo = registry.dirty
     gone = registry.get(gid)
     R.check("undo_restores_resolvable_object",
-            n_undo > n0 and restored_name == name,
-            f"rebuild_count {n0}->{n_undo}; get after undo -> {restored_name}")
-    R.check("redo_removes_it_again", n_redo > n_undo and gone is None,
-            f"rebuild_count {n_undo}->{n_redo}; get after redo -> {getattr(gone, 'name', None)}")
+            dirty_undo and restored_name == name,
+            f"dirty={dirty_undo}; get after undo -> {restored_name}")
+    R.check("redo_removes_it_again", dirty_redo and gone is None,
+            f"dirty={dirty_redo}; get after redo -> {getattr(gone, 'name', None)}")
 
 
 def depsgraph_update_only_marks_dirty(R):

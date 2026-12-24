@@ -1,15 +1,25 @@
 """T02: connection model, error classification, credential store and redaction (no bpy, no DB)."""
 import sys
+import threading
 import types
 
 import pytest
 
-from citydb import credentials, errors
+from citydb import client, credentials, errors
 from citydb.connection import (
     CITYDB_ENV_NAMES, SSL_MODES, CityDBTarget, ServerProfile, parse_port,
 )
 
 SECRET = "p&ss|w^rd\"x"
+
+
+def test_discovery_threads_never_hold_blender_open():
+    seen = []
+    assert client._map_parallel(lambda x: (seen.append(threading.current_thread().daemon), x * 2)[1],
+                                list(range(20)), 4) == [x * 2 for x in range(20)]
+    assert all(seen)
+    with pytest.raises(ZeroDivisionError):
+        client._map_parallel(lambda x: 1 // x, [1, 0, 2], 2)
 
 
 # ---------------------------------------------------------------------------

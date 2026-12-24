@@ -213,7 +213,8 @@ def build_feature(payload: bp.FeaturePayload, ctx: "_BuildContext"):
             compositesurface_id_by_poly=geom.compositesurface_id_by_poly,
             installation_semantic_type=payload.installation_type,
             installation_unknown_subtype=payload.installation_unknown_subtype,
-            import_appearance_enabled=bool(ctx.import_appearance), **extra,
+            import_appearance_enabled=bool(ctx.import_appearance),
+            materials_by_name=ctx.materials_by_name, **extra,
         )
         ctx.diag_totals.merge(counters)
         for w in warnings:
@@ -233,8 +234,8 @@ def build_feature(payload: bp.FeaturePayload, ctx: "_BuildContext"):
             from .builder_support.semantic_explode import explode_building_into_semantic_objects
             if v.schema == "2.0":
                 explode_building_into_semantic_objects(obj, target, schema_version="2.0")
-            elif explode_building_into_semantic_objects(obj, target):
-                _give_openings_depth(obj)
+            else:
+                _give_openings_depth(explode_building_into_semantic_objects(obj, target))
 
     _apply_payload_attributes(obj, payload)
 
@@ -300,10 +301,10 @@ def _parent_keep_world(child_obj, parent_obj):
         child_obj.matrix_parent_inverse = parent_world.inverted_safe()
 
 
-def _give_openings_depth(building_obj):
+def _give_openings_depth(surface_objs):
     """CityGML 3 importer: every flat opening the semantic split produced gets a 4 cm depth."""
     from ..shared.facade_placement import apply_synthetic_opening_depth
-    for opening in building_obj.children_recursive:
+    for opening in surface_objs:   # not children_recursive: it walks every object of the file
         if opening.type != 'MESH' or opening.get("structure_part") != "opening":
             continue
         mesh = opening.data
@@ -415,6 +416,8 @@ def _build_roots(roots, filepath, context, v, opts, filters, notices, *, import_
     ctx = _BuildContext()
     ctx.v, ctx.context, ctx.options, ctx.path = v, context, opts, filepath
     ctx.import_appearance = import_appearance
+    from .builder_support.v3.materials import index_materials
+    ctx.materials_by_name = index_materials()
     ctx.geometry_cache, ctx.id_to_obj = {}, {}
     ctx.implicit_meshes = {}
     ctx.diag_totals = AppearanceDiagnosticsCounters()

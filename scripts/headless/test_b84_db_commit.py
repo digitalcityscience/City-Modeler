@@ -125,7 +125,6 @@ def activate(obj):
 
 def kinds():
     cc = mod("ops.commit_citydb")
-    cc._cache.clear()
     return {c.objectid: c.kind for c in cc.scan(bpy.context)[1]}
 
 
@@ -184,7 +183,7 @@ class Recorder:
 
 def panel():
     out, labels = [], []
-    mod("ops.commit_citydb")._cache.clear()
+    mod("shared.authoring_core.blender.registry").REGISTRY.mark_dirty()
     mod("ui.db_browse_panel").draw_changes(Recorder(out, labels), bpy.context)
     return out, labels
 

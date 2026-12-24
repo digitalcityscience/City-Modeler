@@ -10,9 +10,12 @@ A surface face's frame is ``origin`` (min-u/min-v corner), ``u_axis`` (horizonta
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import bpy
 from mathutils import Vector
 
+from .busy import busy
 from .export_scope import top_level_features
 from .facade_surface_resolver import compute_facade_frame
 from .lod_helpers import object_lod
@@ -775,10 +778,10 @@ def report_issue(signature) -> dict:
 
 
 @_command
-def findings_file(building_id, path, citydoctor=True, version="3.0") -> dict:
+def findings_file(building_id, path, citydoctor=False, version="3.0") -> dict:
     """Check one building and write its error file (``city-modeler-findings/1`` JSON at ``path``): every finding with
     what it means, where it is, and whether a repair button fixes it (``auto``) or it waits for a person or an agent
-    (``operator``). Changes nothing in the scene."""
+    (``operator``). ``citydoctor``: see ``validate``. Changes nothing in the scene."""
     import json
     import os
     from . import finding_catalog
@@ -836,25 +839,70 @@ def merge_validation(checks: dict, cd: dict | None) -> dict:
     return out
 
 
+CITYDOCTOR_WAIT_S = 60  # Blender's window does not react meanwhile; the CityDoctor button runs in the background
+
+_written_files = None  # what ``_written`` exported, while ``reusing_exports`` is open
+
+
+@contextmanager
+def reusing_exports():
+    """Inside this block a check or repair reads the last temporary export of a building again as long as nothing on
+    the building changed (``commit_citydb.fingerprint``). One operator's run at most: visibility, export settings and
+    scene origin are not compared."""
+    global _written_files
+    outer = _written_files
+    if outer is None:
+        _written_files = []
+    try:
+        yield
+    finally:
+        _written_files = outer
+
+
+def _written(gml_ids, version, only=True) -> dict:
+    """A temporary CityGML file of these buildings (none: the scene): ``{"path", "res": the export's result, "state":
+    geometry_checks.read_buildings once asked for}``. ``only=False``: the file may hold other buildings too."""
+    import os
+    import tempfile
+    from ..ops.commit_citydb import fingerprint
+    from .export_scope import top_level_feature_objects
+    from .object_helpers import children_map
+    ids = set(_export_ids(gml_ids))
+    now = {}
+    if ids and _written_files is not None:
+        bpy.context.view_layer.update()  # a new object's world matrix is part of the fingerprint
+        roots, kids = top_level_feature_objects(bpy.context.scene), children_map()
+        now = {g: fingerprint(roots[g], kids=kids) for g in ids if g in roots}
+        for f in reversed(_written_files):
+            if f["version"] == version and (ids == set(f["prints"]) if only else ids <= set(f["prints"])) \
+                    and all(now.get(g) == f["prints"][g] for g in ids):
+                return f
+    path = os.path.join(tempfile.mkdtemp(prefix="cgml_validate_"), "validate.gml")
+    res = export.__wrapped__(path, version, scope="IDS" if ids else "SCENE", gml_ids=sorted(ids), xsd=True)
+    f = {"path": path, "res": res, "version": version, "prints": now}
+    if now:
+        _written_files.append(f)
+    return f
+
+
 @_command
+@busy("Checking geometry")
 def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_PLANAR_TOL) -> dict:
     """Export the buildings (all when ``building_ids`` is empty) to a temporary file and check what
     was written: closed shell (open edges, T-junctions), ring self-intersection, non-planar polygons,
-    fillings without a hole; with ``citydoctor`` also run CityDoctor when it is set up. Changes
+    fillings without a hole; with ``citydoctor`` also run CityDoctor when it is set up (Blender does not react
+    meanwhile, at most ``CITYDOCTOR_WAIT_S``: ask for it only when its answer is needed). Changes
     nothing in the scene. ``buildings``: ``{gml_id: {"checks": {code: n}, "details", "closed",
     "citydoctor": {code: n} | None}}``; ``advice``: ``{code: what it means, the repair code / button, what to do by
     hand}`` for every code found (``finding_catalog.json``)."""
     import json
-    import os
-    import tempfile
     from . import citydoctor as cdr
     from . import geometry_checks
     ids = _ids(building_ids)
     asked = [_building(gid, parts=True) for gid in ids]
     tolerance = _number("tolerance", tolerance, positive=True)
-    tmp = tempfile.mkdtemp(prefix="cgml_validate_")
-    path = os.path.join(tmp, "validate.gml")
-    res = export.__wrapped__(path, version, scope="IDS" if ids else "SCENE", gml_ids=_export_ids(ids), xsd=True)
+    written = _written(ids, version)
+    path, res = written["path"], written["res"]
     checks = geometry_checks.add_left_out(geometry_checks.check_file(path, tolerance),
                                           res["export"].get("geometry_skipped"))
     warnings, cd = [], None
@@ -865,7 +913,8 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
                             "add-on's own checks ran")
         else:
             try:
-                cd = cdr.parse_report(cdr.run(validator, path))
+                with busy(f"CityDoctor is checking (at most {CITYDOCTOR_WAIT_S} s)"):
+                    cd = cdr.parse_report(cdr.run(validator, path, timeout=CITYDOCTOR_WAIT_S))
             except Exception as e:  # noqa: BLE001 - Java / report problems are a warning, the checks stand
                 warnings.append(f"CityDoctor failed: {e}")
     if any(o.get("cgml3_feature") == "BuildingPart" for o in asked):  # the file holds the whole Building
@@ -920,12 +969,11 @@ def _count(code, shells, tolerance, angle_deg, installations=()):
 
 def _closure_state(gid_by_owner, version):
     """Export the given buildings to a temp file and read them back: ``{gml_id: building dict}``."""
-    import os
-    import tempfile
     from . import geometry_checks
-    path = os.path.join(tempfile.mkdtemp(prefix="cgml_close_"), "close.gml")
-    export.__wrapped__(path, version, scope="IDS", gml_ids=_export_ids(gid_by_owner), xsd=False)
-    return geometry_checks.read_buildings(path)
+    f = _written(gid_by_owner, version, only=False)
+    if "state" not in f:
+        f["state"] = geometry_checks.read_buildings(f["path"])
+    return f["state"]
 
 
 def _close_shell(root, shells, version):
@@ -1007,6 +1055,8 @@ def _redraw(root, shells, version):
 
 
 @_command
+@busy("Repairing")
+@reusing_exports()
 def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, version="3.0") -> dict:
     """Repair one CityDoctor error class on a building, only when asked. ``code``:
     GE_P_NON_PLANAR (flatten polygons), SE_BS_UNFRAGMENTED (split a surface whose polygons point
@@ -1744,6 +1794,8 @@ def _sha256(path):
 
 
 @_command
+@busy("Repairing")
+@reusing_exports()
 def request_targeted_repair(building_id, repair_code, approval=None, finding_code=None, citydoctor=False,
                             version="3.0", evidence_dir=None, protect_roofs=True, note="", mode="manual",
                             workdir=None, source_path=None, roof_policy=None) -> dict:
@@ -1908,6 +1960,8 @@ def _findings_codes(res) -> list:
 
 
 @_command
+@busy("Repairing")
+@reusing_exports()
 def autonomous_repair_building(building_id, workdir, citydoctor=False, version="3.0", source_path=None) -> dict:
     """The unattended loop for one building, without any dialog: check -> for each finding the knowledge base's
     first repair that is allowed unattended (each procedure at most once) -> ``request_targeted_repair(mode=
@@ -1988,6 +2042,7 @@ def _review_item(attempt_id):
 
 
 @_command
+@busy("Reviewing the repair")
 def review_repair(attempt_id, decision, approval=None, note="", restore=True) -> dict:
     """A person's decision on a finished attempt (``NEEDS_HUMAN_REVIEW``): ``accept`` -> ``HUMAN_APPROVED``,
     ``reject`` -> ``HUMAN_REJECTED`` (with ``restore`` the building in the scene goes back to ``before.gml``).
@@ -2015,6 +2070,7 @@ def review_repair(attempt_id, decision, approval=None, note="", restore=True) ->
 
 
 @_command
+@busy("Restoring the earlier version")
 def restore_repair_version(attempt_id, approval=None) -> dict:
     """Put the building of an attempt back to its ``before.gml`` (the snapshot written before the repair): the
     building's objects in the scene are replaced by City Modeler's import of that file. Needs the review dialog's

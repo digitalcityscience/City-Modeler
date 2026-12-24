@@ -17,11 +17,6 @@ from typing import Any, Literal
 
 from ..shared.citygml_sniff import version_from_root
 
-try:
-    from lxml import etree
-except ImportError:
-    import xml.etree.ElementTree as etree
-
 
 def _get_namespace_map(root: Any) -> dict:
     """Return namespace URI map for lxml and stdlib ElementTree elements."""

@@ -323,6 +323,22 @@ def review_queue(building_id=None, state=None) -> list:
     return sorted(out, key=lambda it: it["history"][0]["time"], reverse=True)
 
 
+_review_cache: dict = {"key": None, "items": []}
+
+
+def review_queue_shown() -> list:
+    """``review_queue()`` for the panels: read again only when the file changed. Do not change the items."""
+    path = review_path()
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (path, None, None)
+    if _review_cache["key"] != key:
+        _review_cache.update(items=review_queue(), key=key)
+    return _review_cache["items"]
+
+
 def review_todo(items, in_scene) -> tuple:
     """What a person has to decide now, from ``review_queue()`` (newest first) and the gml_ids in the scene.
 

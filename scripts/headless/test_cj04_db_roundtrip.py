@@ -154,7 +154,6 @@ def roots():
 
 def kinds():
     cc = mod("ops.commit_citydb")
-    cc._cache.clear()
     return {c.objectid: c.kind for c in cc.scan(bpy.context)[1]}
 
 
@@ -179,7 +178,6 @@ def commit_dialog(schema, label, expect):
     checked in the live Blender.)"""
     cc, ch = mod("ops.commit_citydb"), mod("citydb.changes")
     before = checksum(schema)
-    cc._cache.clear()
     todo = ch.pending(cc.scan(bpy.context)[1])
     check(f"{label}: the dialog lists {expect}", {c.objectid: c.kind for c in todo} == expect, str(todo))
     items = bpy.context.window_manager.cgml3_db_commit_items

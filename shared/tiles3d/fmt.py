@@ -25,15 +25,9 @@ from urllib.parse import urljoin, urlparse
 
 import numpy as np
 
+from .net import Unsupported
+
 # -------------------------------------------------------------------- errors / notes
-
-
-class Unsupported(Exception):
-    """A structure or format this reader does not handle; ``code`` is stable for reports/tests."""
-
-    def __init__(self, code: str, detail: str = ""):
-        super().__init__(f"{code}: {detail}" if detail else code)
-        self.code, self.detail = code, detail
 
 
 @dataclass

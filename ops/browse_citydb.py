@@ -1244,6 +1244,8 @@ def register():
 
 
 def unregister():
+    from .citydb_cli import stop_running
+    stop_running()   # also runs when Blender quits
     for name in ("cgml3_db_find_text", "cgml3_db_type_filter"):
         try:
             delattr(bpy.types.WindowManager, name)

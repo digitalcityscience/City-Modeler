@@ -1,5 +1,7 @@
 """Reload Extension really loads the code on disk, and the Open tab says which code runs.
 
+Heavy third-party packages must not load with the add-on (numpy alone costs 0.6 s at every Blender start).
+
 A loaded module's file is touched (content unchanged): the panel must say a file changed; after
 ``reload_from_disk()`` the module is a new object, the code id is the same ("no change"), the warning is gone and
 the operators are registered again. The file's mtime is put back.
@@ -42,10 +44,16 @@ def panel_text(addon):
     return " | ".join(lay.text)
 
 
+HEAVY = ("numpy", "lxml", "pyproj", "psycopg", "keyring", "cgml_cjval")
+
+
 def main():
+    before = [m for m in HEAVY if m in sys.modules]
     ok, addon = ensure_addon_enabled()
     if not ok:
         raise SystemExit(addon)
+    loaded = [m for m in HEAVY if m in sys.modules]
+    check("numpy and other heavy packages not imported by register()", not loaded, f"{loaded}, before: {before}")
     cf = sys.modules[addon + ".common.code_freshness"]
     st = cf.state()
     check("register() recorded the loaded code", len(st["id"]) == 8 and st["modules"] > 100, str(st))

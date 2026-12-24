@@ -26,8 +26,10 @@ from ..shared import cityjson_writer as cw
 from ..shared import cjval
 from ..shared import export_scope
 from ..shared import georef as gr
+from ..shared.busy import busy
 from ..shared.citygml_reader import read_document
 from ..shared.cityjson_reader import CityJSONError
+from ..shared.object_helpers import children_map
 
 REFUSE_SOURCE = ("{name} is the CityJSON file this scene was opened from: buildings and LoDs that were "
                  "not loaded would be lost. Use \"Save into Source File\" in the Save tab to write the changes "
@@ -114,6 +116,7 @@ def _scene_crs() -> str:
     return f"{crs} {z}" if z and z not in crs else crs
 
 
+@busy("Exporting CityJSON")
 def export_file(context, path, scope="SCENE", gml_ids=(), seq=False, precision=3, report=None) -> dict:
     """Write ``scope`` of the scene to ``path`` as CityJSON 2.0 (``seq``: CityJSONSeq). Returns the
     export record (also in ``scene["cgml_last_export"]``). Raises ``ValueError`` when refused (the
@@ -165,13 +168,13 @@ def source_changes(context, path) -> dict:
     surface deleted) is deleted; an unloaded one is no longer in the loaded set, so it is not."""
     from ..citydb.changes import CHANGED, DELETED, NEW, SYNCED, classify
     from .browse_gml import SOURCE_KIND_PROP
-    from .commit_citydb import cityjson_fingerprint, is_shell
+    from .commit_citydb import _CJ_SKIP_KEYS, fingerprint, is_shell
     srcs = co.sources(gr.world())
     key = co._key(path)
     loaded = dict((srcs.get(key) or {}).get("loaded") or {})
     scene = context.scene
     types = export_scope.top_level_features(scene)
-    feats, ids, not_written = {}, dict(loaded), []
+    feats, ids, not_written, kids = {}, dict(loaded), [], children_map()
     for gid, obj in export_scope.top_level_feature_objects(scene).items():
         src = obj.get(co.SOURCE_PROP)
         mine = bool(src) and co._key(str(src)) == key
@@ -185,9 +188,9 @@ def source_changes(context, path) -> dict:
                 continue
         elif gid not in loaded:
             loaded[gid] = str(obj.get("cgml3_cityjson_id") or gid)
-        if is_shell(obj):
+        if is_shell(obj, kids):
             continue    # every surface deleted: a deleted building (as B84)
-        feats[gid] = (obj.name, mine and obj.get(co.FINGERPRINT_PROP) == cityjson_fingerprint(obj))
+        feats[gid] = (obj.name, mine and obj.get(co.FINGERPRINT_PROP) == fingerprint(obj, _CJ_SKIP_KEYS, kids))
         ids[gid] = str(obj.get("cgml3_cityjson_id") or gid)
     out = {k: [] for k in ("changed", "new", "deleted", "same")}
     names = {NEW: "new", CHANGED: "changed", DELETED: "deleted", SYNCED: "same"}
@@ -216,14 +219,8 @@ def _source_record(path, ch, mrep, wrep, dry_run) -> dict:
     lost = (mrep or {}).get("lost") or {}
     if lost:
         notes.append("lost on the changed buildings: " + ", ".join(f"{n} {k}" for k, n in sorted(lost.items())))
-    if ch["not_written"]:
-        notes.append(f"{len(ch['not_written'])} new building(s) not written: the scene has several CityJSON "
-                     "sources (export them to their own file): " + ", ".join(ch["not_written"][:5]))
-    notes += cw.loss_notes(wrep)
-    if ch.get("other"):
-        notes.append(f"{ch['other']} road / railway / square / city furniture object(s) of the scene are not "
-                     "saved into the source file (buildings only): use Export for them")
-    written =lists["changed"] + lists["new"]
+    notes += _scene_notes(ch) + cw.loss_notes(wrep)
+    written = lists["changed"] + lists["new"]
     return {"path": path, "format": "CityJSON (source)", "version": f"{(mrep or {}).get('format', 'CityJSON')} 2.0",
             "scope": "SOURCE", "target": "file", "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "written": written, "written_count": len(written), "skipped": ch["not_written"],
@@ -236,22 +233,40 @@ def _source_record(path, ch, mrep, wrep, dry_run) -> dict:
             "self_check": "passed" if mrep else "not run", "cjval": cjval.NOT_RUN}
 
 
-def save_source(context, path, dry_run=False, report=None) -> dict:
-    """Write the scene's changed, new and deleted buildings into the CityJSON file ``path`` they were
-    opened from (``shared/cityjson_merge``); everything else in the file stays as it is. ``dry_run``:
-    the record only, nothing written. Raises ``ValueError`` / ``CityJSONError``; the file is unchanged then."""
-    from ..shared import cityjson_merge as cm
-    from .commit_citydb import cityjson_fingerprint, remove_shells
-    path = os.path.abspath(path)
+def _source_entry(path) -> dict:
+    """What the scene remembers about the CityJSON file it was opened from; ``ValueError`` when it cannot be saved."""
     name = os.path.basename(path)
-    world = gr.world()
-    entry = co.sources(world).get(co._key(path))
+    entry = co.sources(gr.world()).get(co._key(path))
     if entry is None:
         raise ValueError(f"{name} is not a CityJSON file this scene was opened from")
     if not os.path.isfile(path):
         raise ValueError(f"{name} no longer exists: export the scene to a file instead")
     if not entry.get("stat"):
         raise ValueError(f"{name} was opened before save into the source existed: open it again")
+    return entry
+
+
+def _scene_notes(ch) -> list:
+    """What of the scene does not go into the source file."""
+    notes = []
+    if ch["not_written"]:
+        notes.append(f"{len(ch['not_written'])} new building(s) not written: the scene has several CityJSON "
+                     "sources (export them to their own file): " + ", ".join(ch["not_written"][:5]))
+    if ch.get("other"):
+        notes.append(f"{ch['other']} road / railway / square / city furniture object(s) of the scene are not "
+                     "saved into the source file (buildings only): use Export for them")
+    return notes
+
+
+@busy("Saving into the source file")
+def save_source(context, path, dry_run=False, report=None) -> dict:
+    """Write the scene's changed, new and deleted buildings into the CityJSON file ``path`` they were
+    opened from (``shared/cityjson_merge``); everything else in the file stays as it is. ``dry_run``:
+    the record only, nothing written. Raises ``ValueError`` / ``CityJSONError``; the file is unchanged then."""
+    from ..shared import cityjson_merge as cm
+    from .commit_citydb import _CJ_SKIP_KEYS, fingerprint, remove_shells
+    path = os.path.abspath(path)
+    world, entry = gr.world(), _source_entry(path)
     ch = source_changes(context, path)
     write_ids = ch["changed"] + ch["new"]
     if not (write_ids or ch["deleted"]):
@@ -286,23 +301,31 @@ def save_source(context, path, dry_run=False, report=None) -> dict:
         # the file now holds the scene's version: stamp it, track the new and deleted
         rec.update(cjval.check_file(path))
         context.view_layer.update()
-        objs = export_scope.top_level_feature_objects(context.scene)
+        objs, kids = export_scope.top_level_feature_objects(context.scene), children_map()
         for gid in write_ids:
             objs[gid][co.SOURCE_PROP] = path
-            objs[gid][co.FINGERPRINT_PROP] = cityjson_fingerprint(objs[gid])
+            objs[gid][co.FINGERPRINT_PROP] = fingerprint(objs[gid], _CJ_SKIP_KEYS, kids)
         co.track_loaded(world, path, add={g: cj[g] for g in write_ids}, remove=ch["deleted"], stat=mrep["stat"])
         remove_shells(context.scene, ch["deleted"])
         context.scene[export_scope.LAST_EXPORT_KEY] = json.dumps(rec)
     return rec
 
 
-_PREVIEW = {}   # path -> dry-run record shown in the confirmation dialog
+_PREVIEW = {}   # path -> lines of the confirmation dialog
 
 
-def source_dialog_lines(rec) -> list:
-    left_out = rec.get("geometry_skipped")
-    return ([f"File: {rec['path']}"] + rec["notes"] + ([export_scope.skipped_text(left_out)] if left_out else [])
-            + ["Checked before writing (self-check, temporary file); cjval checks the file after saving"])
+def source_dialog_lines(context, path) -> list:
+    """What saving will change, from the change list alone (no export): losses are known, and listed in the Save tab,
+    after saving."""
+    path = os.path.abspath(path)
+    _source_entry(path)
+    ch = source_changes(context, path)
+    n = {k: len(ch[k]) for k in ("changed", "new", "deleted", "same")}
+    return [f"File: {path}",
+            "{changed} changed, {new} new, {deleted} deleted, {same} unchanged building(s)".format(**n)
+            if n["changed"] + n["new"] + n["deleted"] else "No changes: the file will not be touched",
+            *_scene_notes(ch), "Everything else in the file stays as it is; the file is checked before it is replaced",
+            "Anything that could not be kept is listed in the Save tab afterwards"]
 
 
 class CGML3_OT_SaveCityJSONSource(Operator):
@@ -332,7 +355,7 @@ class CGML3_OT_SaveCityJSONSource(Operator):
         from ..ui import export_result
         self.asked = True
         try:
-            _PREVIEW[path] = save_source(ctx, path, dry_run=True)
+            _PREVIEW[path] = source_dialog_lines(ctx, path)
         except (ValueError, CityJSONError) as e:
             return export_result.failed(self, ctx.scene, path, str(e), "Save into source")
         self.filepath = path
@@ -340,9 +363,8 @@ class CGML3_OT_SaveCityJSONSource(Operator):
                                                       confirm_text="Save")
 
     def draw(self, ctx):
-        rec = _PREVIEW.get(self.filepath)
         col = self.layout.column(align=True)
-        for line in source_dialog_lines(rec) if rec else [self.filepath]:
+        for line in _PREVIEW.get(self.filepath) or [self.filepath]:
             col.label(text=line)
 
     def execute(self, ctx):

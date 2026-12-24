@@ -14,6 +14,7 @@ import re
 
 import bpy
 from ..shared import georef as gr
+from ..shared.authoring_core.blender.registry import scene_fact
 
 ROOT_ID = "VCS3DCITYDB_PT_header"
 
@@ -27,8 +28,12 @@ def scene_epsg(scene):
 
 
 def top_level_feature_count(scene) -> int:
-    return sum(1 for o in scene.objects
-               if o.get("cgml3_feature") and (o.parent is None or not o.parent.get("cgml3_feature")))
+    n = 0
+    for o in scene.objects:
+        parent = o.parent  # first: it rules out most objects
+        if (parent is None or not parent.get("cgml3_feature")) and o.get("cgml3_feature"):
+            n += 1
+    return n
 
 
 TABS = (("OPEN", "Open", "Get buildings from a file or 3DCityDB"),
@@ -146,7 +151,7 @@ class VCS3DCityDB_PT_HeaderPanel(bpy.types.Panel):
         if copy_panel_hidden(context):  # the title normally sits in the active-tool panel, which is hidden now
             _draw_title(self.layout)
         col = self.layout.column(align=True)
-        n = top_level_feature_count(context.scene)
+        n = scene_fact(context, "feature count", lambda: top_level_feature_count(context.scene))
         epsg = scene_epsg(context.scene)
         parts = [f"{n} city object{'s' if n != 1 else ''}" if n else "Nothing open yet"]
         if epsg or n:

@@ -16,10 +16,6 @@ import math
 import os
 from dataclasses import asdict, dataclass, replace
 
-import numpy as np
-
-from .fmt import GeoRect
-
 HEIGHT_AS_DELIVERED = "AS_DELIVERED"
 HEIGHT_ELLIPSOIDAL = "ELLIPSOIDAL"
 HEIGHT_TO_VERTICAL = "ELLIPSOIDAL_TO_VERTICAL"
@@ -159,7 +155,9 @@ class Placement:
             self._z_from_h = True
         self._to_geo_2d = Transformer.from_crs(horizontal, cfg.geographic_crs, always_xy=True)
 
-    def ecef_to_scene(self, p: np.ndarray) -> np.ndarray:
+    def ecef_to_scene(self, p):
+        """``p``: (N, 3) float64 array; returns the same shape."""
+        import numpy as np   # not at module level: this module loads at Blender start, numpy costs 0.6 s
         lon, lat, h = self._to_geo.transform(p[:, 0], p[:, 1], p[:, 2])
         if self._z_from_h:
             x, y = self._to_scene.transform(lon, lat)
@@ -171,8 +169,9 @@ class Placement:
             raise ValueError("coordinates could not be transformed into the scene CRS")
         return out
 
-    def aoi_rect(self, xmin: float, ymin: float, xmax: float, ymax: float) -> GeoRect:
-        """The scene-CRS rectangle as a geographic rectangle in radians (edges densified)."""
+    def aoi_rect(self, xmin: float, ymin: float, xmax: float, ymax: float):
+        """The scene-CRS rectangle as a ``fmt.GeoRect`` in radians (edges densified)."""
+        from .fmt import GeoRect
         w, s, e, n = self._to_geo_2d.transform_bounds(xmin, ymin, xmax, ymax, densify_pts=21)
         return GeoRect(math.radians(w), math.radians(s), math.radians(e), math.radians(n))
 
@@ -196,6 +195,7 @@ def check_mesh(vertices, triangles, tolerance: float = 0.01) -> dict:
     """The add-on's own CityGML geometry checks (``shared.geometry_checks``) on a plain mesh:
     every face as one polygon of one surface, so the result says open shell / self-intersection /
     non-planar faces the same way the export check does. ``vertices`` in scene coordinates."""
+    import numpy as np
     from .. import geometry_checks as gc
     v = np.asarray(vertices, float)
     polys = [{"id": f"f{i}", "exterior": [tuple(v[j]) for j in face], "interiors": []}

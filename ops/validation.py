@@ -14,6 +14,7 @@ import bpy
 from bpy.types import Operator
 
 from ..common import background_job
+from ..shared.busy import busy, progress
 from ..shared.ring_opening_sync import building_ancestor
 from .planarity import in_object_mode
 
@@ -30,11 +31,16 @@ def _building_ids(context):
     return sorted(str(r.get("gml_id")) for r in roots if r is not None and r.get("gml_id"))
 
 
-def scope_ids(context):
-    """gml:ids a check or repair works on: the selected Buildings, else every Building of the scene."""
+def scope_ids(context, fresh=False):
+    """gml:ids a check or repair works on: the selected Buildings, else every Building of the scene. Panels draw a
+    value kept until the scene changes; an operator asks for a ``fresh`` one."""
     from ..shared.export_scope import top_level_features
-    return _building_ids(context) or [g for g, t in top_level_features(context.scene).items()
-                                      if t in ("Building", "BuildingPart")]
+    from .commit_citydb import features_shown
+    ids = _building_ids(context)
+    if ids:
+        return ids
+    tops = top_level_features(context.scene).items() if fresh else features_shown(context).values()
+    return [g for g, t in tops if t in ("Building", "BuildingPart")]
 
 
 def ask_first(op, context, event, n, name, unsafe="", noun="building"):
@@ -93,7 +99,7 @@ class CGML_OT_check_geometry(Operator):
 
     def execute(self, context):
         from ..shared import agent_api
-        with in_object_mode(context):
+        with in_object_mode(context), busy("Checking geometry"):
             res = agent_api.validate(_building_ids(context) or None, _version(context))
         if not res["ok"]:
             self.report({'ERROR'}, f"{res['error_code']}: {res['message']}")
@@ -125,7 +131,7 @@ class CGML_OT_citydoctor_validate(Operator):
         validator = agent_api.citydoctor_validator()
         ids = _building_ids(context)
         path = os.path.join(tempfile.mkdtemp(prefix="cgml_citydoctor_"), "validate.gml")
-        with in_object_mode(context):
+        with in_object_mode(context), busy("Exporting for CityDoctor"):
             res = agent_api.export(path, _version(context), scope="IDS" if ids else "SCENE", gml_ids=ids,
                                    xsd=False)
         if not res["ok"]:
@@ -236,18 +242,20 @@ class CGML_OT_repair_geometry(Operator):
         unsafe = "This repair is NOT SAFE: it can break surfaces that are correct now." \
             if self.code in ('SE_BS_UNFRAGMENTED', 'CGML_FILLING_RELINK') else ""  # as in finding_catalog.json
         items = bpy.ops.cgml.repair_geometry.get_rna_type().properties["code"].enum_items
-        return ask_first(self, context, event, len(scope_ids(context)), items[self.code].name, unsafe)
+        return ask_first(self, context, event, len(scope_ids(context, fresh=True)), items[self.code].name, unsafe)
 
     def execute(self, context):
-        with in_object_mode(context):
+        from ..shared.agent_api import reusing_exports
+        with in_object_mode(context), busy("Repairing"), reusing_exports():
             return self.run(context)
 
     def run(self, context):
         from ..shared import agent_api
-        ids, checked = scope_ids(context), last_checked(context.scene)
+        ids, checked = scope_ids(context, fresh=True), last_checked(context.scene)
         before = after = 0
         notes = []
-        for gid in ids:
+        for i, gid in enumerate(ids, 1):
+            progress(i, len(ids), f"Repairing {i} of {len(ids)} buildings")
             res = agent_api.repair(gid, self.code)
             if not res["ok"]:
                 _refused(self, res, f"{gid}: ")
@@ -277,26 +285,39 @@ class CGML_OT_repair_all(Operator):
     ORDER = ("GE_REDRAW", "GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "CGML_FILLING_RELINK", "GE_S_NOT_CLOSED_FILL")
 
     def invoke(self, context, event):
-        return ask_first(self, context, event, len(scope_ids(context)), self.bl_label, "This runs repairs that are NOT SAFE.")
+        return ask_first(self, context, event, len(scope_ids(context, fresh=True)), self.bl_label, "This runs repairs that are NOT SAFE.")
 
     def execute(self, context):
-        with in_object_mode(context):
+        from ..shared.agent_api import reusing_exports
+        with in_object_mode(context), busy("Repairing"), reusing_exports():
             return self.run(context)
 
     def run(self, context):
         from ..shared import agent_api
-        ids = scope_ids(context)
-        done, failed = {}, []
-        for gid in ids:
-            for code in self.ORDER:
-                res = agent_api.repair(gid, code, version=_version(context))
+        ids = scope_ids(context, fresh=True)
+        done, failed, version = {}, [], _version(context)
+
+        def repair(gid, codes):
+            for code in codes:
+                res = agent_api.repair(gid, code, version=version)
                 if not res["ok"]:
                     adv = res.get("advice") or {}
                     failed.append(f"{gid} {code}: {res['error_code']} {res['message']}"
                                   + (f" -- {adv['do']}" if adv else ""))
                     continue
                 done[code] = done.get(code, 0) + max(0, res["before"] - res["after"])
-        again = agent_api.validate(ids, _version(context))  # also refreshes the findings list
+
+        # The repairs that close a shell read an export of the building. One file with every building (validate) serves
+        # all those that did not change since: before the loop, before the closing pass, and as the check at the end.
+        if len(ids) > 1:
+            agent_api.validate(ids, version)
+        for i, gid in enumerate(ids, 1):
+            progress(i, len(ids), f"Repairing {i} of {len(ids)} buildings")
+            repair(gid, self.ORDER[:-1])
+        agent_api.validate(ids, version)
+        for gid in ids:
+            repair(gid, self.ORDER[-1:])
+        again = agent_api.validate(ids, version)  # also refreshes the findings list
         left = sum(len(b["checks"]) for b in again.get("buildings", {}).values()) if again.get("ok") else -1
         text = ", ".join(f"{c}: {n} fixed" for c, n in done.items())
         if failed:
@@ -361,11 +382,11 @@ def verdict(scene) -> tuple:
 
 def save_verdict(context) -> tuple:
     """``(text, icon)`` of the last check for the Save tab; says so when it covered only some buildings."""
-    from ..shared.export_scope import top_level_features
+    from .commit_citydb import features_shown
     rows, n = last_rows(context.scene), _rows_cache["checked"]
     if rows is None or not n:
         return "not checked", 'INFO'
-    total = sum(t == "Building" for t in top_level_features(context.scene).values())
+    total = sum(t == "Building" for _gid, t in features_shown(context).values())
     part = f", {n} of {total} checked" if n < total else ""
     if not rows:
         return "no findings" + part, 'CHECKMARK'
@@ -845,13 +866,14 @@ class CGML_OT_fix_finding(Operator):
             return {'CANCELLED'}
         row = rows[self.index]
         checked = last_checked(context.scene)
-        token = agent_api._grant_approval(row["building"], FIXES[row["code"]], "Fix Finding dialog")
-        res = agent_api.request_targeted_repair(row["building"], FIXES[row["code"]], finding_code=row["code"],
-                                                approval=token, version=_version(context))
-        if not res["ok"]:
-            _refused(self, res)
-            return {'CANCELLED'}
-        again = check_again(context, checked) or agent_api.validate([row["building"]], _version(context))
+        with busy("Repairing"), agent_api.reusing_exports():
+            token = agent_api._grant_approval(row["building"], FIXES[row["code"]], "Fix Finding dialog")
+            res = agent_api.request_targeted_repair(row["building"], FIXES[row["code"]], finding_code=row["code"],
+                                                    approval=token, version=_version(context))
+            if not res["ok"]:
+                _refused(self, res)
+                return {'CANCELLED'}
+            again = check_again(context, checked) or agent_api.validate([row["building"]], _version(context))
         left = sum(len(b["checks"]) for b in again.get("buildings", {}).values())
         rr = res["evidence"].get("repair_result") or {}
         self.report({'WARNING'} if rr.get("after") or left else {'INFO'},

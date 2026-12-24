@@ -15,7 +15,7 @@ from ....shared.semantic_appearance import (
 )
 import os
 import re
-from ..v3.materials import (_apply_diffuse_color_fallback, _apply_surface_semantics, _apply_x3d_optics, _compact_material_id, _interior_material_prefix, _normalize_epsg, _normalize_rgba, _probe_texture_image)  # identical to the 2.0 copy
+from ..v3.materials import (_apply_diffuse_color_fallback, _apply_surface_semantics, _apply_x3d_optics, _compact_material_id, _interior_material_prefix, _normalize_epsg, _normalize_rgba, _probe_texture_image, index_materials)  # identical to the 2.0 copy
 
 # materials.py
 
@@ -152,12 +152,12 @@ def _palette_semantic_type(surface_type: str, installation_semantic_type: str | 
 
 
 
-def get_or_create_material_by_name(name: str, texfile: str | None, color=None):
+def get_or_create_material_by_name(name: str, texfile: str | None, color, by_name: dict):
     rgba = _normalize_rgba(color)
 
     # Bei Import: Name ist Identität (keine Property-Deduplizierung).
-    if name and name in bpy.data.materials:
-        mat = bpy.data.materials[name]
+    if name and name in by_name:   # not bpy.data.materials: its lookup walks the whole list
+        mat = by_name[name]
         # Only set up nodes if texture or color is explicitly provided
         if texfile or color:
             try:
@@ -167,6 +167,7 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color=None):
         return mat
 
     mat = bpy.data.materials.new(name=name or "ring_unknown")
+    by_name[mat.name] = mat
 
     # PERFORMANCE: Only create full node tree when textures or custom colors are used.
     # For default-colored materials (no texture, no color), skip the expensive node tree
@@ -296,7 +297,10 @@ def apply_materials_uvs(
     installation_semantic_type=None,  # appearance ticket 06: resolved Balcony/Chimney/generic subtype for this object, if it is a Building/IntBuildingInstallation
     installation_unknown_subtype=False,  # appearance ticket 06: True if the above subtype is an unresolved installation value (diagnostics only)
     import_appearance_enabled=True,  # appearance ticket 06: forces semantic fallback (diagnostics: fallback_reason="disabled") when False
+    materials_by_name=None,  # {name: material}, kept up to date here; the caller of many features builds it once
 ):
+    if materials_by_name is None:
+        materials_by_name = index_materials()
     ptex_by_poly = ptex_by_poly or {}
     surface_attrs_by_poly = surface_attrs_by_poly or {}
     surface_id_by_poly = surface_id_by_poly or {}
@@ -570,7 +574,7 @@ def apply_materials_uvs(
             effective_texfile = texfile
             effective_color = None
 
-        mat = get_or_create_material_by_name(mat_name, effective_texfile, effective_color)
+        mat = get_or_create_material_by_name(mat_name, effective_texfile, effective_color, materials_by_name)
         _apply_x3d_optics(mat, effective_color)
         f.material_index = ensure_material_slot(obj, mat)
 
@@ -734,7 +738,7 @@ def apply_materials_uvs(
                     tex_src = (ptex_poly.get("image") or poly_to_image.get(poly_id))
                     if tex_src:
                         texfile = _resolve_image_path(gml_path, tex_src)
-                        mat = get_or_create_material_by_name(f"{poly_id}", texfile, color if not texfile else None)
+                        mat = get_or_create_material_by_name(f"{poly_id}", texfile, color if not texfile else None, materials_by_name)
                         f.material_index = ensure_material_slot(obj, mat)
                 # Nur thematische Interior-Surfaces kennzeichnen, nicht gml:interior (Hole-Ringe).
                 _register_interior_face(is_exterior, loops, uv_layer, mat)

@@ -146,6 +146,7 @@ class GeoTransformer:
         self.src = CRS.from_user_input(src)
         self.tgt = CRS.from_user_input(tgt)
         self._tr = Transformer.from_crs(self.src, self.tgt, always_xy=True)
+        self._origin_tgt = {}  # the writers ask per ring, nearly always with the same scene origin
 
     def transform_points_abs(self, xyz_abs: np.ndarray) -> np.ndarray:
         x = xyz_abs[:, 0]; y = xyz_abs[:, 1]; z = xyz_abs[:, 2]
@@ -162,6 +163,9 @@ class GeoTransformer:
         origin_src_arr = np.asarray(origin_src, dtype=np.float64).reshape(1, 3)
         xyz_abs_src = xyz_local.astype(np.float64) + origin_src_arr
         xyz_abs_tgt = self.transform_points_abs(xyz_abs_src)
-        origin_tgt = self.transform_points_abs(origin_src_arr)[0]
+        key = tuple(origin_src_arr[0])
+        origin_tgt = self._origin_tgt.get(key)
+        if origin_tgt is None:
+            origin_tgt = self._origin_tgt[key] = self.transform_points_abs(origin_src_arr)[0]
         xyz_local_tgt = xyz_abs_tgt - origin_tgt
         return xyz_local_tgt, (float(origin_tgt[0]), float(origin_tgt[1]), float(origin_tgt[2]))

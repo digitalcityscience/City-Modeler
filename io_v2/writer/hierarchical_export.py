@@ -18,7 +18,7 @@ from typing import List
 import numpy as np
 import bpy
 from uuid import uuid4
-from ...shared.export_helpers import object_is_viewport_visible
+from ...shared.export_helpers import children_of, object_is_viewport_visible
 from .helpers import _envelope_elem, _extract_epsg, _read_world_crs
 
 
@@ -221,7 +221,7 @@ _FEATURE_METADATA_EXPORT_SKIP_PREFIXES = (
 
 def _copy_missing_feature_metadata_from_outer_shell(obj):
     try:
-        children = list(obj.children)
+        children = list(children_of(obj))
     except Exception:
         return
 
@@ -307,7 +307,7 @@ def export_hierarchical_building(
         return False
     
     # Building-Empty hat keine Geometrie, aber Children
-    if not obj.children:
+    if not children_of(obj):
         return False
     
     print(f"[DEBUG hierarchical export] Exporting hierarchical building: {obj.name}")
@@ -381,8 +381,8 @@ def export_hierarchical_building(
         },
     }
     _installation_map = _installation_maps.get(ns_prefix, {})
-    print(f"[DEBUG hierarchical export] Children of {obj.name}: {[(c.name, c.type, c.get('cgml3_feature'), c.get('structure_part')) for c in obj.children]}")
-    for child in obj.children:
+    print(f"[DEBUG hierarchical export] Children of {obj.name}: {[(c.name, c.type, c.get('cgml3_feature'), c.get('structure_part')) for c in children_of(obj)]}")
+    for child in children_of(obj):
         if not object_is_viewport_visible(child, context):
             continue
         if child.type != "MESH":
@@ -425,7 +425,7 @@ def export_hierarchical_building(
     # ============================================================================
     
     outer_shell_obj = None
-    for child in obj.children:
+    for child in children_of(obj):
         if not object_is_viewport_visible(child, context):
             continue
         if child.get("structure_part") == "outer_shell":
@@ -452,7 +452,7 @@ def export_hierarchical_building(
     # Phase 3: ROOMS als <bldg:interiorRoom>
     # ============================================================================
     
-    for child in obj.children:
+    for child in children_of(obj):
         if not object_is_viewport_visible(child, context):
             continue
         if child.get("structure_part") == "room":
@@ -486,7 +486,7 @@ def export_hierarchical_building(
     spec = part_specs.get(cgml_feature)
     if spec:
         ns_prefix, container_name, child_feature = spec
-        for child in obj.children:
+        for child in children_of(obj):
             if not object_is_viewport_visible(child, context):
                 continue
             if child.type != "EMPTY":
@@ -523,7 +523,7 @@ def export_hierarchical_building(
             )
 
     # 4b: Mesh-based parts (from "Assign Object Part" operator)
-    for child in obj.children:
+    for child in children_of(obj):
         if not object_is_viewport_visible(child, context):
             continue
         if child.type != "MESH":
@@ -680,7 +680,7 @@ def _export_room(
     
     # Room-Geometrie (Wände, Boden, Decke)
     room_geom_obj = None
-    for child in room_empty.children:
+    for child in children_of(room_empty):
         if not object_is_viewport_visible(child, context):
             continue
         if child.get("structure_part") == "room_geometry":
@@ -704,7 +704,7 @@ def _export_room(
     # Openings wurden bereits in _export_mesh_as_boundedbys exportiert
     
     # Furniture
-    for child in room_empty.children:
+    for child in children_of(room_empty):
         if not object_is_viewport_visible(child, context):
             continue
         if child.get("structure_part") == "furniture":
@@ -719,7 +719,7 @@ def _export_room(
             )
     
     # Installations
-    for child in room_empty.children:
+    for child in children_of(room_empty):
         if not object_is_viewport_visible(child, context):
             continue
         if child.get("structure_part") == "installation":
@@ -914,7 +914,7 @@ def _export_mesh_as_boundedbys(
     openings_by_surface_id = defaultdict(list)
     openings_by_surface_type = defaultdict(list)
     if room_empty:
-        for child in room_empty.children:
+        for child in children_of(room_empty):
             if not object_is_viewport_visible(child, context):
                 continue
             if child.get("structure_part") == "opening":

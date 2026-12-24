@@ -38,6 +38,7 @@ import traceback
 from typing import NamedTuple
 
 import bpy
+from bpy.app.handlers import persistent
 from bpy.props import EnumProperty, StringProperty
 from bpy.types import Operator
 
@@ -53,6 +54,7 @@ from ..shared.edit_exit_validation import (
     ring_key,
     snapshot_relevant_state,
 )
+from ..shared.object_helpers import breadth_first_descendants
 from ..shared.ring_opening_sync import (
     building_ancestor,
     check_ring_opening_sync,
@@ -242,10 +244,14 @@ def _process_mode_transitions() -> None:
     view_layer = getattr(bpy.context, "view_layer", None)
     if view_layer is None:
         return
+    # Edit Mode is always entered with its active object in it: nothing to see here without walking the scene.
+    active = view_layer.objects.active
+    if not _tracked_edit_objects and (active is None or active.mode != 'EDIT'):
+        return
 
     editing = {
         obj.name: obj for obj in view_layer.objects
-        if getattr(obj, "type", None) == "MESH" and obj.mode == 'EDIT'
+        if obj.mode == 'EDIT' and obj.type == 'MESH'
     }
     currently_editing = set(editing)
 
@@ -268,12 +274,19 @@ def _process_mode_transitions() -> None:
     _tracked_edit_objects.update(currently_editing)
 
 
+@persistent  # AB-16: opening a file must not switch the sync off
 def _on_depsgraph_update(scene, depsgraph):
     try:
         _process_mode_transitions()
     except Exception:
         # A bug here must never break the user's edit session or undo stack.
         traceback.print_exc()
+
+
+@persistent
+def _on_load_pre(*_args):
+    """Another file: a snapshot of this one must not be compared with an object of the same id there."""
+    reset_state()
 
 
 def reset_state() -> None:
@@ -365,14 +378,8 @@ def _building_and_parts(root):
     child subtree - each one is a separate ``check_ring_opening_sync`` unit
     (that function itself never descends into a nested Building/BuildingPart,
     matching what the exporter's own per-object guard checks)."""
-    found = [root]
-    stack = list(root.children)
-    while stack:
-        obj = stack.pop()
-        if str(obj.get("cgml3_feature") or "").strip() in ("Building", "BuildingPart"):
-            found.append(obj)
-        stack.extend(obj.children)
-    return found
+    return [root, *(o for o in breadth_first_descendants(root)
+                    if str(o.get("cgml3_feature") or "").strip() in ("Building", "BuildingPart"))]
 
 
 class CGML_OT_validate_building_openings(Operator):
@@ -461,11 +468,15 @@ def register():
     reset_state()
     if _on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_on_depsgraph_update)
+    if _on_load_pre not in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.append(_on_load_pre)
 
 
 def unregister():
     if _on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_on_depsgraph_update)
+    if _on_load_pre in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(_on_load_pre)
     reset_state()
 
 

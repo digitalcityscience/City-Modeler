@@ -69,13 +69,13 @@ def top_level_feature_objects(scene) -> dict:
 
     out: dict = {}
     for obj in scene.objects:
-        feat, gid = _feature_name(obj), _gml_id(obj)
-        if not feat or not gid or gid.endswith(("_outer", "_geom")) or is_export_helper(obj):
-            continue
-        parent = obj.parent
+        parent = obj.parent  # first: it rules out most objects (panels ask this for the whole scene)
         while parent is not None and not _feature_name(parent):
             parent = parent.parent
-        if parent is None:
+        if parent is not None or not _feature_name(obj):
+            continue
+        gid = _gml_id(obj)
+        if gid and not gid.endswith(("_outer", "_geom")) and not is_export_helper(obj):
             out.setdefault(gid, obj)
     return out
 

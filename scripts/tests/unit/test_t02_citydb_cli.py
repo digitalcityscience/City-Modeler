@@ -2,6 +2,7 @@
 import importlib
 import os
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -122,6 +123,23 @@ def test_run_passes_env_to_child_and_redacts_output(cli):
     assert SECRET not in out
     assert "pw=***" in out
     assert "argv ['x']" in out
+
+
+@pytest.mark.parametrize("cancelled, stopped", [(lambda: False, True), (None, False)])
+def test_quit_stops_what_esc_may_stop_but_never_a_database_write(cli, cancelled, stopped):
+    tool = cli.CityDBTool(_prefs())
+    code = "import time; print('up', flush=True); time.sleep(3); print('finished')"
+    result = []
+    up = threading.Event()
+    worker = threading.Thread(target=lambda: result.append(
+        tool._run([sys.executable, "-c", code], on_output=lambda _line: up.set(), cancelled=cancelled)))
+    worker.start()
+    assert up.wait(30)
+    cli.stop_running()
+    worker.join(30)
+    ok, out = result[0]
+    assert ok is not stopped and ("finished" in out) is not stopped
+    assert not cli._cancellable
 
 
 def test_run_does_not_leak_parent_citydb_variables(cli, monkeypatch):

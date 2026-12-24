@@ -36,7 +36,7 @@ def test_prompt_names_everything_an_agent_needs():
     assert "Blender object `DEHH_1`" in t and "gml:id `DEHH_1`" in t and "source: CityGML file a.gml" in t
     assert "Centre lat/lon 53.550000, 10.000000" in t and "openstreetmap.org/?mlat=53.550000&mlon=10.000000" in t
     assert "**GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE**" in t and "Repair `GE_P_NON_PLANAR`: unverified" in t
-    assert 'api.validate(["DEHH_1"], citydoctor=True)' in t and "Never: `api.repair`" in t
+    assert 'api.validate(["DEHH_1"])' in t and "Never: `api.repair`" in t
 
 
 def test_long_lists_are_cut():

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import glob
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -114,12 +115,23 @@ def run(validator: str, gml_path: str, timeout: float = 900.0) -> str:
         os.remove(rep)
     argv, cwd = command(validator, gml_path)
     try:
-        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=os.name != "nt")
     except FileNotFoundError:
         raise RuntimeError(f"Could not start {argv[0]}: use the CityDoctor zip made for this system "
                            "(Java is inside) or install Java 17+")
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # with its children: a validator script's Java would keep the pipes open, and us waiting
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise RuntimeError(f"no result after {timeout:.0f} s, stopped")
     if not os.path.isfile(rep):
-        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
+        tail = (stderr or stdout or "").strip().splitlines()[-3:]
         raise RuntimeError(f"CityDoctor wrote no report (exit {proc.returncode}): " + " | ".join(tail))
     return rep
 

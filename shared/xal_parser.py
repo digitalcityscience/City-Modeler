@@ -26,10 +26,6 @@ References:
 """
 
 from typing import Dict, Optional, Any
-try:
-    from lxml import etree as ET
-except ImportError:
-    import xml.etree.ElementTree as ET
 
 
 class XALParser:

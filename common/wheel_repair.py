@@ -50,6 +50,25 @@ def compatible(filename: str, py: tuple = sys.version_info[:2],
     return py_ok and any(_platform_ok(t, system, machine) for t in plat_tags)
 
 
+def _missing(names, site_packages: Path) -> list:
+    """The files of ``names`` that are not below ``site_packages``. One listing per folder: asking for each of the
+    1200 files on its own took most of the time at every Blender start."""
+    listed: dict = {}
+    out = []
+    for name in names:
+        folder, _, base = name.rpartition("/")
+        if not base:
+            continue   # a folder entry
+        if folder not in listed:
+            try:
+                listed[folder] = set(os.listdir(site_packages / folder))
+            except OSError:
+                listed[folder] = set()
+        if base not in listed[folder] and not (site_packages / name).exists():
+            out.append(name)
+    return out
+
+
 def repair(wheel_dir, site_packages, **tags) -> list:
     """Extract missing files of broken compatible wheels; return the wheel names repaired."""
     wheel_dir, site_packages = Path(wheel_dir), Path(site_packages)
@@ -62,7 +81,7 @@ def repair(wheel_dir, site_packages, **tags) -> list:
         with zipfile.ZipFile(whl) as zf:
             # Every file, not just the top-level folder: before Blender's next
             # start the folder can still exist holding only the locked files.
-            missing = [n for n in zf.namelist() if not n.endswith("/") and not (site_packages / n).exists()]
+            missing = _missing(zf.namelist(), site_packages)
             for name in missing:
                 target = site_packages / name
                 target.parent.mkdir(parents=True, exist_ok=True)

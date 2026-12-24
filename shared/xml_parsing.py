@@ -11,11 +11,6 @@ Performance: This module uses Cython-accelerated coordinate parsing when availab
 providing 10-25× speedup for large files. Falls back gracefully to pure Python.
 """
 
-try:
-    from lxml import etree as ET
-except ImportError:
-    import xml.etree.ElementTree as ET
-
 # Try to import Cython-accelerated coordinate parser
 try:
     from ..cython_ext.coord_parser import (

@@ -27,11 +27,16 @@ def test_id_changes_with_the_source_and_a_changed_file_is_reported(tmp_path, mon
     importlib.import_module("cf_probe_pkg.mod")
     try:
         first = cf.snapshot("cf_probe_pkg")
-        assert first["modules"] == 2 and len(first["id"]) == 8
+        assert first["modules"] == 2
+        first = cf.state()   # waits for the id
+        assert len(first["id"]) == 8
         assert cf.changed_since_load(now=1e9) == []
 
         _write(pkg / "mod.py", "X = 2\n", 2_000_000_000)
-        changed = cf.changed_since_load(now=1e9 + 10)
+        with monkeypatch.context() as m:   # the check runs while panels draw: folder listings only, no file touched
+            m.setattr("builtins.open", None)
+            m.setattr(os, "stat", None)
+            changed = cf.changed_since_load(now=1e9 + 10)
         assert [os.path.basename(p) for p in changed] == ["mod.py"]
         assert cf.changed_since_load(now=1e9 + 10.5) == changed   # cached between checks
 
@@ -39,8 +44,8 @@ def test_id_changes_with_the_source_and_a_changed_file_is_reported(tmp_path, mon
             del sys.modules[name]
         importlib.invalidate_caches()
         importlib.import_module("cf_probe_pkg.mod")
-        second = cf.snapshot("cf_probe_pkg")
-        assert second["id"] != first["id"]
+        cf.snapshot("cf_probe_pkg")
+        assert cf.state()["id"] != first["id"]
         assert cf.changed_since_load(now=1e9 + 20) == []
 
         _write(pkg / "lazy.py", "Y = 1\n", 1_000_000_000)   # first imported after the snapshot

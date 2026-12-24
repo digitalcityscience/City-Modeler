@@ -8,7 +8,7 @@ from typing import List, Tuple, Optional
 import re
 import bpy
 import xml.dom.minidom as minidom
-from xml.etree.ElementTree import tostring, SubElement
+from xml.etree.ElementTree import indent, tostring, SubElement
 from .namespaces import Q, NS, GML_ID
 from ...shared import georef as gr
 from ...shared.authoring_core.domain.ids import is_ncname
@@ -402,7 +402,23 @@ def clamp01(v):
     # als String zurückgeben, da wir Texte in XML schreiben
     return f"{v}"
 
+# what minidom would rewrite (a CR, a tab in an attribute) or refuse (characters XML does not allow)
+_NEEDS_REPARSE = re.compile("[\x00-\x08\x0b-\x1f\ud800-\udfff\ufffe\uffff]|&#09;")
+
+
 def pretty_xml(elem) -> str:
+    """The text ``minidom``'s ``toprettyxml`` gives, without parsing the document a second time.
+    Indents ``elem`` in place."""
+    if not any(e.tail or (e.text and len(e)) or not isinstance(e.tag, str) for e in elem.iter()):
+        indent(elem, "  ")
+        text = tostring(elem, encoding="unicode")
+        if not _NEEDS_REPARSE.search(text):
+            # ">" is escaped in every text and attribute, so " />" is always the end of an empty element
+            return '<?xml version="1.0" ?>\n' + text.replace(" />", "/>") + "\n"
+        for e in elem.iter():  # back to the tree as it came
+            e.tail = None
+            if len(e):
+                e.text = None
     rough = tostring(elem, encoding="utf-8", xml_declaration=True)
     reparsed = minidom.parseString(rough)
     return reparsed.toprettyxml(indent="  ")

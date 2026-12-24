@@ -10,6 +10,7 @@ from bpy.types import Panel
 
 from ..common import background_job
 from ..ops import browse_gml
+from ..shared.authoring_core.blender.registry import scene_fact
 from . import colors
 
 
@@ -25,7 +26,8 @@ class CGML3_PT_Browse(Panel):
     @classmethod
     def poll(cls, context):
         return context.window_manager.cgml_open_source == 'FILE' and (
-            browse_gml.active_session(context) is not None or bool(browse_gml.proxy_objects("file")))
+            browse_gml.active_session(context) is not None
+            or scene_fact(context, "file previews", lambda: bool(browse_gml.proxy_objects("file"))))
 
     def draw(self, context):
         layout = self.layout

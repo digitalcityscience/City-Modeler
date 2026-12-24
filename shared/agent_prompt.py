@@ -118,7 +118,8 @@ def render(data: dict) -> str:
     gid = next((it.get("building") for it in items if it.get("building")), "<gml_id>")
     lines += ["",
               "## What to do",
-              f"1. Confirm it is still there: `api.validate([\"{gid}\"], citydoctor=True)`; then "
+              f"1. Confirm it is still there: `api.validate([\"{gid}\"])` (add `citydoctor=True` only for a finding "
+              "CityDoctor reported: Blender does not react while it runs); then "
               f"`api.list_geometry_findings(\"{gid}\")` (known / similar / unknown, with kb_id).",
               "2. Before any change: `api.get_repair_guidance(code)`, `api.get_repair_history(code)`, "
               f"`api.preview_geometry_repair(\"{gid}\", repair)` (read-only).",

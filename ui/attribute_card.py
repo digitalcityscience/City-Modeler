@@ -30,6 +30,7 @@ from bpy.types import Operator, Panel
 
 from ..shared import codelists
 from ..shared.attribute_utils import CODE_SPACE_PREFIX
+from ..shared.authoring_core.blender.registry import REGISTRY
 from .header_panel import hidden_key
 
 LIST_PROP = "cgml3_codelist"
@@ -296,7 +297,16 @@ def _code_get(slot):
     return get
 
 
+def _marks_change(setter):
+    """The card writes custom properties, which send no depsgraph update: say so (registry.scene_fact)."""
+    def run(self, value):
+        setter(self, value)
+        REGISTRY.mark_dirty()
+    return run
+
+
 def _code_set(slot):
+    @_marks_change
     def set_(self, value):
         items = _ITEMS.get(slot) or []
         ident = next((i[0] for i in items if i[3] == value), None)
@@ -315,6 +325,7 @@ def _plain_get(slot, default):
 
 
 def _plain_set(slot):
+    @_marks_change
     def set_(self, value):
         for t in targets(bpy.context):
             write(t, slot, value)
@@ -332,6 +343,7 @@ def _list_get(self):
     return ids.index(list_of(ts[0])) if ts and list_of(ts[0]) in ids else 0
 
 
+@_marks_change
 def _list_set(self, value):
     lid = codelists.registry()[value]["id"]
     for t in targets(bpy.context):
@@ -479,6 +491,7 @@ def _elem_get(i):
 
 
 def _elem_set(i):
+    @_marks_change
     def set_(self, value):
         es, field = _elem_field(bpy.context, i)
         ident = next((it[0] for it in _ITEMS.get(f"__elem{i}__") or [] if it[3] == value), None)
@@ -569,6 +582,7 @@ def _isurf_get(i):
 
 
 def _isurf_set(i):
+    @_marks_change
     def set_(self, value):
         field, mats = _isurf(bpy.context, i)
         ident = next((it[0] for it in _ITEMS.get(f"__isurf{i}__") or [] if it[3] == value), None)

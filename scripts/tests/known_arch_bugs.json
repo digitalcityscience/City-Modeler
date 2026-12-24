@@ -48,13 +48,5 @@
     ],
     "reason": "AB-15b (legacy/flag-off Shift+D; P4.10 split): duplicating a record-less object with the authoring-core flag off gives two objects with one gml_id and the export corrupts or loses data: CityGML 2 folds the copy's face into the original wall polygon as an interior ring (hole = outline, xmllint passes); CityGML 3 drops the copy without refusing or warning. Both checks import Railway v3 with the flag popped and Shift+D a legacy WallSurface that carries no record. Checks are policy-neutral: export may refuse or write the copy, never corrupt or drop silently. AB-15a, the record-backed Shift+D of a Window, is fixed by the D-4 policy (P4.7: export pre-flight refuses the unresolved collision, cgml.initialize_duplicate re-mints identity, ring and record; v2/v3 export evidence in test_cac_p4_duplicate_identity)",
     "fixed_in": "AB-15a: P4.7 (D-4). AB-15b: unscheduled - legacy/flag-off path, not a record-backed P4 contract item"
-  },
-  "AB-16": {
-    "test_ids": [
-      "test_cac_p3_edit_exit_persistence::handler_survives_reload",
-      "test_cac_p3_edit_exit_persistence::edit_exit_sync_survives_reload"
-    ],
-    "reason": "ops/edit_exit_validation.py register() appends _on_depsgraph_update to bpy.app.handlers.depsgraph_update_post without @persistent (l.460-463), so wm.open_mainfile (File > Open, reload) clears it. Confirmed headless: registered before open_mainfile=True, after=False; a legacy Window moved in Edit Mode after reload no longer auto-syncs its wall's interior ring (ring stayed put while the Window moved). Auto-sync is silently off until the add-on is disabled and re-enabled",
-    "fixed_in": "P4 (superseded by the explicit commit lifecycle)"
   }
 }

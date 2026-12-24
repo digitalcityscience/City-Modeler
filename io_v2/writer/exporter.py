@@ -504,7 +504,9 @@ import numpy as np
 from .crs_transform import GeoTransformer
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
 from ...shared.attribute_utils import set_code_space
-from ...shared.export_helpers import is_export_helper, object_is_viewport_visible, restoring_semantic_merge
+from ...shared.busy import each_building
+from ...shared.export_helpers import (children_of, descendants_of, is_export_helper, object_is_viewport_visible,
+                                      restoring_semantic_merge)
 from ...shared.export_scope import is_plain_blender_object
 from ...shared.semantic_types import CANONICAL_TYPE_INSTALLATION_CODE, INSTALLATION_FUNCTION_CODESPACE
 from ...shared.authoring_core.blender import display_regen as cac_display_regen
@@ -982,7 +984,7 @@ def export_blender_to_citygml3(
         from ...shared.semantic_tree import is_opening as _sem_is_opening
 
         collected = []
-        stack = list(getattr(building_obj, "children", []) or [])
+        stack = list(children_of(building_obj) or [])
         while stack:
             child = stack.pop(0)
             try:
@@ -995,7 +997,7 @@ def export_blender_to_citygml3(
             if is_mesh and (_sem_is_surface(child) or _sem_is_opening(child)):
                 collected.append(child)
             try:
-                stack.extend(list(getattr(child, "children", []) or []))
+                stack.extend(list(children_of(child) or []))
             except Exception:
                 pass
         return collected
@@ -1010,7 +1012,7 @@ def export_blender_to_citygml3(
 
         # A Building whose surfaces all live in its BuildingParts is not empty (B09).
         has_parts = any(str(c.get("cgml3_feature") or "") == "BuildingPart"
-                        for c in getattr(building_obj, "children", []) or [])
+                        for c in children_of(building_obj) or [])
         if marker == "semantic_objects" and not has_semantic_children and not has_parts:
             raise RuntimeError(
                 f"Building '{feat_id}' is marked cgml_hierarchy_model='semantic_objects' but has no "
@@ -1044,7 +1046,7 @@ def export_blender_to_citygml3(
         # can't be re-exported. Fail with a specific, actionable message
         # instead of the generic ring/opening desync below.
         cut_objs = [
-            o for o in ([building_obj] + list(building_obj.children_recursive))
+            o for o in ([building_obj] + list(descendants_of(building_obj)))
             if o.get("cgml_display_cut")
         ]
         if cut_objs:
@@ -1939,7 +1941,7 @@ def export_blender_to_citygml3(
             for obj_ in list(scope):
                 if not _is_hierarchy_anchor(obj_):
                     continue
-                for child in getattr(obj_, "children", []):
+                for child in children_of(obj_):
                     if _add(child):
                         changed = True
 
@@ -2006,7 +2008,7 @@ def export_blender_to_citygml3(
         if success:
             # Mark this object and all children as exported
             exported_object_names.add(obj.name)
-            for child in obj.children_recursive:
+            for child in descendants_of(obj):
                 if not object_is_viewport_visible(child, context):
                     continue
                 exported_object_names.add(child.name)
@@ -2020,7 +2022,7 @@ def export_blender_to_citygml3(
                             _pid = slot.material.get("gml_polygon_id")
                             if _pid:
                                 exported_object_names.add(f"__poly_id__{str(_pid).strip()}")
-            print(f"[DEBUG export] Marked {len(obj.children_recursive) + 1} objects as exported (hierarchical)")
+            print(f"[DEBUG export] Marked {len(descendants_of(obj)) + 1} objects as exported (hierarchical)")
     
     # Filter out already exported objects from lists
     objs = [o for o in objs if o.name not in exported_object_names]
@@ -2417,7 +2419,7 @@ def export_blender_to_citygml3(
                     usage_el.text = str(uval).strip()
             
             # grp:groupMember - export children as group members
-            for child in obj.children:
+            for child in children_of(obj):
                 if not object_is_viewport_visible(child, context):
                     continue
                 # Get child's gml:id
@@ -2645,7 +2647,7 @@ def export_blender_to_citygml3(
 
     # once, not per object: the ids written below make every further call evaluate the whole scene again
     deps = context.evaluated_depsgraph_get()
-    for obj in objs:
+    for obj in each_building(objs, "Exporting"):
         # Skip if already exported as part of hierarchical structure
         if obj.name in exported_object_names:
             continue
@@ -3300,8 +3302,8 @@ def export_blender_to_citygml3(
         if (ns_key, local_name) == ("dem", "ReliefFeature"):
             # Prüfe ob das Objekt Kinder hat
             has_relief_children = False
-            if obj.children:
-                for child_obj in obj.children:
+            if children_of(obj):
+                for child_obj in children_of(obj):
                     if not object_is_viewport_visible(child_obj, context):
                         continue
                     child_ns, child_local = _feature_tag(child_obj)
@@ -3322,7 +3324,7 @@ def export_blender_to_citygml3(
             _write_specific_attributes(feature, obj)
             
             # Exportiere Kinder als inline reliefComponent
-            for child_obj in obj.children:
+            for child_obj in children_of(obj):
                 if not object_is_viewport_visible(child_obj, context):
                     continue
                 child_ns, child_local = _feature_tag(child_obj)
@@ -6767,11 +6769,8 @@ def export_blender_to_citygml3(
             _restore_obj.data = _restore_data
         except Exception:
             pass
-    for _tmp_mesh in _semantic_hierarchy_temp_meshes:
-        try:
-            bpy.data.meshes.remove(_tmp_mesh)
-        except Exception:
-            pass
+    # one call: every single removal scans the whole file for users
+    bpy.data.batch_remove(_semantic_hierarchy_temp_meshes)
 
     # Re-reorder parent features whose children were added after the parent's
     # own reorder pass (inline child objects processed later in the loop).

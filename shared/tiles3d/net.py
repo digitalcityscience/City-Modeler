@@ -25,7 +25,14 @@ import urllib.request
 from dataclasses import dataclass, field
 from urllib.parse import unquote, urlparse
 
-from .fmt import Unsupported
+
+class Unsupported(Exception):
+    """A structure or format this reader does not handle; ``code`` is stable for reports/tests."""
+
+    def __init__(self, code: str, detail: str = ""):
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code, self.detail = code, detail
+
 
 AUTH_NONE, AUTH_BASIC, AUTH_BEARER, AUTH_HEADERS = "NONE", "BASIC", "BEARER", "HEADERS"
 AUTH_KINDS = (AUTH_NONE, AUTH_BASIC, AUTH_BEARER, AUTH_HEADERS)

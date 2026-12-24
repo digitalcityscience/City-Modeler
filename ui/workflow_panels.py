@@ -16,7 +16,7 @@ from bpy.props import EnumProperty
 from bpy.types import Operator, Panel
 
 from ..ops import browse_gml, commit_citydb, export_cityjson
-from ..shared import export_scope
+from ..shared.authoring_core.blender.registry import scene_fact
 from ..shared.lod_helpers import lod_promotion_root, top_level_lods
 from ..shared.object_helpers import breadth_first_descendants
 from . import colors, db_browse_panel, export_result
@@ -423,13 +423,14 @@ class CGML3_PT_RepairReview(Panel):
     @classmethod
     def poll(cls, context):
         from ..shared import finding_catalog as fc
-        return has_city_objects(context) and bool(fc.review_queue())
+        return on_tab(context, "CHECK") and has_city_objects(context) and bool(fc.review_queue_shown())
 
     def draw(self, context):
         from ..shared import finding_catalog as fc
         layout = self.layout
-        in_scene = {str(o["gml_id"]) for o in context.scene.objects if o.get("gml_id")}
-        rows, elsewhere = fc.review_todo(fc.review_queue(), in_scene)
+        in_scene = scene_fact(context, "gml ids", lambda: {
+            str(gid) for o in context.scene.objects if (gid := o.get("gml_id"))})
+        rows, elsewhere = fc.review_todo(fc.review_queue_shown(), in_scene)
         col = layout.column(align=True)
         if not rows:
             col.label(text="Nothing in this scene waits for your review", icon='CHECKMARK')
@@ -474,7 +475,7 @@ class CGML3_PT_RepairReviewHistory(Panel):
     def draw(self, context):
         from ..shared import finding_catalog as fc
         layout = self.layout
-        items = fc.review_queue()
+        items = fc.review_queue_shown()
         if not items:
             layout.label(text="No repair attempts recorded", icon='INFO')
             return
@@ -569,15 +570,15 @@ class CGML3_PT_Save(Panel):
 
     def _draw_what(self, layout, context):
         """What the export dialog is preset to: the selection, else the whole scene."""
-        types = export_scope.top_level_features(context.scene)
-        noun = "building" if set(types.values()) <= {"Building"} else "city object"
+        tops = commit_citydb.features_shown(context)
+        noun = "building" if {kind for _gid, kind in tops.values()} <= {"Building"} else "city object"
         if not context.selected_objects:
-            layout.label(text=f"Writes the whole scene: {_plural(len(types), noun)}", icon='SCENE_DATA')
+            layout.label(text=f"Writes the whole scene: {_plural(len(tops), noun)}", icon='SCENE_DATA')
             return
-        n = len(commit_citydb.selected_ids(context))
+        n = len(commit_citydb.selected_ids(context, {name: gid for name, (gid, _kind) in tops.items()}))
         row = layout.row()
-        row.label(text=f"Writes the {_plural(n, f'selected {noun}')} (of {len(types)})" if n
-                  else f"The selection holds no {noun} (of {len(types)})", icon='RESTRICT_SELECT_OFF')
+        row.label(text=f"Writes the {_plural(n, f'selected {noun}')} (of {len(tops)})" if n
+                  else f"The selection holds no {noun} (of {len(tops)})", icon='RESTRICT_SELECT_OFF')
         if context.mode == 'OBJECT':  # Blender's Deselect All works only there
             sub = row.row()
             sub.ui_units_x = 5

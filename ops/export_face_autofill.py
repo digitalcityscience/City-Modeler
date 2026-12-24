@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from typing import Dict, Optional
 
-import numpy as np
 from mathutils import Vector
 
 META_KEYS = (
@@ -587,6 +586,7 @@ def _fit_uvs_from_reference(source_xyz, source_uvs, target_xyz):
     if len(src_2d) < 3:
         return None
 
+    import numpy as np   # not at module level: this module loads at Blender start, numpy costs 0.6 s
     A = np.asarray([[x, y, 1.0] for (x, y) in src_2d], dtype=np.float64)
     bu = np.asarray([float(u) for (u, _v) in src_uvs], dtype=np.float64)
     bv = np.asarray([float(v) for (_u, v) in src_uvs], dtype=np.float64)

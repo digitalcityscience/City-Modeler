@@ -32,7 +32,9 @@ from .crs_transform import GeoTransformer
 from ...common.builder_support.v3.xml_utils import get_attr
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
 from ...shared.attribute_utils import set_code_space
-from ...shared.export_helpers import is_export_helper, object_is_viewport_visible, restoring_semantic_merge
+from ...shared.busy import each_building
+from ...shared.export_helpers import (children_of, descendants_of, is_export_helper, object_is_viewport_visible,
+                                      restoring_semantic_merge)
 from ...shared.export_scope import is_plain_blender_object
 from ...shared.semantic_types import CANONICAL_TYPE_INSTALLATION_CODE, INSTALLATION_FUNCTION_CODESPACE
 from ...shared.authoring_core.blender import display_regen as cac_display_regen
@@ -828,17 +830,17 @@ def export_blender_to_citygml3(
         collected: set[str] = set()
 
         try:
-            descendants = list(getattr(parent_obj, "children_recursive", []) or [])
+            descendants = list(descendants_of(parent_obj) or [])
         except Exception:
             descendants = []
 
         if not descendants:
-            pending = list(getattr(parent_obj, "children", []) or [])
+            pending = list(children_of(parent_obj) or [])
             while pending:
                 child = pending.pop(0)
                 descendants.append(child)
                 try:
-                    pending.extend(list(getattr(child, "children", []) or []))
+                    pending.extend(list(children_of(child) or []))
                 except Exception:
                     pass
 
@@ -927,7 +929,7 @@ def export_blender_to_citygml3(
         from ...shared.semantic_tree import is_opening as _sem_is_opening
 
         collected = []
-        stack = list(getattr(building_obj, "children", []) or [])
+        stack = list(children_of(building_obj) or [])
         while stack:
             child = stack.pop(0)
             try:
@@ -940,7 +942,7 @@ def export_blender_to_citygml3(
             if is_mesh and (_sem_is_surface(child) or _sem_is_opening(child)):
                 collected.append(child)
             try:
-                stack.extend(list(getattr(child, "children", []) or []))
+                stack.extend(list(children_of(child) or []))
             except Exception:
                 pass
         return collected
@@ -955,7 +957,7 @@ def export_blender_to_citygml3(
 
         # A Building whose surfaces all live in its BuildingParts is not empty (B09).
         has_parts = any(str(c.get("cgml3_feature") or "") == "BuildingPart"
-                        for c in getattr(building_obj, "children", []) or [])
+                        for c in children_of(building_obj) or [])
         if marker == "semantic_objects" and not has_semantic_children and not has_parts:
             raise RuntimeError(
                 f"Building '{feat_id}' is marked cgml_hierarchy_model='semantic_objects' but has no "
@@ -2242,7 +2244,7 @@ def export_blender_to_citygml3(
             for obj_ in list(scope):
                 if not _is_hierarchy_anchor(obj_):
                     continue
-                for child in getattr(obj_, "children", []):
+                for child in children_of(obj_):
                     if _add(child):
                         changed = True
 
@@ -2257,11 +2259,11 @@ def export_blender_to_citygml3(
         if parent_obj is None:
             return False
         try:
-            children = list(getattr(parent_obj, "children_recursive", []) or [])
+            children = list(descendants_of(parent_obj) or [])
         except Exception:
             children = []
         if not children:
-            children = list(getattr(parent_obj, "children", []) or [])
+            children = list(children_of(parent_obj) or [])
         for child in children:
             if not object_is_viewport_visible(child, context):
                 continue
@@ -2401,7 +2403,7 @@ def export_blender_to_citygml3(
         relation_specs = _INLINE_RELATION_SPECS.get((parent_ns, parent_local), {})
         if not relation_specs:
             return
-        for child in getattr(parent_obj, "children", []) or []:
+        for child in children_of(parent_obj) or []:
             if not object_is_viewport_visible(child, context):
                 continue
             if getattr(child, "type", None) not in ("EMPTY", "MESH"):
@@ -2495,7 +2497,7 @@ def export_blender_to_citygml3(
             return
         container_ns, container_name, (child_ns, child_local) = spec
 
-        for child in parent_obj.children:
+        for child in children_of(parent_obj):
             if not object_is_viewport_visible(child, context):
                 continue
             if child.type not in ("EMPTY", "MESH"):
@@ -2543,7 +2545,7 @@ def export_blender_to_citygml3(
             _has_outer_shell = any(
                 c.get("structure_part") == "outer_shell"
                 and object_is_viewport_visible(c, context)
-                for c in obj.children
+                for c in children_of(obj)
             )
             if _has_outer_shell:
                 continue
@@ -2562,7 +2564,7 @@ def export_blender_to_citygml3(
 
         # Collect Storey children for inline embedding (hierarchical Building without OuterShell)
         if (ns_key, local_name) in (("bldg", "Building"), ("bldg", "BuildingPart")):
-            for child in obj.children:
+            for child in children_of(obj):
                 if not object_is_viewport_visible(child, context):
                     continue
                 c_feat = child.get("cgml3_feature")
@@ -2951,7 +2953,7 @@ def export_blender_to_citygml3(
             if any(
                 c.get("structure_part") == "outer_shell"
                 and object_is_viewport_visible(c, context)
-                for c in obj.children
+                for c in children_of(obj)
             ):
                 continue
         
@@ -2999,7 +3001,7 @@ def export_blender_to_citygml3(
                     usage_el.text = str(uval).strip()
             
             # grp:groupMember - export children as group members
-            for child in obj.children:
+            for child in children_of(obj):
                 if not object_is_viewport_visible(child, context):
                     continue
                 # Get child's gml:id
@@ -3121,7 +3123,7 @@ def export_blender_to_citygml3(
 
         # Find room_geometry child mesh, or use room object itself if it IS a mesh
         room_geom_obj = None
-        for child in room_empty.children:
+        for child in children_of(room_empty):
             if not object_is_viewport_visible(child, context):
                 continue
             if child.get("structure_part") == "room_geometry" and child.type == 'MESH':
@@ -3187,7 +3189,7 @@ def export_blender_to_citygml3(
                 # Collect openings by surface_id and surface_type
                 openings_by_surface_id = defaultdict(list)
                 openings_by_surface_type = defaultdict(list)
-                for child in room_empty.children:
+                for child in children_of(room_empty):
                     if not object_is_viewport_visible(child, context):
                         continue
                     if child.get("structure_part") == "opening":
@@ -3348,7 +3350,7 @@ def export_blender_to_citygml3(
             obj_eval.to_mesh_clear()
 
         # Furniture children
-        for child in room_empty.children:
+        for child in children_of(room_empty):
             if not object_is_viewport_visible(child, context):
                 continue
             if child.get("structure_part") == "furniture" and child.type == 'MESH':
@@ -3359,7 +3361,7 @@ def export_blender_to_citygml3(
                 )
 
         # Installations children
-        for child in room_empty.children:
+        for child in children_of(room_empty):
             if not object_is_viewport_visible(child, context):
                 continue
             if child.get("structure_part") == "installation" and child.type == 'MESH':
@@ -3499,7 +3501,13 @@ def export_blender_to_citygml3(
 
     # once, not per object: the ids written below make every further call evaluate the whole scene again
     deps = context.evaluated_depsgraph_get()
-    for obj in objs:
+    # Window/Door objects by the surface id they name as gml_parent
+    _fillings_by_surface = defaultdict(list)
+    for obj in bpy.data.objects:
+        if (obj.type == "MESH" and obj.get("cgml3_feature") in ("Window", "Door")
+                and isinstance(obj.get("gml_parent"), str) and object_is_viewport_visible(obj, context)):
+            _fillings_by_surface[obj["gml_parent"]].append(obj)
+    for obj in each_building(objs, "Exporting"):
         # Skip if already exported inline (e.g., TrafficSpace children of Section/Intersection)
         if obj.get("_inline_exported"):
             continue
@@ -4106,7 +4114,7 @@ def export_blender_to_citygml3(
             # a renderable geometry in CityGML. For CityFurniture/Vegetation objects we
             # at least write a lod0Point fallback so FME doesn't classify them as xml_no_geom.
             ns_key, local_name = _feature_tag(obj)
-            _part_children = [c for c in obj.children
+            _part_children = [c for c in children_of(obj)
                               if c.get("cgml3_feature") == "BuildingPart" and object_is_viewport_visible(c, context)]
             if (ns_key, local_name) == ("bldg", "Building") and _part_children:
                 # B09: a Building made only of BuildingParts has no geometry of its
@@ -4126,7 +4134,7 @@ def export_blender_to_citygml3(
                     obj_eval.to_mesh_clear()
                 continue
             if (ns_key == "tran" and local_name in ("Road", "Railway", "Track", "Square")
-                    and any(object_is_viewport_visible(c, context) for c in obj.children)):
+                    and any(object_is_viewport_visible(c, context) for c in children_of(obj))):
                 # a Road whose geometry is all in its TrafficAreas / Sections (CityGML 2.0, CityJSON):
                 # write it so the children nest under it instead of becoming city objects of their own
                 feature = _export_feature_empty_inline(obj, com)
@@ -4228,8 +4236,8 @@ def export_blender_to_citygml3(
         if (ns_key, local_name) == ("dem", "ReliefFeature"):
             # Prüfe ob das Objekt Kinder hat
             has_relief_children = False
-            if obj.children:
-                for child_obj in obj.children:
+            if children_of(obj):
+                for child_obj in children_of(obj):
                     if not object_is_viewport_visible(child_obj, context):
                         continue
                     child_ns, child_local = _feature_tag(child_obj)
@@ -4250,7 +4258,7 @@ def export_blender_to_citygml3(
             _write_specific_attributes(feature, obj)
             
             # Exportiere Kinder als inline reliefComponent
-            for child_obj in obj.children:
+            for child_obj in children_of(obj):
                 if not object_is_viewport_visible(child_obj, context):
                     continue
                 child_ns, child_local = _feature_tag(child_obj)
@@ -5841,31 +5849,8 @@ def export_blender_to_citygml3(
             if not surf_id:
                 return
             
-            # Finde das Blender-Objekt, das diese Surface repräsentiert
-            # Normalerweise haben Surfaces keine eigenen Blender-Objekte,
-            # aber Window/Door sind als Kinder des Parent-Features organisiert
-            # Wir müssen alle Mesh-Objekte durchsuchen, die Window/Door sind
-            # und als Parent die Surface-ID haben
-            
-            filling_objs = []
-            for obj in bpy.data.objects:
-                if not object_is_viewport_visible(obj, context):
-                    continue
-                if obj.type != "MESH":
-                    continue
-                    
-                # Check if this is a Window or Door
-                feat_type = obj.get("cgml3_feature")
-                if feat_type not in ("Window", "Door"):
-                    continue
-                
-                # Check if parent references this surface
-                parent_id = obj.get("gml_parent")
-                if parent_id == surf_id:
-                    filling_objs.append(obj)
-            
             # Export each filling element
-            for fill_obj in filling_objs:
+            for fill_obj in _fillings_by_surface.get(surf_id, ()):
                 feat_type = fill_obj.get("cgml3_feature")
                 fill_id = _feature_id(fill_obj)
                 
@@ -8138,7 +8123,7 @@ def export_blender_to_citygml3(
         # Storey-Kinder sammeln für spätere Inline-Einbettung (CityGML 3.0)
         if (ns_key, local_name) in (("bldg", "Building"), ("bldg", "BuildingPart")):
             _storey_source = _hier_parent or obj
-            for child in _storey_source.children:
+            for child in children_of(_storey_source):
                 if not object_is_viewport_visible(child, context):
                     continue
                 c_feat = child.get("cgml3_feature")
@@ -8153,7 +8138,7 @@ def export_blender_to_citygml3(
 
         # Inline buildingRoom export for hierarchical buildings with rooms (CityGML 3.0)
         if _hier_parent and (ns_key, local_name) in (("bldg", "Building"), ("bldg", "BuildingPart")):
-            for child in _hier_parent.children:
+            for child in children_of(_hier_parent):
                 if not object_is_viewport_visible(child, context):
                     continue
                 if child.get("structure_part") == "room":
@@ -8172,7 +8157,7 @@ def export_blender_to_citygml3(
             if _bld_el is not None:
                 _storey_to_building_el[feat_id] = _bld_el
 
-            for child in obj.children:
+            for child in children_of(obj):
                 if not object_is_viewport_visible(child, context):
                     continue
                 if child.get("structure_part") == "room":
@@ -8221,11 +8206,8 @@ def export_blender_to_citygml3(
             _restore_obj.data = _restore_data
         except Exception:
             pass
-    for _tmp_mesh in _semantic_hierarchy_temp_meshes:
-        try:
-            bpy.data.meshes.remove(_tmp_mesh)
-        except Exception:
-            pass
+    # one call: every single removal scans the whole file for users
+    bpy.data.batch_remove(_semantic_hierarchy_temp_meshes)
 
     # ── Post-Processing: Storey-Features inline unter ihr parent Building verschieben ──
     if _storey_to_building_el:

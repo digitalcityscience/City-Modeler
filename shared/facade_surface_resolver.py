@@ -358,7 +358,7 @@ def split_into_semantic_surfaces(obj) -> bool:
     collection = _object_collection(obj)
     detected_version = detect_citygml_version_for_object(obj)
     schema_version = str(obj.get("cgml_schema_version") or ("2.0" if detected_version == "2.0" else "3.0"))
-    return explode_building_into_semantic_objects(obj, collection, schema_version=schema_version)
+    return bool(explode_building_into_semantic_objects(obj, collection, schema_version=schema_version))
 
 
 def _world_face_center(obj, face_index: int):

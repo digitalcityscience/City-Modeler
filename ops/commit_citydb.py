@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
 from array import array
 from typing import Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -41,6 +40,8 @@ from ..citydb.changes import CHANGED, DELETED, NEW, Change
 from ..common import background_job
 from ..shared import export_scope
 from ..shared import georef as gr
+from ..shared.authoring_core.blender.registry import REGISTRY, scene_fact
+from ..shared.object_helpers import children_map
 from . import browse_citydb as bc
 from . import update_citydb
 from .browse_gml import FEATURE_ID_PROP, SOURCE_KIND_PROP, SOURCE_PATH_PROP, _redraw_views
@@ -75,7 +76,16 @@ def cityjson_fingerprint(root) -> str:
     return fingerprint(root, _CJ_SKIP_KEYS)
 
 
-def fingerprint(root, skip=_SKIP_KEYS) -> str:
+def _tree(root, kids=None) -> list:
+    """``root`` and everything below it; ``kids``: the ``children_map`` of a scan over many roots."""
+    kids = children_map() if kids is None else kids
+    out = [root]
+    for o in out:
+        out.extend(kids.get(o, ()))
+    return out
+
+
+def fingerprint(root, skip=_SKIP_KEYS, kids=None) -> str:
     """Hash of what the exporter reads from ``root`` and its children: names, transforms,
     custom properties, mesh geometry, materials.
 
@@ -83,7 +93,7 @@ def fingerprint(root, skip=_SKIP_KEYS) -> str:
     as a change; add them when textures are edited in Blender.
     """
     h = hashlib.sha1()
-    for o in sorted([root, *root.children_recursive], key=lambda o: o.name):
+    for o in sorted(_tree(root, kids), key=lambda o: o.name):
         h.update(o.name.encode())
         h.update(repr([round(v, 5) for row in o.matrix_world for v in row]).encode())
         h.update(_props(o, skip))
@@ -129,7 +139,7 @@ def track(scene, path: str, add: Mapping[str, int] = (), remove: Iterable[str] =
     else:
         data.pop(path, None)
     scene[TRACKED_PROP] = json.dumps(data, sort_keys=True)
-    _cache.clear()
+    REGISTRY.mark_dirty()  # a custom property sends no depsgraph update: the panel compares again
 
 
 def forget(roots) -> set:
@@ -173,13 +183,10 @@ def stamp(scene, session, roots: Mapping[str, Tuple[object, int]]) -> None:
 
 
 # --------------------------------------------------------------------------- scan
-_cache: Dict[str, object] = {}
-
-
-def is_shell(root) -> bool:
+def is_shell(root, kids=None) -> bool:
     """Every surface was deleted in Blender: only the invisible root is left. That is a deleted
     building (the writers refuse to export it)."""
-    return not any(o.type == 'MESH' and len(o.data.polygons) for o in (root, *root.children_recursive))
+    return not any(o.type == 'MESH' and len(o.data.polygons) for o in _tree(root, kids))
 
 
 def remove_shells(scene, objectids: Iterable[str]) -> None:
@@ -199,6 +206,7 @@ def scan(context) -> Optional[Tuple[str, List[Change]]]:
     scene = context.scene
     known = tracked(scene, path)
     feats: Dict[str, Tuple[str, bool]] = {}
+    kids = children_map()
     for gid, obj in export_scope.top_level_feature_objects(scene).items():
         if (gid not in known and obj.get(SOURCE_KIND_PROP) == "citydb" and obj.get(SOURCE_PATH_PROP) == path
                 and obj.get(bc.OBJECTID_PROP) == gid):
@@ -207,23 +215,28 @@ def scan(context) -> Optional[Tuple[str, List[Change]]]:
                 known[gid] = int(obj.get(bc.DB_FEATURE_ID_PROP) or 0)
             except (TypeError, ValueError):
                 known[gid] = 0
-        if is_shell(obj):
+        if is_shell(obj, kids):
             continue
-        feats[gid] = (obj.name, gid in known and obj.get(FINGERPRINT_PROP) == fingerprint(obj))
+        feats[gid] = (obj.name, gid in known and obj.get(FINGERPRINT_PROP) == fingerprint(obj, kids=kids))
     return path, changes.classify(feats, known)
 
 
-def scan_cached(context, max_age: float = 0.5):
-    """``scan`` for panel drawing: at most one scan per ``max_age`` seconds and scene."""
-    key, now = context.scene.name, time.monotonic()
-    if _cache.get("key") != key or now - float(_cache.get("t", 0.0)) > max_age:
-        _cache.update(key=key, t=now, value=scan(context))
-    return _cache["value"]
+def scan_cached(context):
+    """``scan`` for panel drawing: again only when the scene or the picked city model changed."""
+    return scene_fact(context, ("commit scan", update_citydb._scene_key(context)), lambda: scan(context))
 
 
-def selected_ids(context) -> List[str]:
-    """gml:ids of the top-level features the selection belongs to."""
-    by_name = {o.name: gid for gid, o in export_scope.top_level_feature_objects(context.scene).items()}
+def features_shown(context) -> Dict[str, Tuple[str, str]]:
+    """``{object name: (gml:id, feature type)}`` of the top-level features, for panel drawing."""
+    return scene_fact(context, "top-level features", lambda: {
+        o.name: (gid, export_scope._feature_name(o))
+        for gid, o in export_scope.top_level_feature_objects(context.scene).items()})
+
+
+def selected_ids(context, by_name=None) -> List[str]:
+    """gml:ids of the top-level features the selection belongs to (``by_name``: ``{object name: gml:id}``)."""
+    if by_name is None:
+        by_name = {o.name: gid for gid, o in export_scope.top_level_feature_objects(context.scene).items()}
     out = set()
     for o in context.selected_objects:
         while o is not None and o.name not in by_name:
@@ -350,7 +363,7 @@ def start_commit(context, objectids: Optional[Iterable[str]] = None, *, manual: 
     def on_done(result, error, cancelled):
         if path:
             bc._remove_file(path)
-        _cache.clear()
+        REGISTRY.mark_dirty()
         session.last_update = {"commit": True}
         finish = update_citydb._finish
         if cancelled:

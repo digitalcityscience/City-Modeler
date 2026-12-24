@@ -113,34 +113,43 @@ def _extract_face_subset(source_obj, face_indices, name):
     """Return a new, not-yet-linked object holding only ``face_indices`` of
     ``source_obj``'s mesh (by position, matching ``mesh.polygons`` order).
 
-    Implemented as copy-then-prune rather than rebuilding vertices/UVs by
-    hand: ``Mesh.copy()`` duplicates the full datablock (verts, loops, UV
-    layers, per-face material assignment) referencing the *same* Material
-    datablocks, then ``bmesh.ops.delete`` removes everything outside the
-    subset. This is what guarantees exact geometry/UV/appearance fidelity
-    for the kept faces with no reconstruction logic to get subtly wrong.
+    The full mesh (verts, loops, UV layers, per-face material assignment)
+    goes through a BMesh and ``bmesh.ops.delete`` removes everything outside
+    the subset, rather than rebuilding vertices/UVs by hand: exact
+    geometry/UV/appearance fidelity for the kept faces. The result goes into
+    a new mesh that only ever gets its own material slots: ``Mesh.copy()``,
+    renaming and ``materials.clear()`` each walk all meshes or objects of the
+    file, which made loading many buildings quadratic.
     """
-    new_mesh = source_obj.data.copy()
-    new_mesh.name = name
+    source = source_obj.data
+    new_mesh = bpy.data.meshes.new(name)
+    for key in source.keys():
+        new_mesh[key] = source[key]
 
     bm = bmesh.new()
-    bm.from_mesh(new_mesh)
+    bm.from_mesh(source)
     faces = list(bm.faces)  # positional order == mesh.polygons order
     keep = set(face_indices)
     to_delete = [f for i, f in enumerate(faces) if i not in keep]
     bmesh.ops.delete(bm, geom=to_delete, context='FACES')
+    used = sorted({f.material_index for f in bm.faces})
+    if source.materials:
+        for f in bm.faces:
+            f.material_index = used.index(f.material_index)
+        for i in used:
+            new_mesh.materials.append(source.materials[i])
     bm.to_mesh(new_mesh)
     bm.free()
+    if new_mesh.polygons:   # BMesh leaves an all-zero material_index out; the attribute must exist
+        new_mesh.polygons[0].material_index = new_mesh.polygons[0].material_index
     new_mesh.update()
-
-    _compact_material_slots(new_mesh)
 
     new_obj = bpy.data.objects.new(name, new_mesh)
     new_obj.matrix_world = source_obj.matrix_world.copy()
     return new_obj
 
 
-def explode_building_into_semantic_objects(obj, collection, schema_version: str = "3.0") -> bool:
+def explode_building_into_semantic_objects(obj, collection, schema_version: str = "3.0") -> list:
     """Split ``obj``'s flat mesh into boundary-surface/opening child objects.
 
     ``obj`` must be a flat (non-hierarchical, non-mesh-instance) Building or
@@ -153,9 +162,9 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
     off material custom properties already written identically by both
     readers' ``apply_materials_uvs``.
 
-    Returns True and marks ``obj["cgml_hierarchy_model"] = "semantic_objects"``
-    if anything was exploded; returns False (mesh left untouched) if there
-    was nothing recognizable to split, e.g. an empty mesh or one whose
+    Returns the new objects and marks ``obj["cgml_hierarchy_model"] =
+    "semantic_objects"``; returns ``[]`` (mesh left untouched) if there was
+    nothing recognizable to split, e.g. an empty mesh or one whose
     materials carry no ``SurfaceTyp``.
     """
     # Preserve the historical fallback: only known CityGML 2 input uses the
@@ -167,7 +176,7 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
     )
     mesh = obj.data
     if mesh is None or not mesh.polygons:
-        return False
+        return []
 
     materials = mesh.materials
 
@@ -201,7 +210,7 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
         grp.faces.append(poly.index)
 
     if not groups:
-        return False
+        return []
 
     def _is_opening(surface_type: str) -> bool:
         return surface_type.lower() in OPENING_FEATURE_TYPES
@@ -223,8 +232,9 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
         # rather than guessing where they belong.
 
     if not surface_groups and not opening_groups:
-        return False
+        return []
 
+    new_objs = []
     surface_objs_by_gml_id = {}
 
     for key, grp in surface_groups:
@@ -238,6 +248,7 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
         new_obj.parent = obj
         # B76: the faces are in obj's local space; a copied world matrix applied obj's transform twice
         new_obj.matrix_basis.identity()
+        new_objs.append(new_obj)
         if grp.gml_id:
             surface_objs_by_gml_id[grp.gml_id] = new_obj
 
@@ -256,6 +267,7 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
         parent_obj = surface_objs_by_gml_id.get(grp.filling_parent)
         new_obj.parent = parent_obj if parent_obj is not None else obj
         new_obj.matrix_basis.identity()  # B76: parents sit at obj's frame, the faces are obj-local
+        new_objs.append(new_obj)
 
     # Geometry must live in exactly one place: remove the exploded faces
     # from the Building's own mesh now that every one of them owns a new
@@ -272,4 +284,4 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
     _compact_material_slots(mesh)
 
     obj["cgml_hierarchy_model"] = "semantic_objects"
-    return True
+    return new_objs

@@ -384,7 +384,8 @@ class ChimneyToolEdit(ChimneyTool):
 
 def _copied(context):
     """B71: the object Copy remembered (window, door, balcony, chimney), or None."""
-    return bpy.data.objects.get(str(context.scene.get("cgml_semantic_stamp_source") or ""))
+    name = str(context.scene.get("cgml_semantic_stamp_source") or "")
+    return bpy.data.objects.get(name) if name else None  # a miss compares every object name
 
 
 def _kind(obj):
@@ -658,9 +659,9 @@ class CGML_OT_tool_pick(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def _step_button(layout, context, key, text=None):
+def _step_button(layout, context, key, text=None, reason=None):
     sub = layout.row(align=True)
-    sub.enabled = not step_reason(context, key)
+    sub.enabled = not (step_reason(context, key) if reason is None else reason)
     sub.operator(CGML_OT_tool_pick.bl_idname, text=text or _LABELS[key],
                  depress=tool_active(context, TOOL_IDS[key])).key = key
 
@@ -887,8 +888,9 @@ def draw_build_row(self, context):
     _op_button(grp, context, "from_footprint", "cgml.building_from_footprint")
 
     row.separator()
-    if step_reason(context, "roof"):
-        _step_button(row, context, "roof")  # grey, the tooltip says what is missing
+    roof_reason = step_reason(context, "roof")
+    if roof_reason:
+        _step_button(row, context, "roof", reason=roof_reason)  # grey, the tooltip says what is missing
     else:  # B26: a gallery straight on the selected building
         row.popover(panel=CGML_PT_roof_gallery.bl_idname, text="Roof")
 

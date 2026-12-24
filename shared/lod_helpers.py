@@ -225,11 +225,12 @@ def _top_level_mesh_objects(obj):
 
 def _all_lod_values_for_top_level(obj):
     values = []
-    for candidate in _top_level_objects(obj):
+    objects = _top_level_objects(obj)
+    for candidate in objects:
         lod = object_lod(candidate)
         if lod is not None:
             values.append(lod)
-    for mesh_obj in _top_level_mesh_objects(obj):
+    for mesh_obj in (o for o in objects if getattr(o, "type", None) == "MESH"):
         for mat in iter_mesh_materials(mesh_obj):
             lod = material_lod(mat)
             if lod is not None:

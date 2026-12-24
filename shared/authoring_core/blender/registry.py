@@ -5,8 +5,9 @@ an object's identity is its record's gml_id when it carries one (flag on,
 read through ``storage``), else its legacy ``obj["gml_id"]``. The index is
 derived state only:
 
-- ``load_post`` / ``undo_post`` / ``redo_post`` rebuild it, because those
-  replace every Object (stored references become invalid);
+- ``load_post`` / ``undo_post`` / ``redo_post`` drop it, because those
+  replace every Object (stored references become invalid); the next ``get``
+  rebuilds;
 - ``depsgraph_update_post`` only marks it dirty (R4: no handler writes
   records or touches meshes); the next ``get`` rebuilds lazily;
 - ``get`` validates the stored reference (``ReferenceError``, or an object
@@ -14,8 +15,11 @@ derived state only:
 
 ``bpy`` is imported lazily, so ``identity_of`` and ``GmlRegistry`` with an
 injected object source are unit-testable with fake objects.
+
+The same handlers bump ``REGISTRY.generation``, which ``scene_fact`` uses to
+keep what the panels ask for on every redraw until the scene changes.
 """
-import traceback
+import time
 
 from ..domain.registry_core import build_index
 from ..domain.registry_core import findings as registry_findings
@@ -62,6 +66,7 @@ class GmlRegistry:
         self._refs = {}
         self._dirty = True
         self.rebuild_count = 0
+        self.generation = 0  # +1 per scene change (scene_fact)
 
     # -- state -------------------------------------------------------------
     def records_enabled(self):
@@ -69,6 +74,7 @@ class GmlRegistry:
 
     def mark_dirty(self):
         self._dirty = True
+        self.generation += 1
 
     @property
     def dirty(self):
@@ -78,7 +84,7 @@ class GmlRegistry:
         """Drop every object reference (unregister); the next read rebuilds."""
         self._index = None
         self._refs = {}
-        self._dirty = True
+        self.mark_dirty()
 
     def rebuild(self):
         use_records = self.records_enabled()
@@ -154,6 +160,39 @@ class GmlRegistry:
 REGISTRY = GmlRegistry()
 
 
+# --------------------------------------------------------------------------
+# Facts about the whole scene, for drawing
+# --------------------------------------------------------------------------
+_facts = {}
+
+
+def scene_fact(context, name, compute):
+    """``compute()``, kept until the scene changes. For panel drawing only: operators compute their own.
+
+    Changed: a depsgraph update, undo, redo or file load (``REGISTRY.generation``), another scene, another
+    number of objects, another last operator. A custom property written by a script sends none of these, so a
+    value also ends after 0.5 s (longer when computing it is slow, so a redraw never spends most of its time
+    here). While Blender's own move / rotate / scale runs, which updates the scene per mouse move, it is kept.
+    Do not return Objects from ``compute``.
+    """
+    import bpy
+
+    wm, window = context.window_manager, context.window
+    last = wm.operators[-1].as_pointer() if len(wm.operators) else 0
+    same = (context.scene.session_uid, len(bpy.data.objects), last)
+    now = time.monotonic()
+    known = _facts.get(name)
+    if known is not None and known[0] == same:
+        if known[1] == REGISTRY.generation and now < known[2]:
+            return known[3]
+        if window is not None and any(op.bl_idname.startswith("TRANSFORM_OT_") for op in window.modal_operators):
+            return known[3]
+    value = compute()
+    done = time.monotonic()
+    _facts[name] = (same, REGISTRY.generation, done + max(0.5, 10 * (done - now)), value)
+    return value
+
+
 _logged = set()
 
 
@@ -206,23 +245,16 @@ def resolve(gml_id, fallback_name="", *, registry=None, by_name=None):
 # --------------------------------------------------------------------------
 # Handlers (registered from the add-on's register(); idempotent across reloads)
 # --------------------------------------------------------------------------
-def _rebuild_handler(*_args):
-    try:
-        REGISTRY.rebuild()
-    except Exception:
-        traceback.print_exc()  # a handler must never break load/undo
+def _cac_registry_on_load_post(*_args):
+    REGISTRY.clear()
 
 
-def _cac_registry_on_load_post(*args):
-    _rebuild_handler(*args)
+def _cac_registry_on_undo_post(*_args):
+    REGISTRY.clear()
 
 
-def _cac_registry_on_undo_post(*args):
-    _rebuild_handler(*args)
-
-
-def _cac_registry_on_redo_post(*args):
-    _rebuild_handler(*args)
+def _cac_registry_on_redo_post(*_args):
+    REGISTRY.clear()
 
 
 def _cac_registry_on_depsgraph_update_post(*_args):
@@ -262,3 +294,4 @@ def unregister():
     for list_name, fn in _HANDLERS.items():
         _remove_ours(getattr(bpy.app.handlers, list_name), fn.__name__)
     REGISTRY.clear()
+    _facts.clear()

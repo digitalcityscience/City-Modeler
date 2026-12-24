@@ -11,8 +11,8 @@ under a per-statement timeout and fall back to PostgreSQL's estimates.
 
 from __future__ import annotations
 
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, List, Optional, Tuple
 
 from . import errors
@@ -253,6 +253,28 @@ def inspect_database(server: ServerProfile, name: str, password: Optional[str] =
         return DatabaseInfo(name=name, status=DB_ERROR, message=redact(str(exc), [password]).splitlines()[0])
 
 
+def _map_parallel(fn, items: list, workers: int) -> list:
+    """``ThreadPoolExecutor.map`` on daemon threads: Python waits for a pool's threads at exit, so quitting Blender
+    during Connect hung until the running queries ended."""
+    results, errors_, todo = [None] * len(items), [], iter(range(len(items)))
+
+    def work():
+        for i in todo:
+            try:
+                results[i] = fn(items[i])
+            except Exception as exc:  # noqa: BLE001 - raised below, in the calling thread
+                errors_.append(exc)
+
+    threads = [threading.Thread(target=work, name=f"citydb-discover-{n}", daemon=True) for n in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors_:
+        raise errors_[0]
+    return results
+
+
 def discover(server: ServerProfile, password: Optional[str] = None, *,
              databases: Optional[Iterable[str]] = None, stats: bool = True) -> Tuple[DiscoveryResult, Optional[str]]:
     """Find every 3DCityDB v5 schema the user can reach on ``server``.
@@ -273,8 +295,7 @@ def discover(server: ServerProfile, password: Optional[str] = None, *,
             names = [r[0] for r in conn.execute(_SQL_LIST_DATABASES).fetchall()]
 
     workers = max(1, min(MAX_PARALLEL_DATABASES, len(names)))
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="citydb-discover") as pool:
-        dbs = list(pool.map(lambda n: inspect_database(server, n, used_password, stats=stats), names))
+    dbs = _map_parallel(lambda n: inspect_database(server, n, used_password, stats=stats), names, workers)
 
     result = DiscoveryResult(server_version=server_version, databases=dbs,
                              seconds=time.perf_counter() - t0)

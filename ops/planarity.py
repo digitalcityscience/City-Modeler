@@ -15,6 +15,7 @@ import bpy
 from bpy.props import FloatProperty
 from bpy.types import Operator
 
+from ..shared.busy import busy
 from ..shared.planarity import DEFAULT_TOLERANCE_M, flatten, non_planar_faces
 from ..shared.ring_opening_sync import building_ancestor
 
@@ -57,7 +58,7 @@ class _PlanarityBase:
                                          "(CityDoctor default 1 cm)")
 
     def execute(self, context):
-        with in_object_mode(context):
+        with in_object_mode(context), busy(self.bl_label):
             return self.run(context)
 
 

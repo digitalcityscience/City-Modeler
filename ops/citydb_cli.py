@@ -30,6 +30,14 @@ from ..common.os_utils import _is_windows, _is_linux, _is_macos, _os_label
 _CITYDB_MAIN_MODULE = "org.citydb.cli/org.citydb.cli.Launcher"
 # Characters cmd.exe interprets even inside quotes; a .bat cannot take them safely.
 _CMD_METACHARACTERS = set('&|<>^%!"\r\n')
+# Running citydb-tool processes that Esc may stop. A write to the database is not in here: it is never cut half way.
+_cancellable: set = set()
+
+
+def stop_running() -> None:
+    """Quit / Reload: stop what Esc would stop, instead of leaving it running without Blender."""
+    for proc in list(_cancellable):
+        proc.kill()
 
 
 def _quote_cql_literal(value: str) -> str:
@@ -175,6 +183,8 @@ class CityDBTool:
             args, cwd=cwd, env=child_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             shell=False, bufsize=1, encoding="utf-8", errors="replace",
         )
+        if cancelled is not None:
+            _cancellable.add(proc)
         lines: List[str] = []
 
         def _read():
@@ -200,6 +210,7 @@ class CityDBTool:
                 break
             time.sleep(0.05)
         proc.wait()
+        _cancellable.discard(proc)
         reader.join(timeout=5)
         if stopped:
             lines.append(stopped)
