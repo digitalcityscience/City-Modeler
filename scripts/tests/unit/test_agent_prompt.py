@@ -46,6 +46,18 @@ def test_long_lists_are_cut():
     assert "Ring 1 corners (CRS)" in next(line for line in t.splitlines() if "Ring 1" in line) and " ..." in t
 
 
+def test_an_earlier_attempt_is_told_once():
+    d = _data()
+    f = d["items"][0]["findings"][0]
+    f["tried"] = {"state": "NOT_ATTEMPTED", "attempt_id": "INC-1", "repair": None, "building": "DEHH_1",
+                  "note": "n", "time": "2026-12-24 16:22:55"}
+    line = next(x for x in render(d).splitlines() if "Already tried" in x)
+    assert "NOT_ATTEMPTED (attempt INC-1, no repair ran)." in line  # the note repeats the next step: left out
+    f["tried"].update(state="AUTO_REJECTED", repair="GE_P_NON_PLANAR", note="roof moved")
+    line = next(x for x in render(d).splitlines() if "Already tried" in x)
+    assert "repair `GE_P_NON_PLANAR`): roof moved. Do not repeat" in line
+
+
 def test_not_georeferenced_scene():
     d = _data()
     d["session"]["crs"] = ""

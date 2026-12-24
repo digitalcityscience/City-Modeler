@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 import uuid
@@ -39,6 +40,8 @@ URL_PROP = "tiles3d_url"
 ADOPTION_PROP = "tiles3d_adoption"
 CHECK_PROP = "tiles3d_geometry_check"
 ATTR_PREFIX = "tiles3d:"
+PROVENANCE = {"source_3dtiles_id": SOURCE_ID, "source_3dtiles_url": URL_PROP,
+              "source_3dtiles_attribution": "tiles3d_attribution"}   # written with an adopted building
 SOURCE_KIND_VALUE = "3dtiles"
 LAST_LOAD_KEY = "cgml3_tiles3d_last"
 STEP_INTERVAL_S = 0.02
@@ -864,6 +867,22 @@ class CGML3_OT_Tiles3DCheckGeometry(Operator):
 
 # ------------------------------------------------------------------------------ adoption
 
+def store_source_attributes(obj) -> None:
+    """The source's attributes go into the store the CityGML import fills: the attribute card shows them and every
+    export writes them under their own names. Our bookkeeping (``tiles3d_*``) stays in Blender; only where the
+    building came from is written with it (the source ID is the reference when the building got a new gml:id)."""
+    from ..common.unified_builder import _safe_store_json_chunks
+    attrs = {k: v if isinstance(v, (str, int, float, bool)) else json.dumps(v, ensure_ascii=False)
+             for k, v in json.loads(obj.get("tiles3d_attributes_json") or "{}").items() if v not in (None, "", [], {})}
+    if date := re.match(r"\d{4}-\d{2}-\d{2}", str(attrs.get("creationDate", ""))):   # CityGML's own creationDate
+        obj["creationDate"] = date.group()
+        del attrs["creationDate"]
+    for name, prop in PROVENANCE.items():
+        if obj.get(prop):
+            attrs[name] = obj[prop]
+    _safe_store_json_chunks(obj, "cgml3_generic_attributes_json", attrs)
+
+
 def prepare_adoption(context, identity: str) -> tuple:
     """Before Make City Object: give selected 3D Tiles meshes their gml:id by the identity policy.
 
@@ -895,6 +914,7 @@ def prepare_adoption(context, identity: str) -> tuple:
             del o["gml_id"]
         _clean(o.data, planar=True)   # the context mesh stays as delivered; a city object must be exportable
         o[ADOPTION_PROP] = mode
+        store_source_attributes(o)
         adopted.append(o)
     return adopted, refused
 

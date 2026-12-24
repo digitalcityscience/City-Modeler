@@ -36,9 +36,20 @@ def test_open_shell_row_carries_its_edges():
     assert len(vf.segments(shell[0], O)) == 8
 
 
+def test_blocks_touching_along_a_line_are_non_manifold_not_open():
+    a, b = cube_building(), cube_building()
+    for p in b["surfaces"][0]["polygons"]:
+        p["exterior"] = [(x + 1, y + 1, z) for x, y, z in p["exterior"]]
+    a["surfaces"][0]["polygons"] += b["surfaces"][0]["polygons"]
+    check = gc.check_building(a)
+    assert check["codes"] == {"GE_S_NON_MANIFOLD_EDGE": 1} and not check["closed"]
+    row = [r for r in vf.rows(last(a)) if r["code"] == "GE_S_NON_MANIFOLD_EDGE"]
+    assert row[0]["value"] == "1 edges" and len(vf.segments(row[0], O)) == 2
+
+
 def test_citydoctor_count_is_a_row_without_points():
     rows = vf.rows(last(cube_building()))
-    cd = [r for r in rows if r["label"] == "CityDoctor X"]
+    cd = [r for r in rows if r["label"] == "CityDoctor: X"]
     assert cd and cd[0]["value"] == "x2" and vf.targets(cd[0], O) == []
 
 

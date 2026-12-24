@@ -42,7 +42,7 @@ from ...shared.authoring_core.blender import gs_surface_dispatch as cac_gs_dispa
 from ...shared.authoring_core.domain.ir_to_groups import ExportBuildingGroups
 from ...shared.writer_geometry_ir_adapter import geom_buf_opening_entries, transformed_polygon_kwargs
 from ...shared import georef as gr
-from ...shared.writer_geometry import shell_is_closed
+from ...shared.writer_geometry import shell_is_closed, skip_collapsed
 
 NON_EXPORT_GENERIC_ATTR_KEYS = {
     "image_path",
@@ -59,6 +59,7 @@ NON_EXPORT_GENERIC_ATTR_PREFIXES = (
     "apt_",
     # add-on bookkeeping (source, DB feature id, attribute stores) is never CityGML content (T10)
     "cgml3_",
+    "tiles3d_",  # ops/tiles3d.py bookkeeping (uuid, placement, check result ...)
     "cgml_",  # B37: cgml_source, cgml_hierarchy_model, cgml_opening_link, ... (2.0 writer skips them too)
 )
 
@@ -464,6 +465,7 @@ def export_blender_to_citygml3(
     split_wall_roof_surfaces: bool = False,
     write_lod_solid_refs: bool = False,
     export_types: Optional[List[str]] = None,
+    geometry_skipped: Optional[list] = None,   # out: faces without area that were left out
 ):
     export_debug = False
     try:
@@ -3495,6 +3497,8 @@ def export_blender_to_citygml3(
     used_tex_names_global: set[str] = set()
     image_uri_map_global: dict[str, str] = {}
 
+    # once, not per object: the ids written below make every further call evaluate the whole scene again
+    deps = context.evaluated_depsgraph_get()
     for obj in objs:
         # Skip if already exported inline (e.g., TrafficSpace children of Section/Intersection)
         if obj.get("_inline_exported"):
@@ -3527,7 +3531,6 @@ def export_blender_to_citygml3(
         descendant_feature_poly_ids = set()
         
         com = add_cityobject_member(root)
-        deps = context.evaluated_depsgraph_get()
         obj_eval = obj.evaluated_get(deps)
         mesh = obj_eval.to_mesh(preserve_all_data_layers=True, depsgraph=deps)
 
@@ -4114,6 +4117,8 @@ def export_blender_to_citygml3(
                 feature.set(f"{{{NS['gml']}}}id", feat_id)
                 if obj.name and obj.name != feat_id:
                     SubElement(feature, Q("gml", "name")).text = obj.name
+                _write_lifespan_core(feature, obj)
+                _write_custom_attributes(feature, obj, ns_key)
                 _write_specific_attributes(feature, obj)
                 for child in _part_children:
                     _part_obj_to_building_el[id(child)] = feature
@@ -4816,6 +4821,10 @@ def export_blender_to_citygml3(
             ring_tgt_local, origin_tgt = trf.transform_with_origin(ring_xyz_arr, origin_src)
             ring_xyz_abs = (ring_tgt_local + np.asarray(origin_tgt, dtype=np.float64)).tolist()
             ring_xyz = [(float(p[0]), float(p[1]), float(p[2])) for p in ring_xyz_abs]
+            if skip_collapsed(ring_xyz, geometry_skipped, feature=str(obj.get("gml_id") or obj.name),
+                              polygon=str((mat.get("gml_polygon_id") if mat else "") or ""),
+                              surface=str((mat.get("con_surface_id") if mat else "") or ""), type=st):
+                continue
 
             if len(probe_abs_cur) < MAX_PROBE_POINTS:
                 for pt in ring_xyz:

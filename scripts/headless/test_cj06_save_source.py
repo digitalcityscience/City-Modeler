@@ -157,11 +157,11 @@ def case(label, path):
     res, err = call(bpy.ops.cgml3.save_cityjson_source, filepath=path)
     check(f"{label}: saved into the source", res == {'FINISHED'}, err)
     rec = last_export()
-    check(f"{label}: record (format, counts, kept, self-check, cjval not run)",
+    check(f"{label}: record (format, counts, kept, self-check, cjval ran)",
           rec.get("format") == "CityJSON (source)" and rec.get("changed_count") == 2 and rec.get("new_count") == 0
           and rec.get("deleted_count") == 0 and rec.get("untouched_buildings") == N - 2
           and rec.get("kept_not_loaded") == N - 4 and rec.get("kept_lods") == {"1.2": 2}
-          and rec.get("lost") == {} and rec.get("self_check") == "passed" and rec.get("cjval") == "not run",
+          and rec.get("lost") == {} and rec.get("self_check") == "passed" and rec.get("cjval") in ("valid", "valid with warnings"),
           json.dumps(rec)[:600])
 
     after = load_doc(path)

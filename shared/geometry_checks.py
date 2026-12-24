@@ -3,10 +3,12 @@
 They read what an export wrote (the same polygons CityDoctor sees), per Building / BuildingPart:
 
 - ``GE_S_NOT_CLOSED``: edges of the shell (boundary polygons, their holes and the openings'
-  fillings) not used by exactly two rings, for a building written with a lodNSolid (CityDoctor
+  fillings) used by one ring only (a hole), for a building written with a lodNSolid (CityDoctor
   checks solids only); without a solid the same finding is ``CGML_SHELL_OPEN`` (information: the
   writer left the solid out because of it). An open edge whose end lies on another open edge is
   counted as a T-junction
+- ``GE_S_NON_MANIFOLD_EDGE``: shell edges used by three or more rings (an inner face, or two parts
+  touching along a line): not a hole, so closing or welding does not apply
 - ``GE_R_SELF_INTERSECTION``: a ring crossing itself (2D, in its own plane)
 - ``GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE``: a polygon vertex farther than ``tolerance`` from the
   polygon's plane (CityDoctor's distance rule, 1 cm)
@@ -292,7 +294,14 @@ def check_building(bldg, tolerance=NON_PLANAR_TOL_M) -> dict:
                 details.setdefault("CGML_FILLING_WITHOUT_HOLE", []).append(
                     {"filling": f["id"], "type": f["type"], "surface": s["id"],
                      "rings": [_pts(fp["exterior"]) for fp in f["polygons"]]})
-    edges = open_edges(shell) if shell else []
+    unpaired = open_edges(shell) if shell else []
+    edges = [e for e in unpaired if e[2] == 1]
+    crowded = [e for e in unpaired if e[2] > 2]
+    if crowded:
+        codes["GE_S_NON_MANIFOLD_EDGE"] += 1
+        details["GE_S_NON_MANIFOLD_EDGE"] = {
+            "edge_count": len(crowded),
+            "edges": [{"a": a, "b": b, "uses": n} for a, b, n in crowded[:_MAX_LISTED]]}
     if edges:
         # like CityDoctor: an error only for a building written with a solid; otherwise the open
         # shell is why the writer left the solid out (B48) and is reported as information
@@ -302,7 +311,7 @@ def check_building(bldg, tolerance=NON_PLANAR_TOL_M) -> dict:
         details[code] = {
             "open_edges": len(edges), "t_junctions": len(tj),
             "edges": [{"a": a, "b": b, "uses": n} for a, b, n in edges[:_MAX_LISTED]]}
-    return {"codes": dict(codes), "details": details, "closed": not edges and bool(shell),
+    return {"codes": dict(codes), "details": details, "closed": not unpaired and bool(shell),
             "solid": bool(bldg.get("solid"))}
 
 
@@ -313,6 +322,17 @@ def check_file(path, tolerance=NON_PLANAR_TOL_M) -> dict:
         if any(s["polygons"] for s in bldg["surfaces"]):
             out[gid] = check_building(bldg, tolerance)
     return out
+
+
+def add_left_out(results, skipped) -> dict:
+    """Add the faces without area an export left out (``writer_geometry.skip_collapsed``; they are not in the file)
+    to ``results`` as ``GE_R_TOO_FEW_POINTS`` findings of their building."""
+    for s in skipped or ():
+        r = results.setdefault(s["feature"], {"codes": {}, "details": {}, "closed": None, "solid": False})
+        r["codes"]["GE_R_TOO_FEW_POINTS"] = r["codes"].get("GE_R_TOO_FEW_POINTS", 0) + 1
+        r["details"].setdefault("GE_R_TOO_FEW_POINTS", []).append(
+            {"polygon": s["polygon"], "surface": s["surface"], "rings": [s["ring"]]})
+    return results
 
 
 def summary(results) -> dict:

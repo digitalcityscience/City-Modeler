@@ -792,6 +792,9 @@ def importer_properties(node, thematic: Optional[dict] = None, schema: str = "2.
             for k, g in n.geometries.items() if g.extra.get("cityjson_lod")}
     if lods:
         props["cgml3_cityjson_lods"] = json.dumps(lods, sort_keys=True)
+    # null / list / object attributes: no CityGML type, only the CityJSON export writes them back
+    if node.extra.get("cityjson_raw_attributes"):
+        props["cgml3_cityjson_raw_attributes"] = json.dumps(node.extra["cityjson_raw_attributes"], sort_keys=True)
     return props
 
 

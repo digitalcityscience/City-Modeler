@@ -80,6 +80,7 @@ Every source ends up in the same internal model, the CityGML 3.0 feature tree. A
   - **Scope:** the whole scene, the selection, or a list of GML ids.
   - **CityJSONSeq:** a header line, then one feature per line.
   - **Vertex Precision:** 3 decimals = 1 mm by default.
+- **Official check:** every written CityJSON file is checked with [cjval](https://github.com/cityjson/cjval), the CityJSON validator of TU Delft (MIT). It ships with the add-on; the result is shown in the **Save** tab. It checks the format, not the geometry. Included for Windows and Linux (x64); on macOS for now, and for files that use a CityJSON Extension, the tab says "not run".
 - **Save into the source CityJSON file:** writes only what changed back into the file: changed, new and deleted buildings. Everything else stays exactly as it was in the file, including other city objects, other LoDs, metadata, extensions and geometry templates. The result is checked, written to a temporary file and only then renamed over the source, and only if the source was not changed on disk in the meantime. This works for buildings only.
 - **3DCityDB:** *Save → Commit* writes new, changed and deleted buildings, whichever format they were opened from.
 

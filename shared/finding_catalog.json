@@ -161,7 +161,7 @@
       "button": null,
       "manual": "Select > Select All by Trait > Non Manifold shows it. Delete the inner face; if two building parts touch, make them separate BuildingParts.",
       "kb_id": "KB-F-008",
-      "validator": "CityDoctor",
+      "validator": "both",
       "category": "shell",
       "symptoms": ["Select All by Trait > Non Manifold selects inner edges"],
       "root_causes": [{"cause": "Inner faces or parts touching along a line.", "confirmed": false, "evidence": []}],
@@ -274,9 +274,9 @@
       "kb_id": "KB-F-014",
       "validator": "CityDoctor",
       "category": "ring",
-      "symptoms": ["the exporter refuses the file: 'Refusing to export degenerate CityGML geometry' (EXPORT_FAILED)"],
+      "symptoms": ["the export leaves the polygon out and names it ('polygon(s) without area ... left out', geometry_skipped in the record); until 2026-12 it refused the whole file (EXPORT_FAILED)"],
       "root_causes": [
-        {"cause": "A zero-area polygon in the official source (1e-6 m2).", "confirmed": true, "evidence": ["CM-004", "CM-021"]},
+        {"cause": "A zero-area polygon in the official source (1e-6 m2; 3DBAG: triangles collapsed by rounding to 1 mm).", "confirmed": true, "evidence": ["CM-004", "CM-021", "scripts/headless/test_cj08_3dbag_export.py"]},
         {"cause": "Flatten squashed a mm-sized neighbour to a line.", "confirmed": true, "evidence": ["CM-020"]}
       ],
       "match": {"aliases": [], "conditions": ["a ring has fewer than three distinct corners or zero area"]},

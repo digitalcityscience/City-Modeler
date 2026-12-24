@@ -109,8 +109,8 @@ def cityjson_round_trip(out, src, lod=None):
     if not os.path.isfile(path):
         return
     rec = last_export()
-    check(f"{name}: export record (format, self-check, cjval not run)",
-          rec.get("format") == "CityJSON" and rec.get("self_check") == "passed" and rec.get("cjval") == "not run", str(rec)[:300])
+    check(f"{name}: export record (format, self-check, cjval ran)",
+          rec.get("format") == "CityJSON" and rec.get("self_check") == "passed" and rec.get("cjval") in ("valid", "valid with warnings"), str(rec)[:300])
     same(f"{name}: CityJSON -> scene -> CityJSON fingerprint", fingerprint(read_cj(src, lod)), fingerprint(read_cj(path)),
          allow=())
     seq = os.path.join(out, f"{name}_cj.city.jsonl")

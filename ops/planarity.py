@@ -70,7 +70,8 @@ class CGML_OT_check_planarity(_PlanarityBase, Operator):
         bad = [(o, non_planar_faces(o, self.tolerance)) for o in _scope(context)]
         bad = [(o, faces) for o, faces in bad if faces]
         # kept for Copy Agent Prompt (ops/agent_prompt.py): object, its Building's gml:id, (face, distance)
-        context.scene["cgml_last_planarity"] = json.dumps({"tolerance_m": self.tolerance, "objects": [
+        from ..shared.agent_api import _now
+        context.scene["cgml_last_planarity"] = json.dumps({"tolerance_m": self.tolerance, "time": _now(), "objects": [
             {"object": o.name, "building": str((building_ancestor(o) or o).get("gml_id") or ""),
              "faces": [[int(i), float(d)] for i, d in faces]} for o, faces in bad]})
         if not bad:

@@ -57,12 +57,21 @@ def _finding_lines(f: dict) -> List[str]:
                        f"{'may run unattended' if r.get('autonomous') else 'needs a person'}")
         if kb.get("next_step"):
             out.append(f"  - Next step (catalog): {kb['next_step']}")
+    t = f.get("tried")
+    if t:
+        note = t.get("note") or ""
+        if str(kb.get("next_step") or "").startswith(note):  # already on the line above
+            note = ""
+        out.append(f"  - Already tried {t['time']} on `{t['building']}`: {t['state']} (attempt {t['attempt_id']}, "
+                   + (f"repair `{t['repair']}`" if t.get("repair") else "no repair ran") + ")"
+                   + (f": {note}" if note else "") + ". Do not repeat it unless the geometry changed since.")
     for i, ring in enumerate((f.get("rings_crs") or [])[:3]):
         pts = " ".join(_xyz(p) for p in ring[:MAX_POINTS]) + (" ..." if len(ring) > MAX_POINTS else "")
         out.append(f"  - Ring {i + 1} corners (CRS): {pts}")
     if f.get("edges_crs"):
         e = f["edges_crs"]
-        out.append(f"  - Open edges (CRS), {len(e)}: " + " ".join(f"{_xyz(a)}-{_xyz(b)}" for a, b in e[:5])
+        kind = "Edges with more than two polygons" if f["code"] == "GE_S_NON_MANIFOLD_EDGE" else "Open edges"
+        out.append(f"  - {kind} (CRS), {len(e)}: "+ " ".join(f"{_xyz(a)}-{_xyz(b)}" for a, b in e[:5])
                    + (" ..." if len(e) > 5 else ""))
     for name, idx in (f.get("blender_faces") or {}).items():
         shown = ", ".join(str(i) for i in idx[:MAX_FACES]) + (" ..." if len(idx) > MAX_FACES else "")

@@ -134,6 +134,18 @@ def describe_ring_invalid(result: RingValidation) -> str:
     return "zero area"
 
 
+def skip_collapsed(ring_xyz: Ring3D, skipped: Optional[list], **where) -> bool:
+    """True when a mesh face is no surface (corners that coincide, no area): the writer leaves it out before it gets an
+    id, so nothing can reference it, and notes it in ``skipped``. Official data has them (3DBAG: triangles
+    collapsed by rounding to 1 mm); one of them must not stop the export of a whole city model."""
+    result = validate_ring(ring_xyz)
+    if result.valid:
+        return False
+    if skipped is not None:
+        skipped.append({**where, "reason": describe_ring_invalid(result), "ring": [list(p) for p in ring_xyz[:-1]]})
+    return True
+
+
 def format_poslist(ring_xyz: Ring3D, fmt: Formatter) -> str:
     flat: list[str] = []
     for x, y, z in ring_xyz:

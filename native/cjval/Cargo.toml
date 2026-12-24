@@ -1,0 +1,20 @@
+[package]
+name = "cgml-cjval"
+version = "0.10.0"   # follows the cjval version it wraps
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "cgml_cjval"
+crate-type = ["cdylib"]
+
+[dependencies]
+cjval = "=0.10.0"
+serde_json = "1.0"
+# abi3: one wheel per platform for every Python from 3.11 (Blender 5.0) on
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+
+[profile.release]
+strip = true
+lto = true

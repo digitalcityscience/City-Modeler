@@ -264,6 +264,9 @@ def test_main_python_only_regenerates_manifest_wheels(tmp_path, monkeypatch):
     )
     manifest_path = tmp_path / "blender_manifest.toml"
     manifest_path.write_text(MANIFEST_TEMPLATE, encoding="utf-8")
+    built = tmp_path / "native" / "cjval" / "dist" / "cgml_cjval-0.10.0-cp311-abi3-win_amd64.whl"
+    built.parent.mkdir(parents=True)
+    built.write_bytes(b"wheel")
 
     monkeypatch.setattr(
         fetch_deps.sys,
@@ -276,6 +279,8 @@ def test_main_python_only_regenerates_manifest_wheels(tmp_path, monkeypatch):
     text = manifest_path.read_text(encoding="utf-8")
     assert '"./wheels/lxml-6.0.2-cp311-cp311-win_amd64.whl",' in text
     assert "lxml-1.0.0" not in text
+    assert f'"./wheels/{built.name}",' in text   # built here, not on PyPI
+    assert (tmp_path / "wheels" / built.name).read_bytes() == b"wheel"
 
 
 def test_main_python_only_produces_expected_wheel_layout(tmp_path, monkeypatch):

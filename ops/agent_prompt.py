@@ -8,6 +8,7 @@ import platform
 import re
 import sys
 import time
+from datetime import datetime
 
 import bpy
 from bpy.props import EnumProperty, IntProperty, StringProperty
@@ -105,11 +106,39 @@ def _row_finding(row, objs, scene) -> dict:
     return f
 
 
+def _add_tried(items) -> None:
+    """``finding["tried"]``: the newest recorded repair attempt for that building and code (review queue), so the
+    next agent does not run it again. The queue is per computer, not per .blend: the time says how old it is."""
+    from ..shared import finding_catalog as fc
+    queue = fc.review_queue()  # newest first
+    for it in items:
+        ids = {it["building"]}
+        o = it["_objs"][0] if it["_objs"] else None
+        while o is not None:  # an attempt on the whole Building counts for its parts
+            ids.add(str(o.get("gml_id") or it["building"]))
+            o = o.parent
+        newest = {}
+        for a in queue:
+            if a.get("building_id") in ids:
+                newest.setdefault(a.get("finding_code"), a)
+        for f in it["findings"]:
+            a = newest.get(f["code"])
+            if a:
+                when = datetime.fromisoformat(a["updated"]).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+                f["tried"] = {"state": a["state"], "attempt_id": a["attempt_id"], "repair": a.get("repair"),
+                              "building": a["building_id"], "note": a.get("note") or "", "time": when}
+
+
 def collect(context, scope: str, index: int = -1, building: str = "") -> dict:
     """The prompt data of the last checks: one row (``ROW``), one building (``BUILDING``) or everything
-    (``ALL``: Check Geometry / CityDoctor rows and Check Planarity)."""
+    (``ALL``: Check Geometry / CityDoctor rows and Check Planarity). A newer geometry check of a building
+    replaces its older Check Planarity result."""
+    from ..shared import agent_api
     from .validation import _building_objects, last_rows
     scene = context.scene
+    last = json.loads(scene.get(agent_api.LAST_VALIDATION_KEY) or "{}")
+    plan = json.loads(scene.get(PLANARITY_KEY) or "{}")
+    plan_used = False
     rows = list(enumerate(last_rows(scene) or []))
     if scope == 'ROW':
         rows = [(i, r) for i, r in rows if i == index]
@@ -127,13 +156,13 @@ def collect(context, scope: str, index: int = -1, building: str = "") -> dict:
             order.append(gid)
         items[gid]["findings"].append(_row_finding(r, items[gid]["_objs"], scene))
     if scope == 'ALL':
-        tol = None
-        for e in json.loads(scene.get(PLANARITY_KEY) or "{}").get("objects", []):
+        tol = plan.get("tolerance_m")
+        for e in plan.get("objects", []):
             o = scene.objects.get(e["object"])
-            if o is None:
-                continue
-            tol = json.loads(scene[PLANARITY_KEY]).get("tolerance_m")
             gid = e.get("building") or ""
+            if o is None or (plan.get("time", "") < last.get("time", "") and gid in last.get("buildings", {})):
+                continue
+            plan_used = True
             key = gid or o.name
             if key not in items:
                 if len(items) >= MAX_BUILDINGS:
@@ -148,11 +177,14 @@ def collect(context, scope: str, index: int = -1, building: str = "") -> dict:
                          + (f", tolerance {tol * 1000:.1f} mm" if tol else ""),
                 "kb": guidance("GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE"),
                 "blender_faces": {o.name: [i for i, _d in e["faces"]]}, "blender_kind": "face"})
+    _add_tried(items.values())
     for it in items.values():
         it.pop("_objs", None)
     checks = {'ROW': "one finding of Check Geometry / CityDoctor", 'BUILDING': f"the findings of building {building}",
               'ALL': "the last Check Geometry / CityDoctor and Check Planarity"}
-    return {"check": checks[scope], "items": [items[k] for k in order]}
+    when = [f"{name} {t}" for name, t in (("geometry checked", last.get("time")),
+                                          ("planarity checked", plan_used and plan.get("time"))) if t]
+    return {"check": checks[scope] + (f" ({', '.join(when)})" if when else ""), "items": [items[k] for k in order]}
 
 
 class CGML_OT_copy_agent_prompt(Operator):

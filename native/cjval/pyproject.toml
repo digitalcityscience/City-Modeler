@@ -1,0 +1,11 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "cgml-cjval"
+description = "cjval, the official CityJSON validator, as a Python module for City Modeler"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE-cjval"]
+dynamic = ["version"]

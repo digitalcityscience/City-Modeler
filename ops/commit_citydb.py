@@ -285,6 +285,7 @@ def start_commit(context, objectids: Optional[Iterable[str]] = None, *, manual: 
         if problem is not None:
             bc._remove_file(path)
             raise RuntimeError(problem)
+    left_out = (export_scope.last_export(context.scene) or {}).get("geometry_skipped") if write else None
     print(f"[CityDB Commit] {session.label}: {changes.summary(todo)}")
 
     def worker(job):
@@ -400,6 +401,8 @@ def start_commit(context, objectids: Optional[Iterable[str]] = None, *, manual: 
         session.last_update.update(done=dict(done), written=True)
         text = (f"Committed to {session.label}: {done[NEW]} added, {done[CHANGED]} updated, "
                 f"{done[DELETED]} removed")
+        if left_out:
+            text += f"; {export_scope.skipped_text(left_out)}"
         if result.get("problem"):
             finish(session, f"{text} · {result['problem']}", 'ERROR', error=True)
         else:

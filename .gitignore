@@ -58,3 +58,6 @@ presets/
 
 # Default output of scripts/headless/cac_harness.py out_dir() when run without an argument.
 /cac-out/
+
+# Rust build output (native/cjval)
+/native/cjval/target/

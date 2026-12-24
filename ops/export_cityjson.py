@@ -13,6 +13,7 @@ import os
 import shutil
 import tempfile
 import time
+import traceback
 from types import SimpleNamespace
 
 import bpy
@@ -21,6 +22,7 @@ from bpy.types import Operator
 
 from ..shared import cityjson_open as co
 from ..shared import cityjson_writer as cw
+from ..shared import cjval
 from ..shared import export_scope
 from ..shared import georef as gr
 from ..shared.citygml_reader import read_document
@@ -45,16 +47,17 @@ def _gml_options(**over):
 
 
 def scene_cityjson_keys(scene):
-    """``(ids, lods)`` the CityJSON open stored on the objects: gml_id -> original CityJSON id (K2),
-    gml_id -> {"2": "2.2"} (K6)."""
-    ids, lods = {}, {}
+    """``(ids, lods, raws)`` the CityJSON open stored on the objects: gml_id -> original CityJSON id (K2),
+    gml_id -> {"2": "2.2"} (K6), gml_id -> the null / list / object attributes CityGML has no type for."""
+    ids, lods, raws = {}, {}, {}
     for o in scene.objects:
         gid = str(o.get("gml_id") or "")
         if not gid:
             continue
         if o.get("cgml3_cityjson_id"):
             ids[gid] = str(o["cgml3_cityjson_id"])
-        for key, target in (("cgml3_cityjson_surface_ids", ids), ("cgml3_cityjson_lods", None)):
+        for key, target in (("cgml3_cityjson_surface_ids", ids), ("cgml3_cityjson_lods", lods),
+                            ("cgml3_cityjson_raw_attributes", raws)):
             raw = o.get(key)
             if not raw:
                 continue
@@ -62,11 +65,11 @@ def scene_cityjson_keys(scene):
                 data = json.loads(raw)
             except (TypeError, ValueError):
                 continue
-            if target is None:
-                lods[gid] = data
+            if target is ids:
+                ids.update(data)
             else:
-                target.update(data)
-    return ids, lods
+                target[gid] = data
+    return ids, lods, raws
 
 
 def scene_to_ir(context, scope="SCENE", gml_ids=(), report=None, textures_out=None):
@@ -97,8 +100,7 @@ def scene_to_ir(context, scope="SCENE", gml_ids=(), report=None, textures_out=No
                     shutil.copy2(src, os.path.join(dest, uri))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    ids, lods = scene_cityjson_keys(context.scene)
-    cw.annotate(roots, ids, lods)
+    cw.annotate(roots, *scene_cityjson_keys(context.scene))
     return roots, rec
 
 
@@ -120,8 +122,9 @@ def export_file(context, path, scope="SCENE", gml_ids=(), seq=False, precision=3
     world = gr.world()
     if co.source_conflict(world, path):
         raise ValueError(REFUSE_SOURCE.format(name=os.path.basename(path)))
-    if export_preflight(report=report):
-        raise ValueError("consistency errors, see above")
+    errors = []
+    if export_preflight(report=lambda _level, text: errors.append(text)):
+        raise ValueError("; ".join(errors))
     textures = {"dir": os.path.dirname(path)} if context.scene.cgml3.export_textures else None
     roots, rec3 = scene_to_ir(context, scope, export_scope.parse_ids(gml_ids), report, textures)
     doc, rep = cw.write_document(roots, _scene_crs(), precision, textures)
@@ -145,7 +148,7 @@ def export_file(context, path, scope="SCENE", gml_ids=(), seq=False, precision=3
                written_by_type=by_type, skipped=skipped, skipped_count=len(skipped),
                city_objects=rep["objects"], not_written=rep["not_written"], reduced=rep["reduced"],
                reduced_ids=rep["reduced_ids"], notes=notes,
-               writer_warnings=len(rep["warnings"]), self_check="passed", cjval="not run")
+               writer_warnings=len(rep["warnings"]), self_check="passed", **cjval.check_file(path))
     context.scene[export_scope.LAST_EXPORT_KEY] = json.dumps(rec)
     return rec
 
@@ -188,7 +191,7 @@ def source_changes(context, path) -> dict:
     names = {NEW: "new", CHANGED: "changed", DELETED: "deleted", SYNCED: "same"}
     for c in classify(feats, {g: 0 for g in loaded}):
         out[names[c.kind]].append(c.objectid)
-    obj_ids, lods = scene_cityjson_keys(scene)
+    obj_ids, lods, _raws = scene_cityjson_keys(scene)
     out["loaded_lods"] = {obj_ids.get(g, g): sorted(set(m.values())) for g, m in lods.items()}
     # CJ-07: roads and furniture are opened and exported, but not merged into a source file
     other = sum(1 for t in types.values() if t in cw.TOP_TYPES and t not in cw.ROOT_TYPES)
@@ -228,7 +231,7 @@ def _source_record(path, ch, mrep, wrep, dry_run) -> dict:
             "untouched_objects": (mrep or {}).get("untouched_objects", 0), "kept_lods": kept_lods, "lost": lost,
             "preserved": (mrep or {}).get("preserved") or {}, "not_written": wrep.get("not_written") or {},
             "writer_warnings": len(wrep.get("warnings") or ()), "notes": notes, "dry_run": bool(dry_run),
-            "self_check": "passed" if mrep else "not run", "cjval": "not run"}
+            "self_check": "passed" if mrep else "not run", "cjval": cjval.NOT_RUN}
 
 
 def save_source(context, path, dry_run=False, report=None) -> dict:
@@ -256,12 +259,15 @@ def save_source(context, path, dry_run=False, report=None) -> dict:
         return rec
     if not dry_run:
         from ..shared.authoring_core.blender.consistency_view import export_preflight
-        if export_preflight(report=report):
-            raise ValueError("consistency errors, see above")
+        errors = []
+        if export_preflight(report=lambda _level, text: errors.append(text)):
+            raise ValueError("; ".join(errors))
     written, wrep = {"type": "CityJSON", "version": cw.VERSION, "CityObjects": {}, "vertices": [],
                      "transform": {"scale": [1, 1, 1], "translate": [0, 0, 0]}}, {}
+    left_out = []
     if write_ids:
-        roots, _rec3 = scene_to_ir(context, "IDS", write_ids, report)
+        roots, rec3 = scene_to_ir(context, "IDS", write_ids, report)
+        left_out = rec3.get("geometry_skipped") or []
         written, wrep = cw.write_document(roots, _scene_crs(), 3)
         missing = [g for g in write_ids if ch["ids"][g] not in written["CityObjects"]]
         if missing:
@@ -273,7 +279,10 @@ def save_source(context, path, dry_run=False, report=None) -> dict:
     for w in wrep.get("warnings") or ():
         print(f"[CityJSON] {w}")
     rec = _source_record(path, ch, mrep, wrep, dry_run)
-    if not dry_run:   # the file now holds the scene's version: stamp it, track the new and deleted
+    rec["geometry_skipped"] = left_out
+    if not dry_run:
+        # the file now holds the scene's version: stamp it, track the new and deleted
+        rec.update(cjval.check_file(path))
         context.view_layer.update()
         objs = export_scope.top_level_feature_objects(context.scene)
         for gid in write_ids:
@@ -289,8 +298,9 @@ _PREVIEW = {}   # path -> dry-run record shown in the confirmation dialog
 
 
 def source_dialog_lines(rec) -> list:
-    return ([f"File: {rec['path']}"] + rec["notes"]
-            + ["Checked before writing (self-check, temporary file); not validated with cjval"])
+    left_out = rec.get("geometry_skipped")
+    return ([f"File: {rec['path']}"] + rec["notes"] + ([export_scope.skipped_text(left_out)] if left_out else [])
+            + ["Checked before writing (self-check, temporary file); cjval checks the file after saving"])
 
 
 class CGML3_OT_SaveCityJSONSource(Operator):
@@ -317,11 +327,12 @@ class CGML3_OT_SaveCityJSONSource(Operator):
             return {'CANCELLED'}
         if ctx.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
+        from ..ui import export_result
+        self.asked = True
         try:
             _PREVIEW[path] = save_source(ctx, path, dry_run=True)
         except (ValueError, CityJSONError) as e:
-            self.report({'ERROR'}, f"Save into source cancelled: {e}")
-            return {'CANCELLED'}
+            return export_result.failed(self, ctx.scene, path, str(e), "Save into source")
         self.filepath = path
         return ctx.window_manager.invoke_props_dialog(self, width=520, title="Save into Source File",
                                                       confirm_text="Save")
@@ -339,13 +350,15 @@ class CGML3_OT_SaveCityJSONSource(Operator):
             return {'CANCELLED'}
         if ctx.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
+        from ..ui import export_result
         try:
             rec = save_source(ctx, path, report=self.report)
         except (ValueError, CityJSONError) as e:
-            self.report({'ERROR'}, f"Save into source cancelled, {os.path.basename(path)} unchanged: {e}")
-            return {'CANCELLED'}
+            return export_result.failed(self, ctx.scene, path, f"{os.path.basename(path)} unchanged: {e}",
+                                        "Save into source")
         finally:
             _PREVIEW.pop(path, None)
+        export_result.done(self, ctx.scene, rec["path"])
         self.report({'WARNING'} if rec["skipped"] or rec["lost"] else {'INFO'}, export_scope.summary(rec))
         return {'FINISHED'}
 
@@ -370,6 +383,7 @@ class CGML3_OT_ExportCityJSONFile(Operator):
                       "traffic spaces are flattened into their road and counted in the summary; other feature "
                       "types are counted, not written")
 
+    no_area = {}   # filled by invoke for the check in the file dialog
     filepath: StringProperty(name="Output File", subtype='FILE_PATH')
     filter_glob: StringProperty(default="*.json;*.jsonl", options={'HIDDEN'})
     sequence: BoolProperty(name="CityJSONSeq (.city.jsonl)", default=False,
@@ -385,6 +399,11 @@ class CGML3_OT_ExportCityJSONFile(Operator):
                                   description="Comma-separated GML ids of top-level features (scope GML ids)")
 
     def draw(self, ctx):
+        from ..ui.export_result import draw_check
+        params = getattr(ctx.space_data, "params", None)   # the name typed in the file dialog
+        target = os.path.join(os.fsdecode(params.directory), params.filename) if params else self.filepath
+        draw_check(self.layout, ctx, self.no_area,
+                   os.path.basename(target) if co.source_conflict(gr.world(), target) else "")
         col = self.layout.column()
         col.prop(self, "scope")
         if self.scope == 'IDS':
@@ -396,6 +415,8 @@ class CGML3_OT_ExportCityJSONFile(Operator):
         if not self.filepath:
             self.filepath = "export.city.jsonl" if self.sequence else "export.city.json"
         self.scope = 'SELECTION' if ctx.selected_objects else 'SCENE'
+        from ..ui.export_result import faces_without_area
+        self.asked, self.no_area = True, faces_without_area(ctx.scene)
         ctx.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
@@ -408,14 +429,17 @@ class CGML3_OT_ExportCityJSONFile(Operator):
             os.makedirs(os.path.dirname(path), exist_ok=True)
         if ctx.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
+        from ..ui import export_result
         try:
             rec = export_file(ctx, path, self.scope, self.scope_gml_ids, self.sequence, self.precision,
                               report=self.report)
-        except (ValueError, CityJSONError) as e:
-            self.report({'ERROR'}, f"CityJSON Export cancelled: {e}")
-            return {'CANCELLED'}
+        except Exception as e:  # noqa: BLE001 - said in the Save tab
+            if not isinstance(e, (ValueError, CityJSONError)):
+                traceback.print_exc()
+            return export_result.failed(self, ctx.scene, path, str(e) or type(e).__name__, "CityJSON Export")
+        export_result.done(self, ctx.scene, rec["path"])
         self.report({'WARNING'} if rec["skipped"] or rec["notes"] else {'INFO'}, export_scope.summary(rec))
-        self.report({'INFO'}, f"CityJSON Export finished: {path} (self-check passed; not validated with cjval)")
+        self.report({'INFO'}, f"CityJSON Export finished: {path} (self-check passed; {cjval.text(rec)})")
         return {'FINISHED'}
 
 

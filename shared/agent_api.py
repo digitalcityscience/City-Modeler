@@ -366,12 +366,19 @@ def _guard_records(objs, what):
         raise CommandError("RECORD_BACKED", msg)
 
 
-def _building(gml_id):
+def _building(gml_id, parts=False):
+    """A top-level Building; ``parts`` also takes a BuildingPart (the geometry check and repair commands)."""
     from ..ops.installation_authoring import building_root
     obj = _need(gml_id)
-    if building_root(obj) is not obj:
-        raise CommandError("NOT_A_BUILDING", f"{gml_id!r} is not a Building / BuildingPart")
-    return obj
+    root = building_root(obj)
+    if root is obj or (parts and root is not None and obj.get("cgml3_feature") == "BuildingPart"):
+        return obj
+    raise CommandError("NOT_A_BUILDING", f"{gml_id!r} is not a Building{' / BuildingPart' if parts else ''}")
+
+
+def _export_ids(gml_ids):
+    """The export's IDS scope takes top-level features only: a BuildingPart goes out with its whole Building."""
+    return [_gid(building_ancestor_of(_need(g))) for g in gml_ids]
 
 
 def _wall_surface(wall_id, face):
@@ -680,6 +687,8 @@ def _export(path, version, scope, gml_ids, xsd, format, seq, precision) -> dict:
     warnings = []
     if rec["skipped"]:
         warnings.append(f"{rec['skipped_count']} top-level feature(s) not written")
+    if rec.get("geometry_skipped"):
+        warnings.append(export_scope.skipped_text(rec["geometry_skipped"]))
     if rec.get("xsd") == "invalid":
         warnings.append("XSD validation failed (see the citygml_xsd_check text block)")
     return result(True, message=export_scope.summary(rec) + f"; XSD {rec.get('xsd')}; geometry not checked",
@@ -690,6 +699,7 @@ def _export_cityjson(ctx, path, scope, ids, seq, precision) -> dict:
     """CJ-03: the operator's path (``ops/export_cityjson.export_file``); an old file at ``path`` is
     only replaced once the new one passed the self-check."""
     from . import export_scope
+    from . import cjval
     from .cityjson_reader import CityJSONError
     from ..ops.export_cityjson import export_file
     if not path.lower().endswith(".jsonl" if seq else ".json"):
@@ -704,8 +714,10 @@ def _export_cityjson(ctx, path, scope, ids, seq, precision) -> dict:
         raise CommandError("EXPORT_FAILED", str(e))
     if rec["skipped"]:
         warnings.append(f"{rec['skipped_count']} top-level feature(s) not written")
+    if rec.get("geometry_skipped"):
+        warnings.append(export_scope.skipped_text(rec["geometry_skipped"]))
     warnings += rec["notes"]
-    return result(True, message=export_scope.summary(rec) + "; self-check passed; not validated with cjval; "
+    return result(True, message=export_scope.summary(rec) + "; self-check passed; " + cjval.text(rec) + "; "
                   "geometry not checked", warnings=warnings, export=rec)
 
 
@@ -715,6 +727,7 @@ def save_cityjson_source(path=None, dry_run=False) -> dict:
     opened from (``path``: needed when the scene has several sources). ``dry_run``: only the change
     summary (``export``: changed / new / deleted ids, kept and lost counts), nothing written."""
     from . import cityjson_open as co
+    from . import cjval
     from . import export_scope
     from . import georef as gr
     from .cityjson_reader import CityJSONError
@@ -734,7 +747,7 @@ def save_cityjson_source(path=None, dry_run=False) -> dict:
         raise CommandError("EXPORT_FAILED", str(e))
     what = "would be written (dry run, nothing written)" if dry_run else "written"
     return result(True, message=f"{export_scope.summary(rec)}; {what}; self-check {rec['self_check']}; "
-                  "not validated with cjval", warnings=warnings + rec["notes"][1:], export=rec)
+                  + cjval.text(rec), warnings=warnings + rec["notes"][1:], export=rec)
 
 
 # =========================================================================== error journal
@@ -770,9 +783,18 @@ def findings_file(building_id, path, citydoctor=True, version="3.0") -> dict:
     import os
     from . import finding_catalog
     gid = str(building_id or "").strip()
-    _building(gid)
+    _building(gid, parts=True)
     res = validate.__wrapped__([gid], version, citydoctor)
-    rep = finding_catalog.building_findings(gid, res["buildings"].get(gid, {}), source=os.path.basename(str(path)))
+    source = os.path.basename(str(path))
+    rep = finding_catalog.building_findings(gid, res["buildings"].get(gid, {}), source=source)
+    for part, checked in res["buildings"].items():  # a Building's parts carry their own findings
+        if part != gid:
+            sub = finding_catalog.building_findings(part, checked)
+            for item in sub["findings"]:
+                item.setdefault("ids", {})["building"] = part
+            rep["findings"] += sub["findings"]
+            rep["open"] += sub["open"]
+            rep["operator"] += sub["operator"]
     with open(path, "w", encoding="utf-8") as f:
         json.dump(rep, f, indent=1)
     return result(True, message=f"{rep['open']} finding(s), {rep['operator']} waiting for an operator; written to "
@@ -781,6 +803,12 @@ def findings_file(building_id, path, citydoctor=True, version="3.0") -> dict:
 
 # =========================================================================== validation (A5, B60)
 LAST_VALIDATION_KEY = "cgml_last_validation"
+
+
+def _now() -> str:
+    """When a check ran, as stored with its result (compared as text, shown in Copy Agent Prompt)."""
+    import time
+    return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _ids(building_ids):
@@ -822,13 +850,13 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
     from . import citydoctor as cdr
     from . import geometry_checks
     ids = _ids(building_ids)
-    for gid in ids:
-        _building(gid)
+    asked = [_building(gid, parts=True) for gid in ids]
     tolerance = _number("tolerance", tolerance, positive=True)
     tmp = tempfile.mkdtemp(prefix="cgml_validate_")
     path = os.path.join(tmp, "validate.gml")
-    res = export.__wrapped__(path, version, scope="IDS" if ids else "SCENE", gml_ids=ids, xsd=True)
-    checks = geometry_checks.check_file(path, tolerance)
+    res = export.__wrapped__(path, version, scope="IDS" if ids else "SCENE", gml_ids=_export_ids(ids), xsd=True)
+    checks = geometry_checks.add_left_out(geometry_checks.check_file(path, tolerance),
+                                          res["export"].get("geometry_skipped"))
     warnings, cd = [], None
     if citydoctor:
         validator = citydoctor_validator()
@@ -840,12 +868,18 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
                 cd = cdr.parse_report(cdr.run(validator, path))
             except Exception as e:  # noqa: BLE001 - Java / report problems are a warning, the checks stand
                 warnings.append(f"CityDoctor failed: {e}")
+    if any(o.get("cgml3_feature") == "BuildingPart" for o in asked):  # the file holds the whole Building
+        keep = {_gid(m) for o in asked for m in [o, *o.children_recursive]
+                if m.get("cgml3_feature") in BUILDING_TYPES}
+        checks = {k: v for k, v in checks.items() if k in keep}
+        if cd:
+            cd["buildings"] = {k: v for k, v in cd.get("buildings", {}).items() if k in keep}
     buildings = merge_validation(checks, cd)
     from . import finding_catalog
     found = set(geometry_checks.summary(checks)) | set((cd or {}).get("global") or {})
     out = {"path": path, "xsd": res["export"].get("xsd"), "buildings": buildings,
            "summary": geometry_checks.summary(checks), "citydoctor": cd["global"] if cd else None,
-           "advice": finding_catalog.advice(sorted(found))}
+           "advice": finding_catalog.advice(sorted(found)), "time": _now()}
     bpy.context.scene[LAST_VALIDATION_KEY] = json.dumps(out)
     bad = sum(1 for b in buildings.values() if b["checks"] or b["citydoctor"])
     return result(True, message=f"{len(buildings)} building(s) checked, {bad} with findings; XSD {out['xsd']}",
@@ -890,7 +924,7 @@ def _closure_state(gid_by_owner, version):
     import tempfile
     from . import geometry_checks
     path = os.path.join(tempfile.mkdtemp(prefix="cgml_close_"), "close.gml")
-    export.__wrapped__(path, version, scope="IDS", gml_ids=list(gid_by_owner), xsd=False)
+    export.__wrapped__(path, version, scope="IDS", gml_ids=_export_ids(gid_by_owner), xsd=False)
     return geometry_checks.read_buildings(path)
 
 
@@ -992,7 +1026,7 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
     if code not in REPAIR_CODES:
         raise CommandError("BAD_ARGUMENT", f"code must be one of {REPAIR_CODES} (got {code!r})")
     _leave_edit_mode()
-    root = _building(building_id)
+    root = _building(building_id, parts=True)
     tolerance = _number("tolerance", tolerance, positive=True)
     angle_deg = _number("angle_deg", angle_deg, 0.01, 45.0)
     shells = _shells(root)
@@ -1650,7 +1684,7 @@ def preview_geometry_repair(building_id, repair_code, tolerance=DEFAULT_TOLERANC
     from . import finding_catalog as fc
     from . import geometry_repair as gr
     _leave_edit_mode()
-    root = _building(building_id)
+    root = _building(building_id, parts=True)
     code = str(repair_code or "").upper()
     entry = fc.repair_entry(code)
     if entry is None:
@@ -1738,7 +1772,7 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
     import os
     from . import finding_catalog as fc
     _leave_edit_mode()
-    root = _building(building_id)
+    root = _building(building_id, parts=True)
     gid, code = _gid(root), str(repair_code or "").upper()
     if code.startswith("GE_P_NON_PLANAR") and code != "GE_P_NON_PLANAR_SPLIT":
         code = "GE_P_NON_PLANAR"
@@ -1798,14 +1832,14 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
     if folder:
         os.makedirs(folder, exist_ok=True)
         ev["before_gml"] = os.path.join(folder, "before.gml" if workdir else f"{gid}_before.gml")
-        export.__wrapped__(ev["before_gml"], version, scope="IDS", gml_ids=[gid], xsd=False)
+        export.__wrapped__(ev["before_gml"], version, scope="IDS", gml_ids=_export_ids([gid]), xsd=False)
     fc.review_event(attempt, "REPAIR_RUNNING", who, pid=os.getpid(), before_gml=ev.get("before_gml"),
                     source_path=src, **base)
     roofs, links, ident, snap = _roof_state(root), _associations(root), _identity(root), _snapshot(root)
     polys = _surface_polygons(root) if roof_policy == "justified" else None
     try:
         rep = repair(gid, code, version=version)
-        root = _building(gid)
+        root = _building(gid, parts=True)
         problems = []
         if not rep["ok"]:
             problems.append(f"repair refused: {rep['error_code']} {rep['message']}")
@@ -1845,7 +1879,7 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
                         evidence=ev, problems=problems)
         if folder:
             ev["after_gml"] = os.path.join(folder, "after.gml" if workdir else f"{gid}_after.gml")
-            export.__wrapped__(ev["after_gml"], version, scope="IDS", gml_ids=[gid], xsd=False)
+            export.__wrapped__(ev["after_gml"], version, scope="IDS", gml_ids=_export_ids([gid]), xsd=False)
         changed = [c["gml_id"] or c["object"] for c in ev["geometry_diff"]["changed"]]
         return done(True, "APPLIED", f"{code} on {gid}: {rep['message']}; roofs, identity and window/door walls "
                     "unchanged, no check got worse; draft waits for a person's review", evidence=ev, changed=changed,
@@ -1884,7 +1918,7 @@ def autonomous_repair_building(building_id, workdir, citydoctor=False, version="
     import json
     import os
     from . import finding_catalog as fc
-    root = _building(building_id)
+    root = _building(building_id, parts=True)
     gid = _gid(root)
     os.makedirs(os.path.join(workdir, gid), exist_ok=True)
     summary = {"building_id": gid, "attempts": [], "not_attempted": [], "found": [], "left": []}
@@ -2038,7 +2072,7 @@ def recover_interrupted_repairs() -> dict:
 def validate_repair_result(building_id, baseline, citydoctor=False, version="3.0") -> dict:
     """Check the building again and compare with ``baseline`` (``evidence["before"]`` of a repair, ``{"validator:code":
     n}``): ``worse`` (codes that rose), ``better``, ``same``. ``ok`` is False when anything got worse."""
-    gid = _gid(_building(building_id))
+    gid = _gid(_building(building_id, parts=True))
     now, res = _check_counts(gid, citydoctor, version)
     worse = _worse(dict(baseline or {}), now)
     better = {k: [n, now.get(k, 0)] for k, n in dict(baseline or {}).items() if now.get(k, 0) < n}

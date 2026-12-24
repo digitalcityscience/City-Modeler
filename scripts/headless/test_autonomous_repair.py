@@ -293,7 +293,7 @@ def run_all():
     os.makedirs(BASE, exist_ok=True)
     codes = {}
     for ph in ("A", "B", "C", "D"):
-        p = subprocess.run([bpy.app.binary_path, "-b", "--python-exit-code", "1", "--python", __file__, "--", ph, BASE],
+        p = subprocess.run([bpy.app.binary_path, "-b", "--python-use-system-env", "--python-exit-code", "1", "--python", __file__, "--", ph, BASE],
                            capture_output=True, text=True, encoding="utf-8", errors="replace")
         codes[ph] = p.returncode
         for line in p.stdout.splitlines():

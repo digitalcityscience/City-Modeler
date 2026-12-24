@@ -188,8 +188,10 @@ def written_feature_ids(path: str) -> list[str]:
     return ids
 
 
-def record_export(scene, path: str, version: str, scope: str, target: str = "file") -> dict:
-    """Compare the written file with the scene, store the JSON record on the scene and return it."""
+def record_export(scene, path: str, version: str, scope: str, target: str = "file",
+                  geometry_skipped=()) -> dict:
+    """Compare the written file with the scene, store the JSON record on the scene and return it.
+    ``geometry_skipped``: the faces without area the writer left out."""
     written = written_feature_ids(path)
     features = top_level_features(scene)
     written_set = set(written)
@@ -204,9 +206,17 @@ def record_export(scene, path: str, version: str, scope: str, target: str = "fil
         "written_count": len(written), "skipped_count": len(skipped), "not_citygml": plain_objects(scene),
         "written": written, "skipped": skipped, "written_by_type": by_type,
         "xsd": "not run", "geometry_checked": False,  # B57: say what was not checked
+        "geometry_skipped": list(geometry_skipped or ()),
     }
     scene[LAST_EXPORT_KEY] = json.dumps(rec)
     return rec
+
+
+def skipped_text(skipped) -> str:
+    """What the writer left out, in one sentence."""
+    n = len({s["feature"] for s in skipped})
+    return (f"{len(skipped)} polygon(s) without area in {n} building(s) left out (their corners coincide, "
+            "there is no surface to write)")
 
 
 def summary(rec: dict) -> str:
@@ -218,6 +228,8 @@ def summary(rec: dict) -> str:
     if plain:
         text += (f"; {len(plain)} Blender object(s) without a CityGML type not written: "
                  + ", ".join(plain[:5]) + (" ..." if len(plain) > 5 else "") + " (Make CityGML turns one into a building)")
+    if rec.get("geometry_skipped"):
+        text += "; " + skipped_text(rec["geometry_skipped"])
     for note in rec.get("notes") or ():   # CJ-03: what a CityJSON export left out
         text += f"; {note}"
     return text

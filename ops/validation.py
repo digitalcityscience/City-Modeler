@@ -101,7 +101,8 @@ class CGML_OT_citydoctor_validate(Operator):
         def worker(job):
             job.set_progress(0, 0, "CityDoctor (Java)")
             cd = citydoctor.parse_report(citydoctor.run(validator, path))
-            return cd, geometry_checks.check_file(path)
+            return cd, geometry_checks.add_left_out(geometry_checks.check_file(path),
+                                                    res["export"].get("geometry_skipped"))
 
         def on_done(result, error, cancelled):
             say = report or (lambda level, text: background_job_notify(text, next(iter(level))))
@@ -115,7 +116,7 @@ class CGML_OT_citydoctor_validate(Operator):
             buildings = agent_api.merge_validation(checks, cd)
             scene[agent_api.LAST_VALIDATION_KEY] = json.dumps(
                 {"path": path, "buildings": buildings, "summary": geometry_checks.summary(checks),
-                 "citydoctor": cd["global"]})
+                 "citydoctor": cd["global"], "time": agent_api._now()})
             _report_findings(say, buildings, geometry_checks.summary(checks), cd["global"])
 
         job = background_job.Job("citydoctor", worker, on_done=on_done, label="CityDoctor")
@@ -394,6 +395,7 @@ class CGML_OT_clear_findings(Operator):
     def execute(self, context):
         from ..shared import agent_api
         context.scene.pop(agent_api.LAST_VALIDATION_KEY, None)
+        context.scene.pop("cgml_last_planarity", None)  # Copy Agent Prompt must not bring it back
         return {'FINISHED'}
 
 

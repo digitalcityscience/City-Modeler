@@ -225,19 +225,22 @@ def _write_scene_gml(op, ctx, out_path: str, target: str = "file") -> dict:
     export). Returns the written/skipped record (also in ``scene["cgml_last_export"]``, B56)."""
     from .shared import export_scope
     with export_scope.export_selection(ctx.view_layer, ctx.scene, op.scope, op.scope_gml_ids):
-        _write_scene_gml_scoped(op, ctx, out_path)
-    rec = export_scope.record_export(ctx.scene, out_path, op.citygml_version, op.scope, target)
+        skipped = _write_scene_gml_scoped(op, ctx, out_path)
+    rec = export_scope.record_export(ctx.scene, out_path, op.citygml_version, op.scope, target, skipped)
     print(f"[CityGML] {export_scope.summary(rec)}")
     return rec
 
 
-def _write_scene_gml_scoped(op, ctx, out_path: str) -> None:
+def _write_scene_gml_scoped(op, ctx, out_path: str) -> list:
+    """Returns the faces without area the writer left out (``writer_geometry.skip_collapsed``)."""
     if op.citygml_version == '2.0':
         from .io_v2 import export_citygml2_from_blender as export_func
     else:
         from .io.gml3_writer import export_blender_to_citygml3 as export_func
     print(f"[CityGML] exporter={export_func.__module__}.{export_func.__name__}")
+    skipped = []
     kwargs = dict(
+        geometry_skipped=skipped,
         use_inner_outer_script=op.use_inner_outer_script,
         autofill_new_surfaces=op.autofill_new_surfaces,
         split_wall_roof_surfaces=op.split_wall_roof_surfaces,
@@ -266,6 +269,7 @@ def _write_scene_gml_scoped(op, ctx, out_path: str) -> None:
     if missing:
         op.report({'WARNING'}, f"{len(missing)} building(s) without bldg:function (set it on the Attributes card): "
                                + ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else ""))
+    return skipped
 
 
 def _job_report(op):
@@ -1433,6 +1437,7 @@ class CGML3_OT_ExportGMLFile(Operator):
     filepath: StringProperty(name="Output File", subtype='FILE_PATH')
     filter_glob: StringProperty(default="*.gml;*.xml", options={'HIDDEN'})
     filename_ext = ".gml"
+    no_area = {}   # filled by invoke for the check in the file dialog
     
     citygml_version: EnumProperty(
         name="CityGML Version",
@@ -1573,6 +1578,8 @@ class CGML3_OT_ExportGMLFile(Operator):
         from .shared.lod_helpers import LOD_EXPORT_POLICY_NAME
 
         layout = self.layout
+        from .ui.export_result import draw_check
+        draw_check(layout, ctx, self.no_area)
 
         box = layout.box()
         box.label(text="CityGML / CRS")
@@ -1619,6 +1626,8 @@ class CGML3_OT_ExportGMLFile(Operator):
             self.citygml_version = detected_version
         # B56: the dialog shows the scope; the selection preselects SELECTION, scripts default to SCENE
         self.scope = 'SELECTION' if ctx.selected_objects else 'SCENE'
+        from .ui.export_result import faces_without_area
+        self.asked, self.no_area = True, faces_without_area(ctx.scene)
 
         # Automatically prefill srsName from World["cgml_CRS"], if available
         if not self.srs_name:
@@ -1716,19 +1725,18 @@ class CGML3_OT_ExportGMLFile(Operator):
         # experimental authoring core off (flag-off export unchanged).
         from .shared.authoring_core.blender.consistency_view import export_preflight
 
-        if export_preflight(report=self.report):
-            self.report({'ERROR'}, "CityGML Export cancelled: see the consistency errors above")
-            return {'CANCELLED'}
+        from .ui import export_result
+        errors = []
+        if export_preflight(report=lambda _level, text: errors.append(text)):
+            return export_result.failed(self, ctx.scene, filepath, "; ".join(errors), "CityGML Export")
 
         try:
             rec = _write_scene_gml(self, ctx, filepath)
-        except ValueError as e:  # scope (B56): nothing written
-            self.report({'ERROR'}, f"CityGML Export cancelled: {e}")
-            return {'CANCELLED'}
-        except Exception as e:
-            traceback.print_exc()
-            self.report({'ERROR'}, f"CityGML Export FEHLGESCHLAGEN: {e}")
-            return {'CANCELLED'}
+        except Exception as e:  # noqa: BLE001 - said in the Save tab
+            if not isinstance(e, ValueError):  # ValueError: refused (scope, B56), nothing written
+                traceback.print_exc()
+            return export_result.failed(self, ctx.scene, filepath, str(e) or type(e).__name__, "CityGML Export")
+        export_result.done(self, ctx.scene, filepath)
 
         # After export: file must exist
         if not os.path.isfile(filepath):

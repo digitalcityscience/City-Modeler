@@ -18,7 +18,7 @@ from bpy.types import Operator, Panel
 from ..ops import browse_gml
 from ..shared.lod_helpers import lod_promotion_root, top_level_lods
 from ..shared.object_helpers import breadth_first_descendants
-from . import colors, db_browse_panel
+from . import colors, db_browse_panel, export_result
 from .header_panel import ROOT_ID, on_tab
 
 _SURFACES = ("WallSurface", "RoofSurface", "GroundSurface")
@@ -429,6 +429,7 @@ class CGML3_PT_Save(Panel):
         else:
             colors.add(row, "cgml3.export_gml_file", text="Export CityGML File...", icon='EXPORT')
         layout.prop(context.scene.cgml3, "export_textures", icon='TEXTURE')
+        export_result.draw_result(layout, context)
         # CJ-06: one button per CityJSON file the scene came from; writes the changes back into it
         from ..shared import cityjson_open as cjo
         from ..shared import georef as gr
@@ -526,7 +527,8 @@ def draw_object_context_menu(self, context):
     self.layout.menu(CGML_MT_object_context.bl_idname, icon='HOME')
 
 
-operator_classes = (CGML_OT_facade_edit_start, CGML_OT_make_citygml, CGML_MT_object_context)
+operator_classes = (CGML_OT_facade_edit_start, CGML_OT_make_citygml, CGML_MT_object_context,
+                    *export_result.operator_classes)
 # Parents before children: CGML3_PT_Tools must be registered before the panels that attach to it.
 panel_classes = (CGML3_PT_Edit, CGML3_PT_AssignSurface, CGML3_PT_Findings, CGML3_PT_RepairReview,
                  CGML3_PT_RepairReviewHistory, CGML3_PT_Save, CGML3_PT_ExportOptions, CGML3_PT_Tools)

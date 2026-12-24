@@ -31,12 +31,12 @@ export CITYDOCTOR_VALIDATE_SH="${CITYDOCTOR_VALIDATE_SH:-}"
 CAC=0
 if [ "$1" = "--cac" ]; then CAC=1; shift; fi  # also run run_cac_suite.py afterwards
 if [ $# -gt 0 ]; then TESTS="$*"; else
-TESTS=$(cd $H && ls test_b0[124-9]_*.py test_b1[2-9]_*.py test_b2*_*.py test_b3*_*.py test_b4*_*.py test_b5*_*.py test_b6*_*.py test_b7*_*.py test_b8*_*.py test_facade0*.py test_ticket*.py test_t01_landing.py test_t08_browse.py test_t11d_builder.py test_t11d_cleanup.py test_t14_*.py test_wdu02_*.py test_export_error0[235]_*.py test_semantic_explode.py test_code_reload.py test_3dt01_tiles3d_load.py test_3dt02_texture_export.py test_cityjson_url_load.py test_agent_prompt.py test_export_semantics.py 2>/dev/null | grep -Ev "b10_|b84_")  # DB tests
+TESTS=$(cd $H && ls test_b0[124-9]_*.py test_b1[2-9]_*.py test_b2*_*.py test_b3*_*.py test_b4*_*.py test_b5*_*.py test_b6*_*.py test_b7*_*.py test_b8*_*.py test_facade0*.py test_ticket*.py test_t01_landing.py test_t08_browse.py test_t11d_builder.py test_t11d_cleanup.py test_t14_*.py test_wdu02_*.py test_export_error0[235]_*.py test_semantic_explode.py test_code_reload.py test_3dt01_tiles3d_load.py test_3dt02_texture_export.py test_3dt03_adopt_export.py test_cj08_3dbag_export.py test_cityjson_url_load.py test_agent_prompt.py test_api_building_part.py test_export_semantics.py 2>/dev/null | grep -Ev "b10_|b84_")  # DB tests
 fi
 run() {
   t=$1; n=${t%.py}; o="$WOUT\\$n"; mkdir -p "$OUT/$n"
   case $n in
-    test_b10[0-9]_*|test_cj0*|test_b0*|test_b20*|test_b22*|test_b23*|test_b25*|test_b28*|test_b5*|test_b6*|test_b81*|test_b88*|test_t14*) a="$o";;
+    test_b10[0-9]_*|test_cj0*|test_3dt03*|test_b0*|test_b20*|test_b22*|test_b23*|test_b25*|test_b28*|test_b5*|test_b6*|test_b81*|test_b88*|test_t14*) a="$o";;
     test_b14*) a="$BD $TILE";;
     test_b1*|test_b2*) a="$BD";;
     test_t01*) a="$BD $o";;

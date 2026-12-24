@@ -252,7 +252,7 @@ bundle:
       echo "Packaging ${ADDON_NAME} v${PACKAGE_VERSION}..."
 
       # Common rsync excludes
-      EXCLUDES="--exclude=.git --exclude=build/ --exclude=scripts/ --exclude=devops-how-to-master/ --exclude=test_files/ --exclude=.gitlab-ci.yml --exclude=dependencies.yaml --exclude=.gitignore --exclude=.cache/ --exclude=*.pyc --exclude=__pycache__ --exclude=.dep_version --exclude=*.zip"
+      EXCLUDES="--exclude=.git --exclude=/.github/ --exclude=build/ --exclude=scripts/ --exclude=/native/ --exclude=devops-how-to-master/ --exclude=test_files/ --exclude=.gitlab-ci.yml --exclude=dependencies.yaml --exclude=.gitignore --exclude=.cache/ --exclude=*.pyc --exclude=__pycache__ --exclude=.dep_version --exclude=*.zip"
 
       # --- Bundle (with citydb-tool) ---
       BUNDLE_DIR="build/${ADDON_NAME}"
@@ -298,7 +298,7 @@ deploy:registry:
       echo "Deploying ${ADDON_NAME} v${PACKAGE_VERSION}..."
 
       # Common rsync excludes
-      EXCLUDES="--exclude=.git --exclude=build/ --exclude=scripts/ --exclude=devops-how-to-master/ --exclude=test_files/ --exclude=.gitlab-ci.yml --exclude=dependencies.yaml --exclude=.gitignore --exclude=.cache/ --exclude=*.pyc --exclude=__pycache__ --exclude=.dep_version --exclude=*.zip"
+      EXCLUDES="--exclude=.git --exclude=/.github/ --exclude=build/ --exclude=scripts/ --exclude=/native/ --exclude=devops-how-to-master/ --exclude=test_files/ --exclude=.gitlab-ci.yml --exclude=dependencies.yaml --exclude=.gitignore --exclude=.cache/ --exclude=*.pyc --exclude=__pycache__ --exclude=.dep_version --exclude=*.zip"
 
       # --- Bundle (with citydb-tool) ---
       BUNDLE_DIR="build/${ADDON_NAME}"

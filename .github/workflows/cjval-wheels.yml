@@ -1,0 +1,49 @@
+# Builds the cgml_cjval wheel (native/cjval) on each system and runs its test there. Download the artifacts and commit
+# the wheels to native/cjval/dist; see native/cjval/README.md.
+name: cjval wheels
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "native/cjval/**"
+      - "!native/cjval/dist/**"
+      - "!native/cjval/README.md"
+      - ".github/workflows/cjval-wheels.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Build
+        run: |
+          rm -f native/cjval/dist/*.whl
+          if [ "$RUNNER_OS" = Linux ]; then  # old glibc: the wheel must also run on other distributions
+            docker run --rm -v "$PWD/native/cjval:/io" ghcr.io/pyo3/maturin:latest \
+              build --release --locked --compatibility manylinux_2_28 -o /io/dist
+          else
+            python -m pip wheel ./native/cjval --no-deps -w native/cjval/dist
+          fi
+      - name: Test
+        run: |
+          python -m pip install pytest
+          cd scripts/tests && python -m pytest -rs unit/test_cjval.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cjval-${{ matrix.os }}
+          path: native/cjval/dist/*.whl
+          if-no-files-found: error

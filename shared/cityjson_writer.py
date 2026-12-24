@@ -105,13 +105,16 @@ def original_id(node) -> str:
     return str(node.extra.get("cgml3_cityjson_id") or node.gml_id)
 
 
-def annotate(roots, ids: Dict[str, str], lods: Dict[str, Dict[str, str]]) -> None:
+def annotate(roots, ids: Dict[str, str], lods: Dict[str, Dict[str, str]], raws: Optional[Dict[str, dict]] = None) -> None:
     """Put what only the scene knows back on pivot IR (plan 3.2.2 Open 2), by gml:id: the original
     CityJSON ids (``ids``: gml_id -> id) and the LoD texts (``lods``: gml_id of a city object ->
-    {"2": "2.2"}) of the object, its surfaces and openings. Changes the nodes' ``extra`` in place."""
+    {"2": "2.2"}) of the object, its surfaces and openings, and the attributes CityGML has no type for
+    (``raws``: gml_id -> null / list / object attributes). Changes the nodes' ``extra`` in place."""
     def visit(node, lod_map):
         if node.gml_id in ids:
             node.extra["cgml3_cityjson_id"] = ids[node.gml_id]
+        if raws and node.gml_id in raws:
+            node.extra["cityjson_raw_attributes"] = raws[node.gml_id]
         if getattr(node, "feature_type", "") and node.feature_type not in OPENINGS_OUT:
             lod_map = lods.get(node.gml_id) or {}   # a city object: its own texts, surfaces inherit them
         for key, g in node.geometries.items():
@@ -131,6 +134,8 @@ def _generic_value(a):
         return a.value
     if a.type in ("double", "measure") and isinstance(a.value, (int, float)):
         return float(a.value)
+    if a.value in ("true", "false"):   # CityGML has no boolean attribute: the reader keeps JSON booleans as this text
+        return a.value == "true"
     return "" if a.value is None else str(a.value)
 
 
@@ -155,7 +160,8 @@ def attributes(node, thematic: bool = True) -> Dict[str, Any]:
         out.setdefault(NAME, node.attrs.names[0] if len(node.attrs.names) == 1 else list(node.attrs.names))
     for a in node.attrs.generic_attributes:
         out.setdefault(a.name, _generic_value(a))
-    out.update(node.extra.get("cityjson_raw_attributes") or {})
+    for k, v in (node.extra.get("cityjson_raw_attributes") or {}).items():
+        out.setdefault(k, v)   # a value given in the scene since wins
     return out
 
 

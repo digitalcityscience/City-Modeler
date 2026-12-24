@@ -25,6 +25,8 @@ copyright = [
 # filenames don't match the platforms requested for them (see update_manifest_wheels).
 wheels = [
   "./wheels/backports.tarfile-1.2.0-py3-none-any.whl",
+  "./wheels/cgml_cjval-0.10.0-cp311-abi3-manylinux_2_28_x86_64.whl",
+  "./wheels/cgml_cjval-0.10.0-cp311-abi3-win_amd64.whl",
   "./wheels/importlib_metadata-8.7.1-py3-none-any.whl",
   "./wheels/jaraco.classes-3.4.0-py3-none-any.whl",
   "./wheels/jaraco_context-6.1.2-py3-none-any.whl",
@@ -76,18 +78,20 @@ wheels = [
 
 [permissions]
 files = "Import and export CityGML files and load bundled tools"
-network = "Connect to 3DCityDB instances and Docker services, and download 3D Tiles from the endpoints you enter"
+network = "Connect to 3DCityDB and Docker services, download 3D Tiles"
 
 [build]
 paths_exclude_pattern = [
   "__pycache__/",
   ".pytest_cache/",
   "/.git/",
+  "/.github/",
   "/.vscode/",
   "/.cache/",
   "/build/",
   "/.tmp_blender_*/",
   "/scripts/",
+  "/native/",
   "/devops-how-to-master/",
   "/test_files/",
   "/.cac-verification/",

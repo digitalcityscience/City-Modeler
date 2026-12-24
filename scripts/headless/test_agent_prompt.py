@@ -79,6 +79,15 @@ def main():
     check("BUILDING: every finding of the building", r == {'FINISHED'} and text.count("- **") == n_rows,
           f"{text.count('- **')} vs {n_rows}")
 
+    check("never tried: no such line", "Already tried" not in text)
+    fc = import_module(addon + ".shared.finding_catalog")
+    code = rows[i_open or 0]["code"]
+    for attempt, gid in (("INC-mine", bid), ("INC-other", "some_other_building")):
+        fc.review_event(attempt, "NOT_ATTEMPTED", "test", building_id=gid, finding_code=code, repair=None, note="x")
+    r, text = prompt(scope='ALL')
+    check("an earlier attempt on this building is in the prompt, another building's is not",
+          "Already tried 2" in text and "INC-mine" in text and "INC-other" not in text, text[-1500:])
+
     bpy.ops.cgml.check_planarity()
     rec = json.loads(bpy.context.scene.get("cgml_last_planarity", "{}"))
     check("Check Planarity keeps its result for the prompt", any(e["object"] == bent.name for e in rec.get("objects", [])),
@@ -87,6 +96,17 @@ def main():
     check("ALL: geometry rows and Check Planarity faces", r == {'FINISHED'} and "Not planar (Check Planarity)" in text
           and f"object `{bent.name}` face indices" in text, text[-1500:])
     print("----- example prompt (scope ALL) -----\n" + text + "----- end -----")
+    check("ALL: says when both checks ran", "geometry checked 2" in text and "planarity checked 2" in text)
+
+    sc = bpy.context.scene
+    old = dict(json.loads(sc["cgml_last_planarity"]), time="2000-01-01 00:00:00")
+    sc["cgml_last_planarity"] = json.dumps(old)
+    r, text = prompt(scope='ALL')
+    check("ALL: a newer geometry check replaces the older planarity result",
+          "Not planar (Check Planarity)" not in text and "planarity checked" not in text, text[-800:])
+    bpy.ops.cgml.clear_findings()
+    check("Clear Findings forgets the planarity result too",
+          "cgml_last_planarity" not in sc and prompt(scope='ALL')[0] == {'CANCELLED'})
 
     print("FAILED:" if FAILURES else "ALL OK", FAILURES)
     if FAILURES:

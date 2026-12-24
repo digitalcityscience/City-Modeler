@@ -2,8 +2,8 @@
 
 ``snapshot(package)`` runs at the end of ``register()`` (so after every Reload): it hashes the source of every
 module of ``package`` that is imported now and remembers each file's mtime. ``changed_since_load()`` lists the
-loaded files that differ on disk now. A module imported later (lazy ``from ..x import y``) comes from disk anyway.
-No bpy.
+loaded files that differ on disk now. A module imported later (lazy ``from ..x import y``) keeps its code too, so it
+counts when its file is newer than the snapshot (also if it was edited just before its first import). No bpy.
 """
 from __future__ import annotations
 
@@ -16,16 +16,23 @@ CHECK_EVERY_S = 2.0
 _loaded: dict = {}                      # file path -> mtime_ns when the snapshot was taken
 _state = {"id": "", "time": 0.0, "modules": 0}
 _cache = {"at": 0.0, "changed": []}
+_taken = {"package": "", "ns": 0}
+
+
+def _sources(package: str):
+    """``(module name, source path)`` of the modules of ``package`` imported now."""
+    for name, mod in sorted(list(sys.modules.items())):
+        path = getattr(mod, "__file__", None) if (name == package or name.startswith(package + ".")) else None
+        if path and path.endswith(".py"):
+            yield name, path
 
 
 def snapshot(package: str) -> dict:
     """Record the modules of ``package`` loaded now; returns ``{"id", "time", "modules"}``."""
     h = hashlib.sha1()
     _loaded.clear()
-    for name, mod in sorted(list(sys.modules.items())):
-        path = getattr(mod, "__file__", None) if (name == package or name.startswith(package + ".")) else None
-        if not path or not path.endswith(".py"):
-            continue
+    _taken.update(package=package, ns=time.time_ns())
+    for name, path in _sources(package):
         try:
             st = os.stat(path)
             with open(path, "rb") as f:
@@ -57,5 +64,12 @@ def changed_since_load(now=None) -> list:
                 out.append(path)
         except OSError:
             out.append(path)
+    for _name, path in _sources(_taken["package"]) if _taken["package"] else ():
+        if path not in _loaded:  # imported after the snapshot
+            try:
+                if os.stat(path).st_mtime_ns > _taken["ns"]:
+                    out.append(path)
+            except OSError:
+                out.append(path)
     _cache.update(at=now, changed=out)
     return list(out)

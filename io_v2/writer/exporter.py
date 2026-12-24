@@ -29,6 +29,7 @@ NON_EXPORT_GENERIC_ATTR_KEYS = {
 
 NON_EXPORT_GENERIC_ATTR_PREFIXES = (
     "apt_",
+    "tiles3d_",  # ops/tiles3d.py bookkeeping (uuid, placement, check result ...)
     "cgml_",  # add-on bookkeeping: cgml_hierarchy_model, cgml_source, cgml_schema_version, ...
 )
 
@@ -513,7 +514,7 @@ from ...shared.authoring_core.blender import gs_surface_dispatch as cac_gs_dispa
 from ...shared.authoring_core.domain.ir_to_groups import ExportBuildingGroups
 from ...shared.writer_geometry_ir_adapter import geom_buf_opening_entries, transformed_polygon_kwargs
 from ...shared import georef as gr
-from ...shared.writer_geometry import shell_is_closed
+from ...shared.writer_geometry import shell_is_closed, skip_collapsed
 
 # CityGML 2.0 features that have no boundedBy: faces go into one geometry
 # property of the feature, {feature tag: (property name, gml container)}.
@@ -778,6 +779,7 @@ def export_blender_to_citygml3(
     split_wall_roof_surfaces: bool = False,  # <--- NEU
     write_lod_solid_refs: bool = False,
     export_types: Optional[List[str]] = None,
+    geometry_skipped: Optional[list] = None,   # out: faces without area that were left out
 ):
 
     default_unclassified_surface_type = str(unclassified_surface_type or "WallSurface").strip() or "WallSurface"
@@ -1598,6 +1600,14 @@ def export_blender_to_citygml3(
                 pos.set("srsDimension", "3")
                 pos.text = f"{fmt(point_coords['x'])} {fmt(point_coords['y'])} {fmt(point_coords['z'])}"
     
+
+    def _write_dates_and_generics(feature, obj):
+        """core dates and gen:*Attribute of a feature without geometry of its own (its parts / areas have it)."""
+        for key in ("creationDate", "terminationDate"):
+            text = _to_xs_date(obj.get(key)) if obj.get(key) else None
+            if text:
+                SubElement(feature, Q("core", key)).text = text
+        _write_generic_attributes(feature, _get_generic_attributes_for_export(obj, target="OBJECT"))
 
     def _write_specific_attributes(feature_el, obj_):
         # Berechne ns_key und local_name für dieses Objekt
@@ -2633,6 +2643,8 @@ def export_blender_to_citygml3(
             _child_ids.add(id(_co))
     objs = [o for o in objs if id(o) not in _child_ids] + [o for o in objs if id(o) in _child_ids]
 
+    # once, not per object: the ids written below make every further call evaluate the whole scene again
+    deps = context.evaluated_depsgraph_get()
     for obj in objs:
         # Skip if already exported as part of hierarchical structure
         if obj.name in exported_object_names:
@@ -2696,7 +2708,6 @@ def export_blender_to_citygml3(
             com = None  # not used for inline children
         else:
             com = add_cityobject_member(root)
-        deps = context.evaluated_depsgraph_get()
         obj_eval = obj.evaluated_get(deps)
         mesh = obj_eval.to_mesh(preserve_all_data_layers=True, depsgraph=deps)
 
@@ -3173,6 +3184,7 @@ def export_blender_to_citygml3(
                 feature.set(f"{{{NS['gml']}}}id", feat_id)
                 if obj.name and obj.name != feat_id:
                     SubElement(feature, Q("gml", "name")).text = obj.name
+                _write_dates_and_generics(feature, obj)
                 _write_specific_attributes(feature, obj)
                 _parent_feature_elements[_raw_gml_id] = feature
             elif com is not None and _empty_tag == ("bldg", "Building") and _raw_gml_id in _child_objects_by_parent_id:
@@ -3183,6 +3195,7 @@ def export_blender_to_citygml3(
                 feature.set(f"{{{NS['gml']}}}id", feat_id)
                 if obj.name and obj.name != feat_id:
                     SubElement(feature, Q("gml", "name")).text = obj.name
+                _write_dates_and_generics(feature, obj)
                 _write_specific_attributes(feature, obj)
                 _attrs = [e for e in feature if e.tag.rsplit("}", 1)[-1] in _BUILDING_ATTR_ORDER_V2]
                 for e in _attrs:
@@ -3615,6 +3628,10 @@ def export_blender_to_citygml3(
             ring_tgt_local, origin_tgt = trf.transform_with_origin(ring_xyz_arr, origin_src)
             ring_xyz_abs = (ring_tgt_local + np.asarray(origin_tgt, dtype=np.float64)).tolist()
             ring_xyz = [(float(p[0]), float(p[1]), float(p[2])) for p in ring_xyz_abs]
+            if skip_collapsed(ring_xyz, geometry_skipped, feature=str(obj.get("gml_id") or obj.name),
+                              polygon=str((mat.get("gml_polygon_id") if mat else "") or ""),
+                              surface=str((mat.get("con_surface_id") if mat else "") or ""), type=st):
+                continue
 
             if len(probe_abs_cur) < MAX_PROBE_POINTS:
                 for pt in ring_xyz:

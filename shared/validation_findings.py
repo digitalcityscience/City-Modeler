@@ -23,9 +23,9 @@ def rows(last: dict) -> list[dict]:
     for gid, b in sorted((last or {}).get("buildings", {}).items()):
         for code, det in sorted((b.get("details") or {}).items()):
             label = LABELS.get(code) or _title(code)
-            if isinstance(det, dict):  # the open shell: one row with its edges
+            if isinstance(det, dict):  # open or non-manifold edges: one row with its edges
                 edges = [(e["a"], e["b"]) for e in det.get("edges", [])]
-                value = f"{det.get('open_edges', len(edges))} edges"
+                value = f"{det.get('open_edges', det.get('edge_count', len(edges)))} edges"
                 if det.get("t_junctions"):
                     value += f", {det['t_junctions']} T"
                 out.append(_row(gid, code, label, value, [], edges))

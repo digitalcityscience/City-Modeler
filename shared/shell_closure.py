@@ -308,5 +308,7 @@ def add_closure_objects(root, polygons, note="closure of an open shell (shell_cl
         for coll in tpl.users_collection:
             coll.objects.link(obj)
         obj.parent = tpl.parent
+        if tpl.parent is not None:  # the corners are scene coordinates already: a moved parent must not shift them
+            obj.matrix_parent_inverse = tpl.parent.matrix_world.inverted()
         made.append(obj)
     return made

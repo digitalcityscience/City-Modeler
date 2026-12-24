@@ -431,6 +431,14 @@ def fetch_python_modules(manifest, output_dir):
     return sorted(set(fetched))
 
 
+def copy_built_wheels(output_dir):
+    """Copy the wheels this repository builds itself (native/*/dist) into wheels/; returns their filenames."""
+    built = sorted(Path(output_dir).glob('native/*/dist/*.whl'))
+    for whl in built:
+        shutil.copy2(whl, Path(output_dir) / WHEELS_DIR_NAME / whl.name)
+    return [whl.name for whl in built]
+
+
 def _is_pure(mod):
     return str(mod.get('pure', '')).strip().lower() in ('true', 'yes', '1')
 
@@ -560,7 +568,7 @@ def main():
             fetch_tools(manifest, output_dir)
 
         if not args.tools_only:
-            wheel_filenames = fetch_python_modules(manifest, output_dir)
+            wheel_filenames = fetch_python_modules(manifest, output_dir) + copy_built_wheels(output_dir)
             # Beside the wheels, since the manifest references them relatively.
             update_manifest_wheels(Path(output_dir) / 'blender_manifest.toml', wheel_filenames)
     except WheelFetchError as e:
