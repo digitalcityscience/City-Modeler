@@ -76,6 +76,9 @@ def _default_schema_base() -> Path:
     return Path(__file__).resolve().parent.parent / "Schema"
 
 
+_SCHEMAS = {}  # compiled once per process: compiling the CityGML 3.0 profile takes seconds
+
+
 def _build_local_schema(schema_base: Optional[Path]) -> Tuple[Optional[object], str]:
     """
     Versucht, aus einer lokalen CityGML.xsd ein lxml.XMLSchema zu bauen.
@@ -98,9 +101,15 @@ def _build_local_schema(schema_base: Optional[Path]) -> Tuple[Optional[object], 
     if not root_xsd.is_file():
         return None, f"Keine lokale CityGML.xsd gefunden unter {root_xsd}"
 
+    if str(root_xsd) in _SCHEMAS:
+        return _SCHEMAS[str(root_xsd)], f"Lokale CityGML-XSD verwendet: {root_xsd}"
+
     try:
-        doc = LET.parse(str(root_xsd))
-        schema = LET.XMLSchema(doc)
+        from .validate_citygml2 import LocalSchemaResolver
+        parser = LET.XMLParser()
+        parser.resolvers.add(type("_Resolver", (LocalSchemaResolver, LET.Resolver), {})(base / "citygml_3"))
+        doc = LET.parse(str(root_xsd), parser)
+        schema = _SCHEMAS[str(root_xsd)] = LET.XMLSchema(doc)
     except LET.XMLSchemaParseError as e:
         # Typischer Fall: Abhängigkeiten wie gml.xsd fehlen
         return None, f"Lokale XSD konnte nicht kompiliert werden: {e}"

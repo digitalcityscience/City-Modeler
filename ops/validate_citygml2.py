@@ -92,6 +92,25 @@ def _default_schema_base_v2() -> Path:
     return Path(__file__).resolve().parent.parent / "Schema" / "citygml_2"
 
 
+# Offline copies of the http schemas the CityGML XSDs import (GML, xlink, xAL), laid out as
+# <host>/<path> (scripts/headless/cac_schema_cache.py builds that layout): no network per check.
+_REMOTE = Path(__file__).resolve().parent.parent / "Schema" / "remote"
+_SCHEMAS = {}  # compiled once per process
+
+
+def remote_copy(url) -> Optional[str]:
+    """Local file for an http(s) schema URL under Schema/remote, or None."""
+    if not url or not url.startswith(("http://", "https://")):
+        return None
+    rel = url.split("://", 1)[1].split("?", 1)[0]
+    path = _REMOTE / rel
+    # CityGML's own modules ship in Schema/citygml_<major>/<module>/<version>/
+    parts = rel.split("/")
+    if len(parts) == 5 and parts[:2] == ["schemas.opengis.net", "citygml"] and parts[3][:1] in "23":
+        path = _REMOTE.parent / f"citygml_{parts[3][0]}" / parts[2] / parts[3] / parts[4]
+    return str(path) if path.is_file() else None
+
+
 class LocalSchemaResolver:
     """
     Custom XML Resolver für lokale Schema-Dateien.
@@ -130,6 +149,10 @@ class LocalSchemaResolver:
                 if xal_path.exists():
                     return self.resolve_filename(str(xal_path), context)
             
+            local = remote_copy(url)
+            if local:
+                return self.resolve_filename(local, context)
+
             # Fallback: lass lxml standardmäßig auflösen oder ignorieren
             return None
             
@@ -161,6 +184,8 @@ def _build_local_schema_v2(schema_base: Optional[Path]) -> Tuple[Optional[object
 
     if not xsd_path.exists():
         return None, f"Lokales Schema nicht gefunden: {xsd_path}"
+    if str(xsd_path) in _SCHEMAS:
+        return _SCHEMAS[str(xsd_path)], ""
 
     try:
         # Parser mit Custom-Resolver erstellen. lxml only accepts
@@ -175,7 +200,7 @@ def _build_local_schema_v2(schema_base: Optional[Path]) -> Tuple[Optional[object
         
         # XMLSchema mit attribute_defaults=False erstellen
         # Dies reduziert Probleme mit fehlenden externen Schemas
-        schema = etree.XMLSchema(schema_doc, attribute_defaults=False)
+        schema = _SCHEMAS[str(xsd_path)] = etree.XMLSchema(schema_doc, attribute_defaults=False)
         return schema, ""
         
     except etree.XMLSchemaParseError as e:
