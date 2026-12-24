@@ -47,6 +47,18 @@ def _source_changed(self, context=None):
 _DEFAULT = ca.SOURCES[ca.DEFAULT_SOURCE]
 
 
+def default_point_reason(context, area, src):
+    """Why Load falls back to the source's own point (e.g. Amsterdam for 3DBAG), or "" when the
+    user's area is usable: no point given yet (Selection with nothing selected) or one outside the source."""
+    if src is None or src.lon is None or src.lat is None:
+        return ""
+    if area.aoi_mode == 'SELECTION' and not context.selected_objects:
+        return "No area given (nothing selected)"
+    if area.aoi_mode == 'COORDINATE' and not src.covers(area.lon, area.lat):
+        return f"Lat/Lon {area.lat:.5f}, {area.lon:.5f} is outside {src.country or src.name}"
+    return ""
+
+
 def _source_get(self):
     return self.get("source", _DEFAULT.number)
 
@@ -96,12 +108,12 @@ class CGML3_OT_CityJSONURLLoad(Operator):
     def execute(self, context):
         p, area = props(context), tiles3d.props(context)
         src = ca.SOURCES.get(p.source)
-        if src is not None and area.aoi_mode == 'COORDINATE' and not src.covers(area.lon, area.lat):
+        why = default_point_reason(context, area, src)
+        if why:
             # e.g. the point of a 3D Tiles source in Germany: 3DBAG has nothing there; load at the source's point
-            old = (area.lat, area.lon)
             _source_changed(p)
-            self.report({'WARNING'}, f"Lat/Lon {old[0]:.5f}, {old[1]:.5f} is outside {src.name}: moved to "
-                                     f"{area.lat:.5f}, {area.lon:.5f} ({src.point_note or src.label})")
+            self.report({'WARNING'}, f"{why}: loading at {area.lat:.5f}, {area.lon:.5f} "
+                                     f"({src.point_note or src.label})")
         try:
             url = p.url.strip()
             tiles3d._check_url(url)

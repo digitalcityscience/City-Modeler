@@ -6,6 +6,7 @@ Local service on 127.0.0.1 only (two pages, the second with another transform).
 Usage (isolated profile, see tickets/README.md):
   bash scripts/headless/run_regression.sh <out> test_cityjson_url_load.py
 """
+import dataclasses
 import http.server
 import json
 import os
@@ -71,7 +72,7 @@ def main():
         bpy.data.objects.remove(o)
 
     from pyproj import Transformer
-    lon, lat = 4.3571, 52.0116
+    lon, lat = 4.8924, 52.3731   # the 3DBAG default point: Amsterdam, Dam Square
     x, y = Transformer.from_crs("EPSG:4326", "EPSG:28992", always_xy=True).transform(lon, lat)
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     base = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -90,13 +91,27 @@ def main():
           f"{area.lon} {area.lat} {area.aoi_mode}")
     # a point outside the Netherlands is moved to the source's point before anything is downloaded
     area.lon, area.lat = 7.8494, 47.9959
-    p.url = f"{base}/nothing"   # 404 if it were asked: the load fails after the move, which is what we look at
+    # moving the point also resets the source's URL: point the source itself at a 404, never at the real 3DBAG
+    ca = import_module(f"{addon}.shared.cityjson_api")
+    real = ca.SOURCES["NL_3DBAG"]
+    ca.SOURCES["NL_3DBAG"] = dataclasses.replace(real, url=f"{base}/nothing")
     try:
         bpy.ops.cgml3.cityjson_url_load()
     except RuntimeError:
         pass
     check("Load moves a point outside the source to the source's point", abs(area.lon - lon) < 1e-5
           and abs(area.lat - lat) < 1e-5, f"{area.lon} {area.lat}")
+    # no area given yet (new scene: Selection, nothing selected): Load uses the default point, Amsterdam
+    area.aoi_mode, area.lon, area.lat = 'SELECTION', 9.9937, 53.5511
+    try:
+        bpy.ops.cgml3.cityjson_url_load()
+    except RuntimeError:
+        pass
+    check("with no area given Load uses the default point (Amsterdam)", abs(area.lon - lon) < 1e-5
+          and abs(area.lat - lat) < 1e-5 and area.aoi_mode == 'COORDINATE', f"{area.lon} {area.lat} {area.aoi_mode}")
+    ca.SOURCES["NL_3DBAG"] = real
+    check("the moves asked the test server, not the real service",
+          not any(o.name.startswith("NL.IMBAG") for o in bpy.data.objects), len(bpy.data.objects))
     p.source, p.url, p.bbox_crs = "CUSTOM", f"{base}/items", "EPSG:28992"
     area.aoi_mode, area.lon, area.lat, area.buffer_m = 'COORDINATE', lon, lat, 50.0
     # the properties are float32: the point the operator sees moves by centimetres
@@ -106,7 +121,7 @@ def main():
     except RuntimeError as exc:
         res = str(exc)
     srv.shutdown()
-    q = srv.seen[0] if srv.seen else ""
+    q = next((s for s in srv.seen if s.startswith("/items?bbox=")), "")   # the /nothing asks come first
     check("bbox sent in RD New around the point", f"bbox={qx - 50:.3f},{qy - 50:.3f}" in q, q)
     check("compound EPSG:7415 is the RD New frame, not UTM",
           gr.same_crs("EPSG:7415", "EPSG:28992") and not gr.same_crs("EPSG:7415", "EPSG:25832"))

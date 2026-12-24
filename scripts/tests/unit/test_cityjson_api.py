@@ -90,5 +90,5 @@ def test_sources_file():
     src = ca.SOURCES[ca.DEFAULT_SOURCE]
     assert src.url == "https://api.3dbag.nl/collections/pand/items" and src.bbox_crs == "EPSG:28992"
     assert src.lods[0] == "2.2" and src.label.startswith("Netherlands › ") and src.number != ca.CUSTOM_NUMBER
-    assert src.covers(src.lon, src.lat) and not src.covers(7.8494, 47.9959)   # Delft yes, Freiburg no
+    assert src.covers(src.lon, src.lat) and not src.covers(7.8494, 47.9959)   # Amsterdam yes, Freiburg no
     assert src.point_note

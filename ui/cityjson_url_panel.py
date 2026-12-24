@@ -37,10 +37,11 @@ class CGML3_PT_CityJSONURL(Panel):
             box.label(text=f"{src.licence} · bbox in {src.bbox_crs}", icon='INFO')
             if src.point_note:
                 box.label(text=src.point_note, icon='PIVOT_CURSOR')
-            if area.aoi_mode == 'COORDINATE' and not src.covers(area.lon, area.lat):
+            why = cityjson_url.default_point_reason(context, area, src)
+            if why:
                 warn = box.row()
                 warn.alert = True
-                warn.label(text=f"Lat/Lon is outside {src.country or src.name}: Load moves it there", icon='ERROR')
+                warn.label(text=f"{why}: Load uses the default point above", icon='ERROR')
         row = layout.row(align=True)
         row.prop(p, "lod")
         row.prop(p, "max_features", text="Max")
