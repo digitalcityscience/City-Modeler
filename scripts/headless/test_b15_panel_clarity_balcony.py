@@ -1,6 +1,6 @@
 """B15: sidebar clarity + balcony / chimney placed by a click.
 
-- header says "City Modeler" and shows the colour legend
+- header says "City Modeler"
 - preview block: labelled picking toggle, Focus on Picked (button, F key,
   right-click menu) that centres the view on the picked buildings
 - colours by function: Show / Add / Open / Export blue (depress), Unshow /
@@ -110,26 +110,22 @@ def test_header_and_preview(addon, buildings):
     title = []  # B90: the title sits above Blender's active-tool block, the status strip below it
     mod(addon, "ui.header_panel").draw_title(type("P", (), {"layout": Recorder([], title)})(), bpy.context)
     check(title[:1] == ["City Modeler"], "header says City Modeler", str(title[:1]))
-    _out, labels = draw("VCS3DCITYDB_PT_header")
-    check(any("Blue" in t and "Red" in t for t in labels), "header shows the colour legend")
 
     bm = mod(addon, "ops.browse_gml")
     path = os.path.join(buildings, "buildings_lod2_citygml_2_0.gml")
     bpy.ops.cgml3.browse_gml_file(filepath=path, use_cache=False)
     s = bm.get_session(path)
     bm.set_selection(s, [1])
+    bpy.context.window_manager.cgml_open_source = 'FILE'
     out, _labels = draw("CGML3_PT_Main")
     pick = [b for b in out if b[0] == "cgml3.browse_pick"]
     check(pick and pick[0][1].startswith("Picking: "), "picking toggle says what it does", str(pick))
     check(any(b[0] == "cgml3.browse_frame_picked" for b in out), "preview block has Focus on Picked")
     show = [b for b in out if b[0] == "cgml3.browse_load"]
-    check(show and all(b[2] and not b[3] for b in show), "Show buttons are blue", str(show))
-    red = [b for b in out if b[0] in ("cgml3.browse_unload", "cgml3.browse_close")]
-    check(red and all(b[3] and not b[2] for b in red), "Unshow / Close are red", str(red))
-    check(all(b[2] for b in out if b[0] in ("cgml3.browse_gml_file", "cgml3.import_gml_file")),
-          "Open buttons are blue")
-    grey = [b for b in out if b[0] in ("cgml3.browse_frame_picked", "cgml3.browse_select")]
-    check(grey and not any(b[2] or b[3] for b in grey), "Focus / Pick None stay grey", str(grey))
+    check([b[1] for b in out if b[2] and b[0] != "cgml3.browse_pick"] == ["Load 1 Picked  S"] and not any(b[3] for b in show),
+          "one primary button while a preview is open: Load n Picked", str(out))
+    red = [b for b in out if b[3]]
+    check([b[0] for b in red] == ["cgml3.browse_unload"] * 2, "only Unload (deletes edits) is red", str(red))
     check("F" in bm.CGML3_OT_browse_pick.FOCUS_KEYS and "F focus" in bm.PICK_HINT, "F key focuses (header hint)")
     menu = []
     bm.draw_context_menu(types.SimpleNamespace(layout=Recorder(menu, [])), bpy.context)
@@ -163,7 +159,9 @@ def test_roof_card(addon, buildings):
     check(not wp.roof_editable(first_root()), "imported LoD2 building with roofs: roof not editable")
     out, _l = draw("CGML3_PT_Save")
     check(any(b[0] == "cgml3.export_gml_file" and b[2] for b in out), "Export is blue")
-    check(any("replace same IDs" in b[1] and b[3] for b in out), "Write to 3DCityDB (replace) is red")
+    check(sum(b[2] for b in out) == 1 and not any(b[3] for b in out), "Save: one blue button, nothing red", str(out))
+    out, _l = draw("CGML3_PT_SaveDBAdvanced")
+    check([b[1] for b in out if b[3]] == ["Overwrite by ID..."], "Overwrite by ID (replaces in 3DCityDB) is red", str(out))
 
     fresh()
     bpy.ops.cgml3.import_gml_file(filepath=str(LOD1))

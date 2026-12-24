@@ -161,7 +161,7 @@ class Layout:
 
 
 def save_tab(addon, out):
-    """The Save tab: result with the left-out polygons, their list in Geometry Findings, and a refused export."""
+    """The Save tab: result with the left-out polygons, their list on the Check tab, and a refused export."""
     from types import SimpleNamespace
     er = import_module(f"{addon}.ui.export_result")
     vf = import_module(f"{addon}.shared.validation_findings")
@@ -186,8 +186,11 @@ def save_tab(addon, out):
           and "source.city.json" in " ".join(lay.seen), lay.seen)
     bpy.ops.cgml.list_left_out()
     rows = vf.rows(json.loads(scene["cgml_last_validation"]))
-    check("Geometry Findings lists each left-out polygon with its corners", len(rows) == len(left_out)
-          and all(r["rings"] and len(r["rings"][0]) >= 3 for r in rows) and wm.cgml_panel_tab == 'EDIT', rows[:2])
+    check("the Check tab lists each left-out polygon with its corners", len(rows) == len(left_out)
+          and all(r["rings"] and len(r["rings"][0]) >= 3 for r in rows) and wm.cgml_panel_tab == 'CHECK', rows[:2])
+    val = import_module(f"{addon}.ops.validation")
+    check("a list of left-out polygons is not a check", val.save_verdict(ctx)[0] == "not checked"
+          and "left out" in val.verdict(scene)[0], val.verdict(scene))
     er.failed(op, scene, os.path.join(out, "x.gml"), "the reason in full", "CityGML Export")
     check("Save tab: a refused export says why, no popup", "Not exported: x.gml" in drawn() and "the reason in full" in drawn()
           and said == [({'WARNING'}, "CityGML Export cancelled: see the Save tab")] and wm.cgml_panel_tab == 'SAVE',

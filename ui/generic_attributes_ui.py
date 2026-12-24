@@ -10,6 +10,8 @@ import bpy
 from bpy.types import Operator, Panel
 from bpy.props import StringProperty, EnumProperty
 
+from .header_panel import hidden_key
+
 
 def _load_dict_from_idprop(owner, dict_key: str, json_key: str) -> Dict[str, Any]:
     try:
@@ -270,7 +272,8 @@ class CGML3_OT_GenericAttrMigrateFromProps(Operator):
         dict_key = "cgml3_generic_attributes" if self.target == "OBJECT" else "cgml3_surface_generic_attributes"
         json_key = dict_key + "_json"
 
-        data = _derive_from_custom_properties(owner, target=self.target)
+        data = {k: v for k, v in _derive_from_custom_properties(owner, target=self.target).items()
+                if not hidden_key(context, k)}
         if not data:
             self.report({"INFO"}, "No custom properties to import")
             return {"CANCELLED"}
@@ -281,6 +284,7 @@ class CGML3_OT_GenericAttrMigrateFromProps(Operator):
 def _draw_generic_table(layout, data: Dict[str, Any], target: str):
     # Filter input
     # IMPORTANT: Do not write to ID datablocks inside draw(); Blender forbids this in many contexts.
+    data = {k: v for k, v in data.items() if not hidden_key(bpy.context, str(k))}
     wm = bpy.context.window_manager
     if target == "OBJECT":
         flt = getattr(wm, "cgml3_generic_attr_filter", "") or ""
@@ -331,12 +335,21 @@ def _draw_generic_table(layout, data: Dict[str, Any], target: str):
         op_d.key = str(k)
 
 
+def _is_city_object(context):
+    obj = getattr(context, "object", None)
+    return obj is not None and bool(obj.get("cgml3_feature"))
+
+
 class CGML3_PT_ObjectGenericAttributes(Panel):
     bl_label = "Generic Attributes (Object)"
     bl_idname = "CGML3_PT_ObjectGenericAttributes"
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
     bl_context = "object"
+
+    @classmethod
+    def poll(cls, context):
+        return _is_city_object(context)
 
     def draw(self, context):
         obj = context.object
@@ -355,6 +368,10 @@ class CGML3_PT_MaterialGenericAttributes(Panel):
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
     bl_context = "material"
+
+    @classmethod
+    def poll(cls, context):
+        return _is_city_object(context) and getattr(context, "material", None) is not None
 
     def draw(self, context):
         mat = getattr(context, "material", None)

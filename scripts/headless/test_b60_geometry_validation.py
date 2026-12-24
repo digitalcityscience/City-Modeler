@@ -209,7 +209,7 @@ def main():
     finally:
         if saved is not None:
             os.environ["CITYDOCTOR_VALIDATE_SH"] = saved
-    check("CityDoctor button greyed out without a validator, names the ? button", "? button" in msg, msg[:160])
+    check("CityDoctor button greyed out without a validator, names where to set it up", "Check > More Checks" in msg, msg[:160])
     check("CityDoctor setup help exists (B86)", bpy.ops.cgml.citydoctor_help.poll())
 
     print("ALL PASS" if not FAILURES else f"FAILED: {len(FAILURES)}")

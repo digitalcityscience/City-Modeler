@@ -1032,9 +1032,9 @@ def _report_start_error(op, exc) -> set:
 
 
 class CGML3_OT_db_browse_view(bpy.types.Operator):
-    """Show the buildings of the 3DCityDB target inside the area seen by the 3D view as boxes (read only)"""
+    """Outline the buildings of the city model inside the area the 3D view shows; nothing is loaded yet"""
     bl_idname = "cgml3.db_browse_view"
-    bl_label = "Show Buildings in View"
+    bl_label = "Find Buildings in View"
     bl_options = {'REGISTER'}
 
     use_extent: BoolProperty(name="Use extent", default=False, options={'SKIP_SAVE'},
@@ -1050,7 +1050,7 @@ class CGML3_OT_db_browse_view(bpy.types.Operator):
         classname = context.window_manager.cgml3_db_type_filter
         if self.next_page:
             if s is None or not s.last_query.get("extent"):
-                self.report({'ERROR'}, "Show buildings in view first")
+                self.report({'ERROR'}, "Find buildings in view first")
                 return {'CANCELLED'}
             crs, after = s.last_query["extent"], int(s.last_query.get("last_id", 0))
             classname = s.last_query.get("classname", "")
@@ -1095,7 +1095,7 @@ class CGML3_OT_db_browse_select(bpy.types.Operator):
     def execute(self, context):
         s = active_session(context)
         if s is None:
-            self.report({'ERROR'}, "No 3DCityDB features shown")
+            self.report({'ERROR'}, "No 3DCityDB buildings found yet (Find Buildings in View)")
             return {'CANCELLED'}
         try:
             fids = catalog.validate_feature_ids(t for t in self.feature_ids.split(",") if t.strip())
@@ -1110,9 +1110,9 @@ class CGML3_OT_db_browse_select(bpy.types.Operator):
 
 
 class CGML3_OT_db_browse_load(bpy.types.Operator):
-    """Load the selected buildings from 3DCityDB (one citydb-tool export of only these ids)"""
+    """Load the picked buildings from 3DCityDB (one citydb-tool export of only these ids)"""
     bl_idname = "cgml3.db_browse_load"
-    bl_label = "Load Selected"
+    bl_label = "Load Picked"
     bl_options = {'REGISTER'}
 
     mode: EnumProperty(name="LoD", items=[
@@ -1127,13 +1127,13 @@ class CGML3_OT_db_browse_load(bpy.types.Operator):
         if props.feature_id:
             return f"Load feature id {props.feature_id}"
         if props.mode == 'HIGHEST':
-            return "Load the highest LoD of the selected buildings from 3DCityDB"
-        return "Load the LoD2 geometry of the selected buildings from 3DCityDB"
+            return "Load the highest LoD of the picked buildings from 3DCityDB"
+        return "Load the LoD2 geometry of the picked buildings from 3DCityDB"
 
     def execute(self, context):
         s = active_session(context)
         if s is None:
-            self.report({'ERROR'}, "No 3DCityDB features shown (Show Buildings in View)")
+            self.report({'ERROR'}, "No 3DCityDB buildings found yet (Find Buildings in View)")
             return {'CANCELLED'}
         if self.feature_id:
             fids = [self.feature_id]
@@ -1183,7 +1183,7 @@ class CGML3_OT_db_browse_find(bpy.types.Operator):
 
 
 class CGML3_OT_db_browse_unload(bpy.types.Operator):
-    """Remove the loaded buildings from the scene and show their boxes again. The database is not changed"""
+    """Remove the loaded buildings from the scene and show their outlines again. The database is not changed"""
     bl_idname = "cgml3.db_browse_unload"
     bl_label = "Unload"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1196,7 +1196,7 @@ class CGML3_OT_db_browse_unload(bpy.types.Operator):
     def execute(self, context):
         s = active_session(context)
         if s is None:
-            self.report({'ERROR'}, "No 3DCityDB features shown")
+            self.report({'ERROR'}, "No 3DCityDB buildings found yet (Find Buildings in View)")
             return {'CANCELLED'}
         targets = set(s.loaded) if self.all else (s.selected & s.loaded)
         if not targets:
@@ -1208,9 +1208,9 @@ class CGML3_OT_db_browse_unload(bpy.types.Operator):
 
 
 class CGML3_OT_db_browse_close(bpy.types.Operator):
-    """Remove the box preview of this city model (loaded buildings stay)"""
+    """Remove the outlines of this city model (loaded buildings stay)"""
     bl_idname = "cgml3.db_browse_close"
-    bl_label = "Close DB Browse"
+    bl_label = "Close Preview"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):

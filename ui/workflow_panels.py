@@ -1,11 +1,11 @@
 # Blender Plugin: 3DCityDB / CityGML - Importer / Exporter
 # Year: 2026
 # ui/workflow_panels.py
-"""Sidebar steps 2 Edit and 3 Save, and the collapsed "More Tools" group (B02).
+"""The tabs Edit, Check and Save (B02).
 
 Drawing only, plus two thin operators that chain existing ones: enter
 facade editing (the "Tab, 3" gesture) and make the selected mesh CityGML
-(ModelTyper auto assign). Step 1 Open is CGML3_PT_Main in the package
+(ModelTyper auto assign). The Open tab is CGML3_PT_Main in the package
 __init__.
 """
 
@@ -15,11 +15,12 @@ import bpy
 from bpy.props import EnumProperty
 from bpy.types import Operator, Panel
 
-from ..ops import browse_gml
+from ..ops import browse_gml, commit_citydb, export_cityjson
+from ..shared import export_scope
 from ..shared.lod_helpers import lod_promotion_root, top_level_lods
 from ..shared.object_helpers import breadth_first_descendants
 from . import colors, db_browse_panel, export_result
-from .header_panel import ROOT_ID, on_tab
+from .header_panel import ROOT_ID, developer, draw_nothing_open, has_city_objects, on_tab
 
 _SURFACES = ("WallSurface", "RoofSurface", "GroundSurface")
 _OPENINGS = {"WindowSurface": "Window", "Window": "Window", "DoorSurface": "Door", "Door": "Door"}
@@ -39,6 +40,11 @@ def _is_part(obj) -> bool:
 
 def _feature(obj) -> str:
     return str(obj.get("cgml3_feature") or "") if obj is not None else ""
+
+
+def _plain_mesh(obj) -> bool:
+    """A mesh Make City Object can take: not a city object and not the outlines of a file preview."""
+    return obj is not None and obj.type == 'MESH' and not _feature(obj) and not obj.get(browse_gml.PROXY_PATH_PROP)
 
 
 def _has_roof(root) -> bool:
@@ -96,7 +102,7 @@ class CGML_OT_facade_edit_start(Operator):
         for o in meshes:
             o.select_set(True)
         context.view_layer.objects.active = root
-        context.window_manager.cgml_panel_tab = 'EDIT'  # B96: Assign Surface Class lives there
+        context.window_manager.cgml_panel_tab = 'EDIT'  # B96: Surface Classes lives there
         bpy.ops.object.mode_set(mode='EDIT')
         bpy.ops.mesh.select_mode(type='FACE')
         bpy.ops.mesh.select_all(action='DESELECT')
@@ -104,7 +110,7 @@ class CGML_OT_facade_edit_start(Operator):
             bpy.ops.wm.tool_set_by_id(name="builtin.select_box")
         except RuntimeError:
             pass  # no 3D view (scripted call)
-        self.report({'INFO'}, "Click a wall face, then Window or Door in the City Modeler row")
+        self.report({'INFO'}, "Edit Facade: select a wall face, then drag on it with Window, Door, Balcony or Chimney")
         return {'FINISHED'}
 
 
@@ -165,37 +171,35 @@ class CGML3_PT_Edit(Panel):
     def draw(self, context):
         """B21: an identity card of the selection and the one or two buttons that
         help right now. B24: making things (new building, roof, facade, window ...)
-        is the City Modeler row above the viewport, in LoD order."""
+        is the City Modeler row above the viewport."""
         layout = self.layout
         obj = context.active_object
-        if obj is None:
-            layout.label(text="Select a building to edit it", icon='RESTRICT_SELECT_OFF')
-            self._draw_show_picked(layout)
-        elif not _feature(obj):
-            self._draw_plain(layout, context, obj)
-        else:
+        if _feature(obj):
             root = lod_promotion_root(obj)
             self._draw_card(layout, obj, root)
             if obj.mode != 'EDIT':
                 self._draw_actions(layout, context, obj, root)
-        layout.label(text="Build: City Modeler row above the viewport", icon='TOOL_SETTINGS')
+        elif _plain_mesh(obj):  # also without any city object: 3D Tiles buildings start like this
+            self._draw_plain(layout, context, obj)
+        elif has_city_objects(context) or browse_gml.picked_session() is not None:
+            layout.label(text="Select a building in the viewport", icon='RESTRICT_SELECT_OFF')
+            self._draw_show_picked(layout)
+        else:
+            draw_nothing_open(layout)
 
     def _draw_show_picked(self, layout):
-        """B13: picked preview boxes are not editable yet; Show them first."""
+        """B13: picked preview boxes are not editable yet; load them first."""
         s = browse_gml.picked_session()
         ids = browse_gml.show_op_ids(s)
         n = len(s.selected - s.loaded) if s is not None else 0
         if ids and n:
             row = layout.row()
             row.scale_y = 1.3
-            colors.add(row, ids[0], text=f"Show {n} Picked to Edit (S)", icon='HIDE_OFF').mode = 'HIGHEST'
+            colors.add(row, ids[0], text=f"Load {n} Picked to Edit (S)", icon='HIDE_OFF').mode = 'HIGHEST'
 
     def _draw_plain(self, layout, context, obj):
         box = layout.box()
-        box.label(text=f"{obj.name}: not a city object yet", icon='COLLECTION_COLOR_03')
-        if obj.type != 'MESH':
-            box.label(text="Select a mesh to turn it into a city object", icon='INFO')
-            return
+        box.label(text=f"{obj.name} is not a city object yet", icon='COLLECTION_COLOR_03')
         props = getattr(context.scene, "cgml3_modeltyper_props", None)
         if props is not None:
             box.prop(props, "feature_type", text="Type")
@@ -227,114 +231,199 @@ class CGML3_PT_Edit(Panel):
             col.label(text=f"Part of: {root.name}", icon='BLANK1')
 
     def _draw_actions(self, layout, context, obj, root):
-        """At most two buttons. A window / door has none here: right-click and the tool header."""
+        """Part of / independent. A window / door has none here: right-click and the tool header."""
         if _feature(obj) in _OPENINGS:
             return
         if len(context.selected_objects) >= 2:
             layout.menu("CGML3_MT_assign_object_part_context", text=f"Make Part of {obj.name}", icon='LINKED')
         if obj is not root and _is_part(obj):
             layout.operator("cgml3.detach_object_part", text="Detach (make independent)", icon='UNLINKED')
-            return
-        layout.operator("cgml.validate_building_openings", text="Check Openings", icon='CHECKMARK')
 
 
 class CGML3_PT_AssignSurface(Panel):
     """B96: semantics are set here (right panel); the top row keeps the geometry operations."""
-    bl_label = "Assign Surface Class"
+    bl_label = "Surface Classes"
     bl_idname = "CGML3_PT_AssignSurface"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Tool"
     bl_parent_id = "CGML3_PT_Edit"
-    bl_order = 5  # after the Attributes card
+    bl_order = 5
+
+    @classmethod
+    def poll(cls, context):
+        return bool(_feature(context.active_object))
 
     def draw(self, context):
-        from .tools import _step_button, draw_surface_settings
         layout = self.layout
+        if context.mode != 'EDIT_MESH':
+            layout.label(text="Classes are set face by face, in Edit Facade", icon='INFO')
+            if CGML_OT_facade_edit_start.poll(context):
+                layout.operator("cgml.facade_edit_start", icon='EDITMODE_HLT')
+            return
+        from .tools import _step_button, draw_surface_settings
         draw_surface_settings(context, layout)
         row = layout.row()
         row.scale_y = 1.3
         _step_button(row, context, "surface")
 
 
-class CGML3_PT_Findings(Panel):
+def _plural(n, noun):
+    return f"{n} {noun}{'s' if n != 1 else ''}"
+
+
+class CGML3_PT_Check(Panel):
     """The last geometry check: one row per finding; a click selects it in Edit Mode, red in the view."""
-    bl_label = "Geometry Findings"
-    bl_idname = "CGML3_PT_Findings"
+    bl_label = "Check"
+    bl_idname = "CGML3_PT_Check"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Tool"
-    bl_parent_id = "CGML3_PT_Edit"
-    bl_order = 6
+    bl_parent_id = ROOT_ID
+    bl_order = 3
+    bl_options = {'HIDE_HEADER'}  # the tab above already names the step
     MAX_ROWS = 40
 
+    @classmethod
+    def poll(cls, context):
+        return on_tab(context, "CHECK")
+
     def draw(self, context):
-        from ..ops.validation import FIXES, MATCH_ICON, REPAIR_LOOK, last_rows
+        from ..ops.validation import FIXES, MATCH_ICON, _building_ids, last_rows, scope_ids, verdict
         from ..shared import finding_catalog as fc
         layout = self.layout
-        row = layout.row(align=True)
-        row.operator("cgml.check_geometry", icon='MESH_ICOSPHERE')
-        if hasattr(context.window_manager, "cgml_show_findings"):
-            row.prop(context.window_manager, "cgml_show_findings", text="", icon='OVERLAY')
-        row.operator("cgml.clear_findings", text="", icon='X')
-        row = layout.row(align=True)
-        # no Repair All here: the knowledge base lists it unsafe (CM-017); repairs go one finding at a time
-        row.operator("cgml.kb_browse", icon='BOOKMARKS')  # error knowledge base: search, browse, candidates
-        row.operator("cgml.report_problem", text="", icon='URL')  # error journal + pre-filled GitHub issue
+        if not has_city_objects(context):
+            draw_nothing_open(layout)
+            return
+        picked, n = len(_building_ids(context)), len(scope_ids(context))
+        if not n:
+            layout.label(text="No building in the scene: only buildings are checked", icon='INFO')
+            return
+        row = layout.row()
+        row.scale_y = 1.3
+        colors.add(row, "cgml.check_geometry", icon='MESH_ICOSPHERE')
+        layout.label(text=f"Checks: {_plural(n, 'selected building')}" if picked
+                     else f"Checks: all {_plural(n, 'building')}")
+        text, icon = verdict(context.scene)
+        layout.label(text=text, icon=icon)
         rows = last_rows(context.scene)
-        if rows:   # every finding as a prompt for a local agent (Blender MCP)
-            layout.operator("cgml.copy_agent_prompt", icon='COPYDOWN').scope = 'ALL'
         if rows is None:
-            layout.label(text="Not checked yet", icon='INFO')
             return
-        if not rows:
-            layout.label(text="No findings in the last check", icon='CHECKMARK')
-            return
+        row = layout.row(align=True)
+        if rows:
+            row.prop(context.window_manager, "cgml_show_findings", text="Show in View", icon='OVERLAY')
+        row.operator("cgml.clear_findings", text="Clear", icon='X')
         col = layout.column(align=True)
         building = None
         for i, r in enumerate(rows[:self.MAX_ROWS]):
             if r["building"] != building:
                 building = r["building"]
-                head = col.row(align=True)
-                head.label(text=building, icon='HOME')
-                op = head.operator("cgml.copy_agent_prompt", text="", icon='COPYDOWN')
-                op.scope, op.building = 'BUILDING', building
+                col.label(text=building, icon='HOME')
             line = col.row(align=True)
             kb = fc.match(r["code"])  # known / similar / unknown error (icon of the row)
             line.operator("cgml.show_finding", text=f"{r['label']}  {r['value']}".strip(),
                           icon=MATCH_ICON[kb["match"]]).index = i
-            op = line.operator("cgml.explain_finding", text="", icon='HELP')  # the knowledge base popup
-            op.code, op.building = r["code"], r["building"]
-            op = line.operator("cgml.copy_agent_prompt", text="", icon='COPYDOWN')
-            op.scope, op.index = 'ROW', i
+            op = line.operator("cgml.explain_finding", text="", icon='QUESTION')  # the knowledge base popup
+            op.code, op.building, op.index = r["code"], r["building"], i
             cls = fc.repair_class(FIXES[r["code"]]) if r["code"] in FIXES else None
+            sub = line.row(align=True)
+            sub.ui_units_x = 3.5
             if cls in ("verified", "unverified", "diagnosis"):  # repair this kind on the building, then check again
-                line.operator("cgml.fix_finding", text="", icon=REPAIR_LOOK[cls][0]).index = i
-            elif cls == "unsafe":  # documented unsafe: no button, only the explanation
-                line.label(text="", icon='CANCEL')
-        legend = layout.row()
-        legend.scale_y = 0.7
-        legend.label(text="Known / Similar / Unknown error", icon='ERROR')
-        legend = layout.row()
-        legend.scale_y = 0.7
-        legend.label(text="Fix: tick verified, wrench not verified, X unsafe", icon='INFO')
+                sub.operator("cgml.fix_finding", text="Diagnose" if cls == "diagnosis" else "Fix").index = i
+            elif cls == "unsafe":  # documented unsafe: greyed, its tooltip explains the finding
+                sub.enabled = False
+                op = sub.operator("cgml.explain_finding", text="Unsafe")
+                op.code, op.building, op.index = r["code"], r["building"], i
         if len(rows) > self.MAX_ROWS:
             layout.label(text=f"{len(rows) - self.MAX_ROWS} more: Text Editor > citygml_geometry_check", icon='INFO')
+
+
+class CGML3_PT_MoreChecks(Panel):
+    bl_label = "More Checks"
+    bl_idname = "CGML3_PT_MoreChecks"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Tool"
+    bl_parent_id = "CGML3_PT_Check"
+    bl_order = 1
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return has_city_objects(context)
+
+    def draw(self, context):
+        from ..shared import agent_api
+        from ..shared.ring_opening_sync import building_ancestor
+        col = self.layout.column(align=True)
+        col.operator("cgml.check_planarity", icon='VIEW_ORTHO')
+        if agent_api.citydoctor_validator() is None:
+            col.operator("cgml.citydoctor_help", text="Set Up CityDoctor...", icon='CHECKMARK')
+        else:
+            row = col.row(align=True)
+            row.operator("cgml.citydoctor_validate", icon='CHECKMARK')
+            row.operator("cgml.citydoctor_help", text="", icon='PREFERENCES')
+        if building_ancestor(context.active_object) is not None:
+            col.operator("cgml.validate_building_openings", icon='MOD_BUILD')
+        col.operator("cgml.validate_scene_openings", icon='SCENE_DATA')
+
+
+class CGML3_PT_Repairs(Panel):
+    """B61: repairs only when pressed; each one asks first and says how many buildings it works on."""
+    bl_label = "Repairs"
+    bl_idname = "CGML3_PT_Repairs"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Tool"
+    bl_parent_id = "CGML3_PT_Check"
+    bl_order = 2
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return has_city_objects(context)
+
+    def draw(self, context):
+        from ..ops.validation import _building_ids, scope_ids
+        from ..shared.ring_opening_sync import RING_OPENING_SYNC_TOLERANCE_M
+        layout = self.layout
+        n = len(scope_ids(context))
+        layout.label(text=f"Changes {_plural(n, 'selected building')}" if _building_ids(context)
+                     else f"Changes all {_plural(n, 'building')}: none is selected", icon='INFO')
+        col = layout.column(align=True)
+        col.operator("cgml.fix_planarity", text="Fix Planarity...", icon='MOD_SMOOTH')
+        for text, icon, code in (("Weld T-Junctions...", 'AUTOMERGE_ON', 'GE_S_NOT_CLOSED'),
+                                 ("Close Open Shell...", 'MESH_CAPSULE', 'GE_S_NOT_CLOSED_FILL'),
+                                 ("Redraw Broken Faces...", 'MOD_REMESH', 'GE_REDRAW'),
+                                 ("Split Bent Surfaces (unsafe)...", 'ERROR', 'SE_BS_UNFRAGMENTED')):
+            col.operator("cgml.repair_geometry", text=text, icon=icon).code = code
+        col = layout.column(align=True)
+        col.label(text=f"Openings (tolerance {RING_OPENING_SYNC_TOLERANCE_M * 100:.0f} cm)", icon='MOD_BUILD')
+        if context.selected_objects:
+            col.operator("cgml3.sync_ring_to_opening", icon='TRACKING_BACKWARDS')
+            col.operator("cgml3.sync_opening_to_ring", icon='TRACKING_FORWARDS')
+        else:
+            col.label(text="Select a window, its wall or its building", icon='RESTRICT_SELECT_OFF')
 
 
 class CGML3_PT_RepairReview(Panel):
     """Repairs an agent made unattended (or anyone made through the knowledge base), waiting for a person's review
     afterwards: accept, reject (and restore), details. Read from geometry_review.jsonl, so it survives sessions."""
-    bl_label = "Repair Review"
+    bl_label = "Changes to Review"
     bl_idname = "CGML3_PT_RepairReview"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Tool"
-    bl_parent_id = "CGML3_PT_Edit"
-    bl_order = 7
+    bl_parent_id = "CGML3_PT_Check"
+    bl_order = 4
     MAX_ROWS = 15
     ICONS = {"NEEDS_HUMAN_REVIEW": 'TIME', "HUMAN_APPROVED": 'CHECKMARK', "HUMAN_REJECTED": 'LOOP_BACK',
              "AUTO_REJECTED": 'CANCEL', "NOT_ATTEMPTED": 'DOT', "REPAIR_RUNNING": 'SORTTIME', "AUTO_VALIDATED": 'TIME'}
+
+    @classmethod
+    def poll(cls, context):
+        from ..shared import finding_catalog as fc
+        return has_city_objects(context) and bool(fc.review_queue())
 
     def draw(self, context):
         from ..shared import finding_catalog as fc
@@ -378,6 +467,9 @@ class CGML3_PT_RepairReviewHistory(Panel):
     bl_options = {'DEFAULT_CLOSED'}
     MAX_ROWS = 15
     ICONS = CGML3_PT_RepairReview.ICONS
+    STATES = {"NEEDS_HUMAN_REVIEW": "waiting", "HUMAN_APPROVED": "kept", "HUMAN_REJECTED": "undone",
+              "AUTO_REJECTED": "undone automatically", "NOT_ATTEMPTED": "not attempted", "REPAIR_RUNNING": "running",
+              "AUTO_VALIDATED": "checked"}
 
     def draw(self, context):
         from ..shared import finding_catalog as fc
@@ -391,8 +483,11 @@ class CGML3_PT_RepairReviewHistory(Panel):
         col = layout.column(align=True)
         for it in (waiting + [i for i in items if i["state"] != "NEEDS_HUMAN_REVIEW"])[:self.MAX_ROWS]:
             row = col.row(align=True)
-            what = it.get("repair") or it.get("finding_code") or "?"
-            row.operator("cgml.repair_review_details", text=f"{it.get('building_id')}  {what}  {it['state']}",
+            what, state = it.get("repair") or it.get("finding_code") or "?", it["state"]
+            if not developer(context):  # codes and raw state names are for developers
+                what = (fc.repair_entry(it.get("repair")) or {}).get("title") or what
+                state = self.STATES.get(state, state)
+            row.operator("cgml.repair_review_details", text=f"{it.get('building_id')}  {what}: {state}",
                          icon=self.ICONS.get(it["state"], 'DOT')).attempt_id = it["attempt_id"]
             if it["state"] == "NEEDS_HUMAN_REVIEW":
                 op = row.operator("cgml.review_repair", text="", icon='CHECKMARK')
@@ -403,6 +498,42 @@ class CGML3_PT_RepairReviewHistory(Panel):
                 row.operator("cgml.restore_repair_version", text="", icon='LOOP_BACK').attempt_id = it["attempt_id"]
 
 
+class CGML3_PT_CheckHelp(Panel):
+    bl_label = "Help and AI Agents"
+    bl_idname = "CGML3_PT_CheckHelp"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Tool"
+    bl_parent_id = "CGML3_PT_Check"
+    bl_order = 5
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return has_city_objects(context)
+
+    def draw(self, context):
+        from ..ops.validation import last_rows
+        col = self.layout.column(align=True)
+        col.operator("cgml.kb_browse", icon='BOOKMARKS')
+        col.operator("cgml.report_problem", icon='URL')
+        self.layout.label(text='Repairs by an agent appear on this tab as "Changes to Review"', icon='INFO')
+        buildings = dict.fromkeys(r["building"] for r in last_rows(context.scene) or ())
+        if not buildings:
+            return
+        col = self.layout.column(align=True)
+        col.label(text="Findings as a prompt for an AI agent:")
+        col.operator("cgml.copy_agent_prompt", text="Copy Agent Prompt: All", icon='COPYDOWN').scope = 'ALL'
+        for building in list(buildings)[:CGML3_PT_Check.MAX_ROWS]:
+            op = col.operator("cgml.copy_agent_prompt", text=building, icon='COPYDOWN')
+            op.scope, op.building = 'BUILDING', building
+
+
+def _db_chosen(context) -> bool:
+    sc = context.scene.cgml3
+    return bool(sc.db_profile and sc.db_name)
+
+
 class CGML3_PT_Save(Panel):
     bl_label = "Save"
     bl_idname = "CGML3_PT_Save"
@@ -410,7 +541,7 @@ class CGML3_PT_Save(Panel):
     bl_region_type = 'UI'
     bl_category = "Tool"
     bl_parent_id = ROOT_ID
-    bl_order = 3
+    bl_order = 4
     bl_options = {'HIDE_HEADER'}  # B96: the tab above already names the step
 
     @classmethod
@@ -418,45 +549,73 @@ class CGML3_PT_Save(Panel):
         return on_tab(context, "SAVE")
 
     def draw(self, context):
+        from ..ops.validation import save_verdict
         layout = self.layout
         wm = context.window_manager
-        if hasattr(wm, "cgml_export_format"):   # CJ-03: CityGML (3.0/2.0 in the dialog) or CityJSON 2.0
-            layout.row(align=True).prop(wm, "cgml_export_format", expand=True)
+        if not has_city_objects(context):
+            draw_nothing_open(layout)
+            return
+        text, icon = save_verdict(context)
+        row = layout.row()
+        row.label(text=f"Geometry: {text}", icon=icon)
+        sub = row.row()
+        sub.ui_units_x = 3.5
+        sub.operator("cgml.goto_tab", text="Check").tab = 'CHECK'
+        layout.row(align=True).prop(wm, "cgml_save_target", expand=True)
+        if wm.cgml_save_target == 'FILE':
+            self._draw_file(layout, context)
+        else:
+            self._draw_database(layout, context)
+
+    def _draw_what(self, layout, context):
+        """What the export dialog is preset to: the selection, else the whole scene."""
+        types = export_scope.top_level_features(context.scene)
+        noun = "building" if set(types.values()) <= {"Building"} else "city object"
+        if not context.selected_objects:
+            layout.label(text=f"Writes the whole scene: {_plural(len(types), noun)}", icon='SCENE_DATA')
+            return
+        n = len(commit_citydb.selected_ids(context))
+        row = layout.row()
+        row.label(text=f"Writes the {_plural(n, f'selected {noun}')} (of {len(types)})" if n
+                  else f"The selection holds no {noun} (of {len(types)})", icon='RESTRICT_SELECT_OFF')
+        if context.mode == 'OBJECT':  # Blender's Deselect All works only there
+            sub = row.row()
+            sub.ui_units_x = 5
+            sub.operator("object.select_all", text="Whole Scene").action = 'DESELECT'
+
+    def _draw_file(self, layout, context):
+        wm = context.window_manager
+        layout.prop(wm, "cgml_export_format", text="Format")
+        fmt = wm.cgml_export_format
+        name = next(f[1] for f in export_cityjson.FORMATS if f[0] == fmt)
+        self._draw_what(layout, context)
         row = layout.row()
         row.scale_y = 1.3
-        if getattr(wm, "cgml_export_format", 'CITYGML') == 'CITYJSON':
-            colors.add(row, "cgml3.export_cityjson_file", text="Export CityJSON File...", icon='EXPORT')
+        if fmt.startswith('CITYJSON'):
+            colors.add(row, "cgml3.export_cityjson_file", text=f"Export {name} File...",
+                       icon='EXPORT').sequence = fmt == 'CITYJSONSEQ'
         else:
-            colors.add(row, "cgml3.export_gml_file", text="Export CityGML File...", icon='EXPORT')
-        layout.prop(context.scene.cgml3, "export_textures", icon='TEXTURE')
-        export_result.draw_result(layout, context)
+            colors.add(row, "cgml3.export_gml_file", text=f"Export {name} File...",
+                       icon='EXPORT').citygml_version = '2.0' if fmt == 'CITYGML2' else '3.0'
         # CJ-06: one button per CityJSON file the scene came from; writes the changes back into it
         from ..shared import cityjson_open as cjo
         from ..shared import georef as gr
         for path in cjo.sources(gr.world()):
-            colors.add(layout, "cgml3.save_cityjson_source", text=f"Save into {os.path.basename(path)}...",
-                       icon='FILE_REFRESH').filepath = path
-        n = len(context.selected_objects)
-        layout.label(text=f"Writes the {n} selected objects (with their parts)" if n
-                     else "Writes the whole scene (nothing selected)", icon='INFO')
-        row = layout.row(align=True)  # B55: CityGML polygons must be planar
-        row.operator("cgml.check_planarity", icon='VIEW_ORTHO')
-        row.operator("cgml.fix_planarity", icon='MOD_SMOOTH')
-        row = layout.row(align=True)  # B60: closed shell, rings, fillings; CityDoctor when installed
-        row.operator("cgml.check_geometry", icon='MESH_ICOSPHERE')
-        row.operator("cgml.citydoctor_validate", icon='CHECKMARK')
-        row.operator("cgml.citydoctor_help", text="", icon='QUESTION')  # B86: setup steps for this OS
-        row.operator("cgml.copy_agent_prompt", text="", icon='COPYDOWN').scope = 'ALL'  # last checks -> agent
-        row = layout.row(align=True)  # B61: repairs only when pressed
-        row.operator("cgml.repair_geometry", text="Split Bent Surfaces", icon='MOD_EDGESPLIT').code = 'SE_BS_UNFRAGMENTED'
-        row.operator("cgml.repair_geometry", text="Weld T-Junctions", icon='AUTOMERGE_ON').code = 'GE_S_NOT_CLOSED'
-        row.operator("cgml.repair_geometry", text="Close Open Shell", icon='MESH_CAPSULE').code = 'GE_S_NOT_CLOSED_FILL'
-        row.operator("cgml.repair_geometry", text="Redraw Broken Faces", icon='MOD_REMESH').code = 'GE_REDRAW'
+            layout.operator("cgml3.save_cityjson_source", text=f"Save into {os.path.basename(path)}...",
+                            icon='FILE_REFRESH').filepath = path
+        layout.prop(context.scene.cgml3, "export_textures", icon='TEXTURE')
+        export_result.draw_result(layout, context)
+
+    def _draw_database(self, layout, context):
+        if not _db_chosen(context):
+            row = layout.row()
+            row.label(text="Not connected", icon='NETWORK_DRIVE')
+            op = row.operator("cgml.goto_tab", text="Connect...")
+            op.tab, op.source = 'OPEN', 'DATABASE'
+            return
+        layout.label(text="Compared with the database as loaded:")
         # B84: one box for the database: pending changes of the scene and one Commit that writes them
         db_browse_panel.draw_changes(layout, context)
-        # expert path (citydb-tool options, permanent delete): writes at once and replaces, red
-        colors.remove_row(layout).operator("cgml3.export_to_db", icon='SETTINGS',
-                                           text="Advanced: replace same IDs...")
 
 
 class CGML3_PT_ExportOptions(Panel):
@@ -467,6 +626,10 @@ class CGML3_PT_ExportOptions(Panel):
     bl_category = "Tool"
     bl_parent_id = "CGML3_PT_Save"
     bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return has_city_objects(context) and context.window_manager.cgml_save_target == 'FILE'
 
     def draw(self, context):
         layout = self.layout
@@ -482,21 +645,23 @@ class CGML3_PT_ExportOptions(Panel):
             col.label(text="Validation is skipped during streaming export", icon='INFO')
 
 
-class CGML3_PT_Tools(Panel):
-    bl_label = "More Tools"
-    bl_idname = "CGML3_PT_Tools"
+class CGML3_PT_SaveDBAdvanced(Panel):
+    """Expert path (citydb-tool options, permanent delete): writes at once and replaces, so red."""
+    bl_label = "Advanced"
+    bl_idname = "CGML3_PT_SaveDBAdvanced"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Tool"
-    bl_parent_id = ROOT_ID
-    bl_order = 10
+    bl_parent_id = "CGML3_PT_Save"
     bl_options = {'DEFAULT_CLOSED'}
 
-    def draw_header(self, context):
-        self.layout.label(icon='TOOL_SETTINGS')
+    @classmethod
+    def poll(cls, context):
+        return (has_city_objects(context) and _db_chosen(context)
+                and context.window_manager.cgml_save_target == 'DATABASE')
 
     def draw(self, context):
-        self.layout.label(text="Specialist tools; most work needs only steps 1-3.", icon='INFO')
+        colors.remove_row(self.layout).operator("cgml3.export_to_db", icon='SETTINGS', text="Overwrite by ID...")
 
 
 class CGML_MT_object_context(bpy.types.Menu):
@@ -506,6 +671,15 @@ class CGML_MT_object_context(bpy.types.Menu):
 
     def draw(self, context):
         from ..ops import assign_object_part, facade_authoring, join_object_parts
+        obj = context.active_object
+        if _plain_mesh(obj):
+            self.layout.operator("cgml.make_citygml", icon='MOD_BUILD')
+        elif _feature(obj) and _feature(lod_promotion_root(obj)) in ("Building", "BuildingPart"):
+            if obj.type == 'MESH':
+                self.layout.operator("cgml.facade_edit_start", icon='EDITMODE_HLT')
+            self.layout.operator("cgml.check_geometry", icon='MESH_ICOSPHERE')
+        elif _feature(obj):  # a road, street furniture: only its attributes
+            self.layout.operator("cgml.goto_tab", text="Attributes", icon='PROPERTIES').tab = 'EDIT'
         if _feature(context.active_object) in _OPENINGS:
             self.layout.operator("cgml.opening_array", icon='MOD_ARRAY')
         for fn in (facade_authoring.draw_semantic_stamp_source_context_menu,
@@ -517,11 +691,12 @@ class CGML_MT_object_context(bpy.types.Menu):
 
 
 def draw_object_context_menu(self, context):
-    """Object right-click: 'CityGML >' when a CityGML object (or meshes to join) is selected."""
+    """Object right-click: 'City Modeler >' on a city object, a plain mesh or meshes to join."""
     from ..ops import join_object_parts
     if context.mode != 'OBJECT':
         return
-    if not (_feature(context.active_object) or join_object_parts._selected_source_meshes(context)):
+    if not (_feature(context.active_object) or _plain_mesh(context.active_object)
+            or join_object_parts._selected_source_meshes(context)):
         return
     self.layout.separator()
     self.layout.menu(CGML_MT_object_context.bl_idname, icon='HOME')
@@ -529,6 +704,7 @@ def draw_object_context_menu(self, context):
 
 operator_classes = (CGML_OT_facade_edit_start, CGML_OT_make_citygml, CGML_MT_object_context,
                     *export_result.operator_classes)
-# Parents before children: CGML3_PT_Tools must be registered before the panels that attach to it.
-panel_classes = (CGML3_PT_Edit, CGML3_PT_AssignSurface, CGML3_PT_Findings, CGML3_PT_RepairReview,
-                 CGML3_PT_RepairReviewHistory, CGML3_PT_Save, CGML3_PT_ExportOptions, CGML3_PT_Tools)
+# Parents before children.
+panel_classes = (CGML3_PT_Edit, CGML3_PT_AssignSurface, CGML3_PT_Check, CGML3_PT_MoreChecks, CGML3_PT_Repairs,
+                 CGML3_PT_RepairReview, CGML3_PT_RepairReviewHistory, CGML3_PT_CheckHelp, CGML3_PT_Save,
+                 CGML3_PT_ExportOptions, CGML3_PT_SaveDBAdvanced)

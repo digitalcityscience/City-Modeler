@@ -1,4 +1,4 @@
-"""The last geometry check as rows the Edit tab lists and the viewport draws. No bpy.
+"""The last geometry check as rows the Check tab lists and the viewport draws. No bpy.
 
 Input is the JSON ``agent_api.validate`` / the CityDoctor button store in the scene
 (``{"buildings": {gml_id: {"checks", "details", "citydoctor"}}}``). Each row carries the finding's

@@ -1,7 +1,7 @@
 # Blender Plugin: 3DCityDB / CityGML - Importer / Exporter
 # Year: 2026
 # ui/db_browse_panel.py
-"""Sidebar panel of DB Browse first (T09): query state, selection, Load, Load by ID."""
+"""Open > Database > Buildings (T09): find, pick, Load, Load by ID; and the changes box of the Save tab."""
 
 import bpy
 from bpy.types import Panel
@@ -13,7 +13,7 @@ from . import colors
 
 
 class CGML3_PT_DBBrowse(Panel):
-    bl_label = "3DCityDB Browse"
+    bl_label = "Buildings"
     bl_idname = "CGML3_PT_DBBrowse"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -23,7 +23,7 @@ class CGML3_PT_DBBrowse(Panel):
     @classmethod
     def poll(cls, context):
         sc = context.scene.cgml3
-        return bool(sc.db_profile and sc.db_name)
+        return context.window_manager.cgml_open_source == 'DATABASE' and bool(sc.db_profile and sc.db_name)
 
     def draw_header(self, context):
         self.layout.label(icon='MESH_GRID')
@@ -32,9 +32,6 @@ class CGML3_PT_DBBrowse(Panel):
         layout = self.layout
         wm = context.window_manager
         sc = context.scene.cgml3
-        if not sc.db_profile or not sc.db_name:
-            layout.label(text="Pick a city model in the 3DCityDB panel", icon='INFO')
-            return
         s = browse_citydb.active_session(context)
 
         box = layout.box()
@@ -49,8 +46,8 @@ class CGML3_PT_DBBrowse(Panel):
         busy = drv is not None and drv.job.name in (browse_citydb.QUERY_JOB, browse_citydb.LOAD_JOB,
                                                      browse_citydb.FIND_JOB)
         importing = browse_citydb.import_running()
-        row.operator("cgml3.db_browse_view", icon='VIEWZOOM',
-                     text="Querying ..." if busy and drv.job.name == browse_citydb.QUERY_JOB else "Show Buildings in View")
+        row.operator("cgml3.db_browse_view", icon='VIEWZOOM', depress=s is None,
+                     text="Querying ..." if busy and drv.job.name == browse_citydb.QUERY_JOB else "Find Buildings in View")
         col.prop(wm, "cgml3_db_type_filter", text="Type")
         if busy:
             _done, _total, text = drv.job.progress
@@ -87,7 +84,7 @@ class CGML3_PT_DBBrowse(Panel):
 
         n, lods, preview, lines = browse_citydb.selection_summary(s)
         box = layout.box()
-        box.label(text=f"Selected: {n} · LoD available: {lods} · preview: {preview}")
+        box.label(text=f"Picked: {n} · LoD available: {lods} · preview: {preview}")
         for r, versions in lines:
             box.label(text=f"{r.label}  ({r.classname})", icon='HOME')
             box.label(text=versions, icon='BLANK1')
@@ -95,11 +92,11 @@ class CGML3_PT_DBBrowse(Panel):
             box.label(text=f"... and {n - 3} more")
         limit = browse_citydb.load_limit(context)
         if limit and n > limit:
-            box.label(text=f"Select at most {limit} buildings (preferences)", icon='CANCEL')
+            box.label(text=f"Pick at most {limit} buildings (preferences)", icon='CANCEL')
 
         row = layout.row(align=True)
         row.enabled = n > 0 and not busy
-        colors.add(row, "cgml3.db_browse_load", text="Load LoD2", icon='IMPORT').mode = 'LOD2'
+        row.operator("cgml3.db_browse_load", text="Load LoD2", icon='IMPORT').mode = 'LOD2'
         colors.add(row, "cgml3.db_browse_load", text="Load Highest", icon='IMPORT').mode = 'HIGHEST'
         row = colors.remove_row(layout)
         row.enabled = bool(s.loaded)
@@ -147,7 +144,7 @@ def draw_changes(layout, context) -> None:
     box = layout.box()
     found = commit_citydb.scan_cached(context) if sc.db_profile and sc.db_name else None
     if found is None:
-        box.label(text="3DCityDB: not connected (Open tab > Connect)", icon='NETWORK_DRIVE')
+        box.label(text="Not connected (Open > Database)", icon='NETWORK_DRIVE')
         return
     box.label(text=f"3DCityDB: {sc.db_target_label or sc.db_schema}", icon='NETWORK_DRIVE')
     drv = background_job.current()
@@ -184,7 +181,7 @@ def draw_changes(layout, context) -> None:
     row = col.row()
     row.scale_y = 1.3
     colors.add(row, "cgml3.db_commit", icon='EXPORT',
-               text=f"Commit {n} Change{'s' if n != 1 else ''} to 3DCityDB..." if n else "Nothing to Commit")
+               text=f"Commit {n} Change{'s' if n != 1 else ''}..." if n else "Nothing to Commit")
     m = sum(1 for c in picked if c.kind in changes.PENDING)
     if 0 < m < n:
         col.operator("cgml3.db_commit", text=f"Commit Selected Only ({m})...", icon='RESTRICT_SELECT_OFF'

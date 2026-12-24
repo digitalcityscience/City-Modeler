@@ -1,13 +1,13 @@
 """Top of the CityGML panels in the Properties editor's Tool tab (B02, B89, B90).
 
 - ``draw_title``: the "City Modeler" title, prepended to Blender's own active-tool panel so it
-  is the first thing in the tab, with a caption that says what the tool name below it is.
+  is the first thing in the tab.
   That panel is hidden while the Copy / Paste tool has nothing copied (``copy_panel_hidden``);
   the status strip then draws the title itself.
-- ``VCS3DCityDB_PT_HeaderPanel``: the status strip (scene features, CRS, 3DCityDB target) and
-  the parent of the steps 1 Open, 2 Edit, 3 Save, More Tools. It has no header: Blender lays
-  header-less panels out first, so the steps stay above Blender's own Options and Workspace
-  panels. It hides in the 3D view's sidebar: the panels live in one place only.
+- ``VCS3DCityDB_PT_HeaderPanel``: the status strip (scene features, CRS, database) and the parent
+  of the tabs Open, Edit, Check, Save. It has no header: Blender lays header-less panels out
+  first, so the tabs stay above Blender's own Options and Workspace panels. It hides in the 3D
+  view's sidebar, where ``CGML3_PT_SidebarHint`` says where it is.
 """
 
 import re
@@ -33,12 +33,33 @@ def top_level_feature_count(scene) -> int:
 
 TABS = (("OPEN", "Open", "Get buildings from a file or 3DCityDB"),
         ("EDIT", "Edit", "The selection, its semantics and attributes"),
-        ("SAVE", "Save", "Check, export and send to 3DCityDB"))
+        ("CHECK", "Check", "Find geometry problems and repair them"),
+        ("SAVE", "Save", "Write to a file or to 3DCityDB"))
 
 
 def on_tab(context, tab) -> bool:
     """B96: poll of a step panel; True while its tab is the picked one."""
     return getattr(context.window_manager, "cgml_panel_tab", tab) == tab
+
+
+def has_city_objects(context) -> bool:
+    return any(o.get("cgml3_feature") for o in context.scene.objects)
+
+
+def draw_nothing_open(layout) -> None:
+    """All that Edit, Check and Save show while the scene holds no city object (the status line says so)."""
+    row = layout.row()
+    row.scale_y = 1.3
+    row.operator("cgml.goto_tab", text="Open a City Model", icon='FILE_FOLDER', depress=True).tab = 'OPEN'
+
+
+def developer(context) -> bool:
+    return context.preferences.view.show_developer_ui
+
+
+def hidden_key(context, key) -> bool:
+    """The add-on's own bookkeeping property: listed only with Developer Extras."""
+    return key.startswith(("cgml_", "cgml3_")) and not developer(context)
 
 
 def in_sidebar(context) -> bool:
@@ -47,13 +68,9 @@ def in_sidebar(context) -> bool:
 
 
 def _draw_title(layout):
-    """Plain title: the icon and name, the subtitle greyed out below, a gap before what follows."""
     row = layout.row()
     row.scale_y = 1.3
     row.label(text="City Modeler", icon='HOME')
-    row = layout.row()
-    row.active = False
-    row.label(text="3D city models · CityGML · 3DCityDB")
     layout.separator()
 
 
@@ -74,7 +91,40 @@ def draw_title(self, context):
     if in_sidebar(context):
         return
     _draw_title(self.layout)
-    self.layout.label(text="Active tool (pick one in the City Modeler row above the viewport):")
+
+
+class CGML_OT_goto_tab(bpy.types.Operator):
+    """Go to this tab of the City Modeler panel"""
+    bl_idname = "cgml.goto_tab"
+    bl_label = "Go to Tab"
+    bl_options = {'INTERNAL'}
+
+    tab: bpy.props.StringProperty(options={'SKIP_SAVE'})
+    source: bpy.props.StringProperty(options={'SKIP_SAVE'})  # Open tab: FILE, DATABASE or ONLINE
+
+    def execute(self, context):
+        wm = context.window_manager
+        wm.cgml_panel_tab = self.tab
+        if self.source and hasattr(wm, "cgml_open_source"):
+            wm.cgml_open_source = self.source
+        return {'FINISHED'}
+
+
+class CGML3_PT_SidebarHint(bpy.types.Panel):
+    bl_label = "City Modeler"
+    bl_idname = "CGML3_PT_SidebarHint"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Tool"
+
+    @classmethod
+    def poll(cls, context):
+        return in_sidebar(context)
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
+        col.label(text="City Modeler is in the", icon='INFO')
+        col.label(text="Properties editor > Tool tab", icon='BLANK1')
 
 
 class VCS3DCityDB_PT_HeaderPanel(bpy.types.Panel):
@@ -97,24 +147,24 @@ class VCS3DCityDB_PT_HeaderPanel(bpy.types.Panel):
             _draw_title(self.layout)
         col = self.layout.column(align=True)
         n = top_level_feature_count(context.scene)
-        if n:
-            col.label(text=f"Scene: {n} city object{'s' if n != 1 else ''}", icon='COLLECTION_COLOR_05')
-        else:
-            col.label(text="Scene: nothing open yet", icon='COLLECTION_COLOR_08')
+        epsg = scene_epsg(context.scene)
+        parts = [f"{n} city object{'s' if n != 1 else ''}" if n else "Nothing open yet"]
+        if epsg or n:
+            parts.append(epsg or "no CRS")
+        col.label(text=" · ".join(parts), icon='COLLECTION_COLOR_05' if n else 'COLLECTION_COLOR_08')
         from ..shared.import_origin import georef_status
         world = gr.world()
         origin = None
         if gr.georef_in_use(world) and gr.X_ORIGIN in world and gr.Y_ORIGIN in world:
             origin = (world[gr.X_ORIGIN], world[gr.Y_ORIGIN], world.get(gr.Z_ORIGIN, 0.0))
-        icons = {"ok": 'COLLECTION_COLOR_04', "unset": 'COLLECTION_COLOR_03', "error": 'ERROR'}
-        for text, kind in georef_status(scene_epsg(context.scene), origin):
-            row = col.row()
-            row.alert = kind == "error"
-            row.label(text=text, icon=icons[kind])
-        text, icon = connection_status(context)
-        col.label(text=f"3DCityDB: {text}", icon=icon)
-        from .colors import LEGEND
-        col.label(text=LEGEND, icon='INFO')
+        for text, kind in georef_status(epsg, origin):
+            if kind == "error":
+                row = col.row()
+                row.alert = True
+                row.label(text=text, icon='ERROR')
+        if context.scene.cgml3.db_profile:
+            text, icon = connection_status(context)
+            col.label(text=f"Database: {text}", icon=icon)
         row = self.layout.row(align=True)  # B96: the steps are tabs; only the picked one draws
         row.scale_y = 1.2
         row.prop(context.window_manager, "cgml_panel_tab", expand=True)
@@ -131,10 +181,17 @@ def _poll_without_empty_copy(cls, context):
     return not copy_panel_hidden(context) and _blender_poll[0].__func__(cls, context)
 
 
+classes = (CGML_OT_goto_tab, VCS3DCityDB_PT_HeaderPanel, CGML3_PT_SidebarHint)
+
+
 def register():
     bpy.types.WindowManager.cgml_panel_tab = bpy.props.EnumProperty(
         name="Step", items=[(k, label, tip) for k, label, tip in TABS], default="OPEN")
-    bpy.utils.register_class(VCS3DCityDB_PT_HeaderPanel)
+    bpy.types.WindowManager.cgml_save_target = bpy.props.EnumProperty(
+        name="Save to", items=[("FILE", "File", "Export to a CityGML or CityJSON file"),
+                               ("DATABASE", "Database", "Commit the changes to 3DCityDB")], default="FILE")
+    for cls in classes:
+        bpy.utils.register_class(cls)
     tool_panel = getattr(bpy.types, TOOL_PANEL, None)
     if tool_panel is not None:
         tool_panel.prepend(draw_title)
@@ -149,5 +206,7 @@ def unregister():
         tool_panel.remove(draw_title)
         if _blender_poll:
             tool_panel.poll = _blender_poll.pop()
-    bpy.utils.unregister_class(VCS3DCityDB_PT_HeaderPanel)
+    for cls in reversed(classes):
+        bpy.utils.unregister_class(cls)
+    del bpy.types.WindowManager.cgml_save_target
     del bpy.types.WindowManager.cgml_panel_tab

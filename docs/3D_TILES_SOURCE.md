@@ -11,7 +11,7 @@ Remote OGC 3D Tiles is a third way to get buildings into the scene, next to file
 | Source configuration, AOI, ECEF → scene CRS, geometry-check adapter | `shared/tiles3d/geo.py` | no (pyproj) |
 | One load (worker thread) | `shared/tiles3d/pipeline.py` | no |
 | Properties, operators, mesh builder, adoption helper | `ops/tiles3d.py` | yes |
-| Open tab → **3D Tiles (URL)** sub-panel | `ui/tiles3d_panel.py` | yes |
+| **Open → Online → 3D Tiles** | `ui/tiles3d_panel.py` | yes |
 
 Changes to existing files:
 - `__init__.py`: registration, plus one box in the Open panel.
@@ -80,7 +80,7 @@ Answered as 3D Tiles but **not loadable yet** (2026-12-22), with the reason the 
 | Source | URL (root) | Reason |
 |---|---|---|
 | Switzerland swissBUILDINGS3D / swissTLM3D | `https://3d.geo.admin.ch/ch.swisstopo.swissbuildings3d.3d/v1/tileset.json` | `KHR_draco_mesh_compression` |
-| Netherlands 3DBAG LoD1.2/1.3/2.2 | `https://data.3dbag.nl/latest/cesium3dtiles/lod22/tileset.json` | `EXT_meshopt_compression`; loads as CityJSON instead (see "CityJSON (URL)") |
+| Netherlands 3DBAG LoD1.2/1.3/2.2 | `https://data.3dbag.nl/latest/cesium3dtiles/lod22/tileset.json` | `EXT_meshopt_compression`; loads as CityJSON instead (see "Online: CityJSON") |
 | Netherlands PDOK 3D Basisvoorziening | `https://api.pdok.nl/kadaster/3d-basisvoorziening/ogc/v1/collections/gebouwen/3dtiles/tileset.json` | `3DTILES_content_gltf` required, meshopt |
 | Japan PLATEAU (22 wards tried, e.g. Tokyo Chiyoda LoD2) | from `https://api.plateau.reearth.io/datacatalog/plateau-datasets` | `KHR_draco_mesh_compression` |
 | Germany NRW LoD2 (OGC API) | `https://ogc-api.nrw.de/3dg/v1/collections/building/3dtiles?f=json` | implicit tiling |
@@ -89,9 +89,9 @@ Answered as 3D Tiles but **not loadable yet** (2026-12-22), with the reason the 
 | Linz 2026, Freiburg surroundings, Helsinki bridges, Poznań bridges / Ostrów Tumski | — | no building at the point tried |
 | Bremen / Freiburg / Rotterdam meshes | — | no feature ids, or more than 40 tiles at the point |
 
-## CityJSON (URL)
+## Online: CityJSON
 
-A second web source in the Open tab, below 3D Tiles: an OGC API Features `/items` URL that answers a `bbox` query with CityJSON (`FeatureCollection` whose `metadata` is the CityJSON header and whose `features` are `CityJSONFeature`s). The first and only preset is 3DBAG (`shared/cityjson_sources.json`, same place/content/provenance groups as `catalog.json`; `https://api.3dbag.nl/collections/pand/items`, bbox in EPSG:28992, data in EPSG:7415 = RD New + NAP, CC BY 4.0).
+A second web source, **Open → Online → CityJSON**: an OGC API Features `/items` URL that answers a `bbox` query with CityJSON (`FeatureCollection` whose `metadata` is the CityJSON header and whose `features` are `CityJSONFeature`s). The first and only preset is 3DBAG (`shared/cityjson_sources.json`, same place/content/provenance groups as `catalog.json`; `https://api.3dbag.nl/collections/pand/items`, bbox in EPSG:28992, data in EPSG:7415 = RD New + NAP, CC BY 4.0).
 
 - Area: the 3D Tiles panel's (Selection / 3D Cursor / Lon-Lat, buffer); choosing the source sets the Lon/Lat point (default Amsterdam, Dam Square); with no area given (nothing selected) or a point outside the Netherlands, Load uses that point and says so. The scene-CRS rectangle is transformed into the service's bbox CRS when they differ.
 - A scene bound to another CRS (e.g. Hamburg in EPSG:25832) is refused before anything is downloaded, with the CRS message of every import; open a new file for the Netherlands.
@@ -247,7 +247,7 @@ Raw numbers: `3d-tiles-poc/results/eval_make_city_object.json` (beside the repo)
 
 - **Check geometry** (on by default) runs `shared.geometry_checks.check_building` on every loaded building. Every face counts as one polygon of one surface, so the same codes appear as in Check Geometry: `CGML_SHELL_OPEN`, `GE_R_SELF_INTERSECTION`, `GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE`.
 - **Check Loaded Geometry** in the 3D Tiles panel checks the selected tile meshes again, for example after welding. It writes the text block `citygml_geometry_check`.
-- After adoption, the regular **Edit → Geometry Findings → Check Geometry** and the repairs apply.
+- After adoption, the regular **Check → Check Geometry** and the repairs apply.
 - On the real Hamburg tiles around the reference buildings, 49 of 54 buildings report `CGML_SHELL_OPEN` (information, not an error: the triangle set is not one closed shell, e.g. installations merged in with unshared edges); 5 are closed.
 
 ## Tests

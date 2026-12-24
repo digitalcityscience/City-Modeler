@@ -42,7 +42,7 @@ error journal), always as `candidate`.
    - At session start: `recover_interrupted_repairs()` (a crashed attempt becomes AUTO_REJECTED, the source and the
      snapshot stay).
    - Only a person reviews: `review_repair` / `restore_repair_version` need the token of the review dialog
-     (Edit > Repair Review, `cgml.review_repair`). Manual mode (`mode="manual"`, the Approve Repair dialog) stays for a
+     (Check > Changes to Review, `cgml.review_repair`). Manual mode (`mode="manual"`, the Approve Repair dialog) stays for a
      person who wants to approve before the run.
    - Never call `repair`, `_grant_approval` or Repair All yourself on production data, never set a status, never report
      a repair the result does not show. An MCP connection is not an authorization.
@@ -70,7 +70,7 @@ and `next`, the step to take. Do that step:
    First open `search_url`: if the signature is already reported, add a comment there instead of a new issue.
    Never post without the user's OK: the issue goes out under their GitHub account, and it is public.
 
-In Blender the same is one button: Edit > Geometry Findings > Report Problem (lists the journal, opens the issue page).
+In Blender the same is one button: Check > Help and AI Agents > Report Problem (lists the journal, opens the issue page).
 
 ## Tests
 Headless checks live in `scripts/headless/` (`blender -b --python-exit-code 1 --python <test>`). Do not start Blender

@@ -10,6 +10,7 @@ written. Save into the source file (CJ-06) is Building only.
 """
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -32,9 +33,10 @@ REFUSE_SOURCE = ("{name} is the CityJSON file this scene was opened from: buildi
                  "not loaded would be lost. Use \"Save into Source File\" in the Save tab to write the changes "
                  "back into it, or save to another file.")
 PARTIAL_NOTE = "only the loaded geometry was written (the scene holds part of {names})"
-FORMATS = (('CITYGML', "CityGML", "CityGML 3.0 or 2.0 (chosen in the export dialog)"),
-           ('CITYJSON', "CityJSON 2.0", "CityJSON 2.0 or CityJSONSeq: Building, Transportation (core "
-                                        "profile) and CityFurniture"))
+FORMATS = (('CITYGML3', "CityGML 3.0", "The current version of the standard; every feature type of the scene"),
+           ('CITYGML2', "CityGML 2.0", "For programs that do not read CityGML 3.0 yet"),
+           ('CITYJSON', "CityJSON 2.0", "One JSON file: Building, Transportation (core profile) and CityFurniture"),
+           ('CITYJSONSEQ', "CityJSONSeq", "CityJSON 2.0 with one line per feature (.city.jsonl), for large files"))
 
 
 def _gml_options(**over):
@@ -367,7 +369,10 @@ def _format_get(wm):
     if "_cgml_export_format" in wm:
         return int(wm["_cgml_export_format"])
     w = gr.world()   # default: the format the scene was opened from
-    return 1 if w is not None and w.get(co.SOURCE_FORMAT_KEY) == "CityJSON" else 0
+    if w is not None and w.get(co.SOURCE_FORMAT_KEY) == "CityJSON":
+        return 2
+    from .. import _detect_citygml_version_from_scene
+    return 1 if _detect_citygml_version_from_scene() == "2.0" else 0
 
 
 def _format_set(wm, value):
@@ -412,8 +417,10 @@ class CGML3_OT_ExportCityJSONFile(Operator):
         col.prop(self, "precision")
 
     def invoke(self, ctx, evt):
-        if not self.filepath:
-            self.filepath = "export.city.jsonl" if self.sequence else "export.city.json"
+        # Blender hands the last file name back; the Format of the Save tab decides the extension
+        ext = ".city.jsonl" if self.sequence else ".city.json"
+        if not self.filepath.lower().endswith(ext[5:]):
+            self.filepath = re.sub(r"(\.city)?\.jsonl?$", "", self.filepath or "export", flags=re.IGNORECASE) + ext
         self.scope = 'SELECTION' if ctx.selected_objects else 'SCENE'
         from ..ui.export_result import faces_without_area
         self.asked, self.no_area = True, faces_without_area(ctx.scene)

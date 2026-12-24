@@ -94,7 +94,13 @@ class CGML_OT_fix_planarity(_PlanarityBase, Operator):
     bl_idname = "cgml.fix_planarity"
     bl_label = "Fix Planarity"
 
+    def invoke(self, context, event):
+        from .validation import _top_building, ask_first
+        objs = [o for o in context.selected_objects or context.scene.objects if o.get("cgml3_feature")]
+        return ask_first(self, context, event, len({_top_building(o) or o for o in objs}), self.bl_label, noun="city object")
+
     def run(self, context):
+        from .validation import check_again, last_checked
         objs = _scope(context)
         fixed = sum(1 for o in objs if non_planar_faces(o, self.tolerance))
         left = flatten(objs, self.tolerance) if fixed else 0
@@ -105,6 +111,8 @@ class CGML_OT_fix_planarity(_PlanarityBase, Operator):
                                      f"(shared vertices) - check them by hand")
         else:
             self.report({'INFO'}, f"Flattened {fixed} object(s); all polygons planar")
+        if fixed:
+            check_again(context, last_checked(context.scene))
         return {'FINISHED'}
 
 

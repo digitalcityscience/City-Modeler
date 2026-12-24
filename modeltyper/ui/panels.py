@@ -7,6 +7,8 @@ UI panels for the integrated CityGML ModelTyper tools.
 
 import bpy
 
+from ...ui.header_panel import has_city_objects
+
 
 class CGML3_MODELTYPER_UL_PropertyMappings(bpy.types.UIList):
     """List UI for ModelTyper custom-property mappings."""
@@ -39,14 +41,19 @@ class CGML3_MODELTYPER_UL_PropertyMappings(bpy.types.UIList):
 class CGML3_MODELTYPER_PT_MainPanel(bpy.types.Panel):
     """Main panel for ModelTyper tools."""
 
-    bl_label = "Surface Types (ModelTyper)"
+    bl_label = "Classify from Custom Properties"
     bl_idname = "CGML3_MODELTYPER_PT_main_panel"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Tool"
     bl_order = 23
-    bl_parent_id = "CGML3_PT_Tools"
+    bl_parent_id = "CGML3_PT_Edit"
     bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):  # it also turns plain meshes into city objects
+        obj = context.active_object
+        return has_city_objects(context) or (obj is not None and obj.type == 'MESH')
 
     def draw(self, context):
         layout = self.layout
@@ -105,7 +112,7 @@ class CGML3_MODELTYPER_PT_MainPanel(bpy.types.Panel):
         opts = box.column(align=True)
         opts.prop(props, "mapping_overwrite_existing_semantics")
         opts.prop(props, "mapping_cleanup_unused_materials")
-        opts.operator("cgml3_modeltyper.apply_property_mapping", icon='FILE_REFRESH')
+        opts.operator("cgml3_modeltyper.apply_property_mapping", text="Apply Property Mapping...", icon='FILE_REFRESH')
 
         info = box.column(align=True)
         info.scale_y = 0.8

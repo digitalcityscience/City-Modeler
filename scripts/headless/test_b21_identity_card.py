@@ -128,12 +128,11 @@ def main():
     check("card: class and name", any(t == f"Building: {root.name}" for t in lab), str(lab[:4]))
     check("card: gml_id", any(t.startswith("ID: ") and str(root.get("gml_id")) in t for t in lab))
     check("card: LoD and source", any("LoD3" in t and "from file" in t for t in lab), str(lab))
-    # B24: Edit Facade and Create moved to the City Modeler row; the card keeps Check Openings
-    check("building: Check Openings, nothing made here",
-          ops(out)[:1] == ["cgml.validate_building_openings"]
-          and not (GONE & set(ops(out))), str(ops(out)))
-    check("row hint", any("City Modeler row" in t for t in lab))
+    # B24: Edit Facade and Create are in the City Modeler row; Check Openings is on the Check tab
+    check("building: no buttons on the card", ops(out) == [], str(ops(out)))
     m, sub = context_menu()
+    check("right-click on a building: Edit Facade and Check Geometry first",
+          sub[:2] == ["cgml.facade_edit_start", "cgml.check_geometry"], str(sub))
     check("right-click: one CityGML entry", m == ["CGML_MT_object_context"], str(m))
 
     wall = next(o for o in root.children_recursive if o.get("cgml3_feature") == "WallSurface")
@@ -165,8 +164,7 @@ def main():
     bpy.ops.cgml.facade_draw('EXEC_DEFAULT', semantic_type='Window', object_name=wall.name, face_index=wp.index,
                              position_uv=(0.5, 0.6), width=0.8, height=0.8)
     out = card()
-    check("Edit Mode: row hint, no buttons (Done is in the City Modeler row)",
-          ops(out) == [] and any("City Modeler row" in t for t in labels(out)), str(out))
+    check("Edit Mode: no buttons (Done is in the City Modeler row)", ops(out) == [], str(out))
     bpy.ops.object.mode_set(mode='OBJECT')
     win = next((o for o in bpy.data.objects if o.get("cgml3_feature") in ("Window", "WindowSurface")), None)
     check("window drawn", win is not None)
@@ -189,7 +187,9 @@ def main():
     bpy.context.scene.collection.objects.link(plain)
     select(plain)
     check("plain mesh: Make CityGML", "cgml.make_citygml" in ops(card()))
-    check("plain mesh: CityGML entry offers Join", context_menu()[0] == ["CGML_MT_object_context"])
+    m, sub = context_menu()
+    check("plain mesh: the entry offers Make City Object, then Join", m == ["CGML_MT_object_context"]
+          and sub == ["cgml.make_citygml", "CGML3_MT_join_object_parts_context"], str(sub))
     select()
     check("nothing selected: no CityGML right-click entry", context_menu()[0] == [])
 

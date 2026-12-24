@@ -292,7 +292,8 @@ def main():
     lay = Layout()
     for kind, source, mode in (("NONE", "HH_LOD3", 'SELECTION'), ("HEADERS", "CUSTOM", 'COORDINATE')):
         p.auth_kind, p.source, p.aoi_mode = kind, source, mode
-        panel_mod.CGML3_PT_Tiles3D.draw(type("P", (), {"layout": lay})(), bpy.context)
+        for cls in panel_mod.classes:   # the source panel and its Options
+            cls.draw(type("P", (), {"layout": lay})(), bpy.context)
     plain = bpy.data.objects.new("PlainProbe", bpy.data.meshes.new("PlainProbe"))
     plain["tiles3d_source_id"] = "X"
     wf.CGML3_PT_Edit._draw_plain(None, lay, bpy.context, plain)

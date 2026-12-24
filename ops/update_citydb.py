@@ -71,10 +71,10 @@ def status(context, obj=None):
     if root is None:
         kind = obj.get(SOURCE_KIND_PROP)
         return None, False, ("Not a loaded 3DCityDB feature" if kind == "citydb"
-                             else "Not loaded from 3DCityDB (load it with DB Browse first)")
+                             else "Not loaded from 3DCityDB (load it in Open > Database)")
     key = _scene_key(context)
     if not key:
-        return root, False, "Pick the city model in the 3DCityDB panel"
+        return root, False, "Pick the city model in Open > Database > Connection"
     ok, reason = update.eligibility({k: root.get(k) for k in root.keys()}, key)
     return root, ok, reason
 

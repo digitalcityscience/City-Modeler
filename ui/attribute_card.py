@@ -30,6 +30,7 @@ from bpy.types import Operator, Panel
 
 from ..shared import codelists
 from ..shared.attribute_utils import CODE_SPACE_PREFIX
+from .header_panel import hidden_key
 
 LIST_PROP = "cgml3_codelist"
 KINDS = {"Building": "bldg", "BuildingPart": "bldg", "Road": "tran", "Railway": "tran", "Track": "tran",
@@ -800,7 +801,7 @@ def _prop_with_search(row, wm, prop):
 
 LABELS = {"class": "Class", "function": "Function", "usage": "Usage", "roofType": "Roof type",
           "surfaceMaterial": "Surface material", "height": "Height", "storeys": "Storeys",
-          "storeysBelow": "Storeys below", "year": "Built"}
+          "storeysBelow": "Storeys below", "year": "Year built"}
 BASIC_SLOTS = ("function", "roofType", "height", "storeys")  # B95: what LoD2-DE fills; the rest under "More"
 ADV_ABSENT = ("class", "usage")  # not in the AdV profile: hidden for an AdV building unless the file has them
 
@@ -919,7 +920,7 @@ class CGML3_PT_Attributes(Panel):
         if not body:
             return
         if any(s in CODED_SLOTS and codelists.has_codes(k) for s, k in slots(t)):
-            body.prop(wm, "cgml_attr_list", text="List")
+            body.prop(wm, "cgml_attr_list", text="Code list")
         _draw_rows(context, body.column(align=True), t, extra)
         box = body.box()
         box.label(text="Generic attributes", icon='PROPERTIES')
@@ -953,7 +954,7 @@ class CGML3_PT_AllProperties(Panel):
         col = self.layout.column(align=True)
         for key in sorted(t.keys()):
             value = t[key]
-            if isinstance(value, (str, int, float)):
+            if isinstance(value, (str, int, float)) and not hidden_key(context, key):
                 col.label(text=f"{key}: {str(value)[:60]}")
 
 

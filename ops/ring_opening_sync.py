@@ -2,13 +2,12 @@
 # Author: Virtual City Systems
 # Year: 2026
 """
-Sync Ring <-> Opening operators (ticket 09 of docs/agent/semantic-hierarchy).
+Fit Opening to Wall Hole / Fit Wall Hole to Opening (Check > Repairs; ticket 09 of docs/agent/semantic-hierarchy).
 
 User-triggered, bidirectional fixes for the desync
 ``shared/ring_opening_sync.py`` detects and the exporter halts on. Neither
 operator ever runs automatically - both are explicit, undoable (bl_options
-REGISTER/UNDO) actions the user picks from the CityGML panel or the
-Object context menu, exactly like ``Openings_Cutter``'s existing tools.
+REGISTER/UNDO) actions the user picks from Check > Repairs, exactly like ``Openings_Cutter``'s existing tools.
 
 Target objects come from the current selection: a selected ring-paired
 opening directly (a Window, or a floating Door - facade-authoring ticket
@@ -23,12 +22,11 @@ children correctly does nothing.
 from __future__ import annotations
 
 import bpy
-from bpy.types import Operator, Panel
+from bpy.types import Operator
 
 from ..shared.authoring_core.blender import flag, storage
 from ..shared.authoring_core.blender.edit_session import EditSessionError, sync_existing_feature
 from ..shared.ring_opening_sync import (
-    RING_OPENING_SYNC_TOLERANCE_M,
     building_ancestor,
     find_ring_opening_pairs,
     sync_opening_to_ring,
@@ -118,10 +116,11 @@ class CGML3_OT_SyncRingToOpening(Operator):
     Window(s) back onto it."""
 
     bl_idname = "cgml3.sync_ring_to_opening"
-    bl_label = "Sync Ring -> Opening"
+    bl_label = "Fit Opening to Wall Hole"
     bl_description = (
-        "Move the Window back onto its wall's opening (the wall is never "
-        "touched)"
+        "Move the window or door back onto the hole in its wall; the wall stays as it is. "
+        "The export stops while an opening and its hole do not match. Leaving Edit Mode "
+        "already fits the one you did not change"
     )
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -141,10 +140,11 @@ class CGML3_OT_SyncOpeningToRing(Operator):
     wall's opening hole to match."""
 
     bl_idname = "cgml3.sync_opening_to_ring"
-    bl_label = "Sync Opening -> Ring"
+    bl_label = "Fit Wall Hole to Opening"
     bl_description = (
-        "Recut the wall's opening hole to match the Window (the Window is "
-        "never touched)"
+        "Cut the hole in the wall again to match the window or door, which stays where it is. "
+        "The export stops while an opening and its hole do not match. Leaving Edit Mode "
+        "already fits the one you did not change"
     )
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -159,46 +159,7 @@ class CGML3_OT_SyncOpeningToRing(Operator):
         )
 
 
-class CGML3_PT_RingOpeningSync(Panel):
-    bl_label = "Ring / Opening Sync"
-    bl_idname = "CGML3_PT_ring_opening_sync"
-    bl_space_type = "VIEW_3D"
-    bl_region_type = "UI"
-    bl_category = "Tool"
-    bl_options = {"DEFAULT_CLOSED"}
-    bl_order = 31
-    bl_parent_id = "CGML3_PT_Tools"
-
-    def draw(self, context):
-        layout = self.layout
-
-        box = layout.box()
-        box.label(text="When it matters", icon="INFO")
-        box.label(text="Moving a Window without syncing halts export -")
-        box.label(text="the wall's hole and the Window no longer match.")
-
-        box = layout.box()
-        box.label(text=f"Tolerance: {RING_OPENING_SYNC_TOLERANCE_M * 100:.0f} cm", icon="DRIVER_DISTANCE")
-
-        col = layout.column(align=True)
-        col.label(text="Select a Window (or its wall/Building):")
-        col.operator(CGML3_OT_SyncRingToOpening.bl_idname, icon="TRACKING_BACKWARDS")
-        col.operator(CGML3_OT_SyncOpeningToRing.bl_idname, icon="TRACKING_FORWARDS")
-
-        box = layout.box()
-        box.label(text="Leaving Edit Mode on a Window or its wall")
-        box.label(text="auto-syncs the side that didn't change.")
-        col = box.column(align=True)
-        col.label(text="Wider, explicit checks:")
-        # Referenced by idname string (ops/edit_exit_validation.py) rather
-        # than a Python import - keeps the two ops modules decoupled; the
-        # operator just needs to be registered by the time this draws.
-        col.operator("cgml.validate_building_openings", icon="MOD_BUILD")
-        col.operator("cgml.validate_scene_openings", icon="SCENE_DATA")
-
-
 classes = (
     CGML3_OT_SyncRingToOpening,
     CGML3_OT_SyncOpeningToRing,
-    CGML3_PT_RingOpeningSync,
 )

@@ -125,9 +125,9 @@ def draw_result(layout, context):
 
 
 class CGML_OT_list_left_out(Operator):
-    """List the polygons the last export left out under Edit > Geometry Findings, where each can be shown and fixed"""
+    """List the polygons the last export left out on the Check tab, where each can be shown and fixed"""
     bl_idname = "cgml.list_left_out"
-    bl_label = "Show Them in Geometry Findings"
+    bl_label = "Show Them in Check"
 
     def execute(self, context):
         from ..shared import agent_api, geometry_checks
@@ -135,8 +135,8 @@ class CGML_OT_list_left_out(Operator):
         checks = geometry_checks.add_left_out({}, rec.get("geometry_skipped"))
         context.scene[agent_api.LAST_VALIDATION_KEY] = json.dumps(
             {"path": rec.get("path"), "buildings": agent_api.merge_validation(checks, None),
-             "summary": geometry_checks.summary(checks), "citydoctor": None})
-        context.window_manager.cgml_panel_tab = 'EDIT'
+             "summary": geometry_checks.summary(checks), "citydoctor": None, "left_out_only": True})
+        context.window_manager.cgml_panel_tab = 'CHECK'
         return {'FINISHED'}
 
 

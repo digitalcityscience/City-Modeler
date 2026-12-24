@@ -82,6 +82,11 @@ def _source_changed(self, context):
             self.lon, self.lat = cfg.lon, cfg.lat
 
 
+def _area_mode(self, stored, _is_set):
+    """The one "Where" rule: without a scene CRS only a Lon / Lat point says where to load."""
+    return stored if scene_georef(bpy.context)[0] else 2   # 2 = 'COORDINATE'
+
+
 class CGML3_Tiles3DProps(PropertyGroup):
     """Scene settings of the 3D Tiles source. No secret is ever stored here."""
     source: EnumProperty(name="Source", items=_SOURCE_ITEMS, default=geo.DEFAULT_PRESET, update=_source_changed)
@@ -101,11 +106,11 @@ class CGML3_Tiles3DProps(PropertyGroup):
                                 description="Batch-table property that holds the building id")
     attribution: StringProperty(name="Attribution", default="")
 
-    aoi_mode: EnumProperty(name="Around", items=[
-        ('SELECTION', "Selection", "The selected objects' extent"),
-        ('CURSOR', "3D Cursor", "The 3D cursor"),
-        ('COORDINATE', "Lon / Lat", "A WGS 84 point (works in an empty scene)"),
-    ], default='SELECTION')
+    aoi_mode: EnumProperty(name="Where", items=[
+        ('SELECTION', "Selection", "Around the selected objects (the scene needs a CRS)", 0),
+        ('CURSOR', "3D Cursor", "Around the 3D cursor (the scene needs a CRS)", 1),
+        ('COORDINATE', "Lon / Lat", "Around a WGS 84 point (works in an empty scene)", 2),
+    ], default='SELECTION', get_transform=_area_mode)
     place: StringProperty(name="Place", default="",
                           description="A place name or address; Find sets Lon / Lat (OpenStreetMap Nominatim)")
     lon: FloatProperty(name="Lon", default=9.9937, min=-180, max=180, precision=6)
@@ -343,9 +348,6 @@ def area_of_interest(context, p, scene_crs, origin) -> tuple:
         from pyproj import Transformer
         x, y = Transformer.from_crs("EPSG:4326", scene_crs.split("+")[0], always_xy=True).transform(p.lon, p.lat)
         return x, y, x, y
-    if origin is None:
-        raise ValueError("the scene has no georeference yet: open city data first, set the origin "
-                         "(Align Other Data), or use 'Lon / Lat'")
     ox, oy, _ = origin
     if p.aoi_mode == 'CURSOR':
         c = context.scene.cursor.location
@@ -398,8 +400,8 @@ class CGML3_OT_Tiles3DLoad(Operator):
             _check_url(cfg.url)
             cfg.validate()
             crs, origin = scene_georef(context)
-            scene_crs = crs or (geo.scene_crs_for(cfg.default_scene_crs, p.lon, p.lat)
-                                if p.aoi_mode == 'COORDINATE' else cfg.default_scene_crs)
+            p.aoi_mode = p.aoi_mode   # keep Lon / Lat chosen once this load has given the scene its CRS
+            scene_crs = crs or geo.scene_crs_for(cfg.default_scene_crs, p.lon, p.lat)
             if not scene_crs:
                 raise ValueError("the scene has no CRS: set it with Set Origin Before Opening, or give "
                                  "this source a scene CRS")

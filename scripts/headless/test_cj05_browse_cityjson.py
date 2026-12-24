@@ -186,7 +186,7 @@ def case_browse_load(label, path, out):
     ops = []
     mod("ui.browse_panel").draw_show_unshow(Recorder(ops), bpy.context, s)
     lod_buttons = [(text, getattr(pr, "lod", None)) for op, text, pr in ops if op == "cgml3.browse_load" and hasattr(pr, "lod")]
-    check(lod_buttons == [("2.2", "2.2"), ("1.2", "1.2")], f"{label}: Show offers the file's LoDs, default first",
+    check(lod_buttons == [("LoD 2.2", "2.2"), ("LoD 1.2", "1.2")], f"{label}: Load offers the file's LoDs, default first",
           str(lod_buttons))
     t0 = time.perf_counter()
     res, err = call(bpy.ops.cgml3.browse_load, lod="2.2")

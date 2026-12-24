@@ -55,7 +55,7 @@ def step():
             bpy.ops.cgml3.import_gml_file(filepath=os.path.join(BD, "buildings_lod3_citygml_3_0.gml"))
             res = STATE["api"].validate()
             REPORT["validate"] = res["message"]
-            bpy.context.window_manager.cgml_panel_tab = "EDIT"
+            bpy.context.window_manager.cgml_panel_tab = "CHECK"
             win, area, region = view3d()
             area.spaces[0].show_region_ui = True
             try:

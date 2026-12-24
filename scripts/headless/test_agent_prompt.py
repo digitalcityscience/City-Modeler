@@ -70,7 +70,7 @@ def main():
           "Open edges (CRS)" in text and "vertex indices" in text, text[:2000])
     check("ROW: lat/lon in Hamburg and a map link", "Centre lat/lon 53." in text and "openstreetmap.org" in text)
     check("ROW: knowledge base guidance", "Knowledge base:" in text and "Next step (catalog)" in text)
-    check("ROW: the rules (never api.repair, review later)", "Never: `api.repair`" in text and "Repair Review" in text)
+    check("ROW: the rules (never api.repair, review later)", "Never: `api.repair`" in text and "Changes to Review" in text)
     objs = [o for o in bpy.context.scene.objects if str(o.get("gml_id") or "") == bid]
     check("ROW: the building's Blender object is named", objs and f"`{objs[0].name}`" in text)
 

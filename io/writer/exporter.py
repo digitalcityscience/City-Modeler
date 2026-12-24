@@ -1005,7 +1005,7 @@ def export_blender_to_citygml3(
         raise RuntimeError(
             f"Building '{feat_id}' has {len(desyncs)} Window/wall-opening mismatch(es). "
             "Export halted - a Window no longer matches the hole cut for it in its "
-            "wall. Use 'Sync Ring -> Opening' or 'Sync Opening -> Ring' (CityGML panel) "
+            "wall. Use 'Fit Opening to Wall Hole' or 'Fit Wall Hole to Opening' (Check > Repairs) "
             "to fix, then re-export:\n" + "\n".join(lines)
         )
 

@@ -142,7 +142,8 @@ def gml_round_trip(out, src):
     name = os.path.basename(src).split(".")[0]
     clean()
     check(f"{name}: opens", bpy.ops.cgml3.import_gml_file(filepath=src) == {'FINISHED'})
-    check(f"{name}: Save tab format defaults to CityGML", bpy.context.window_manager.cgml_export_format == 'CITYGML')
+    check(f"{name}: Save tab format defaults to the file's CityGML version",
+          bpy.context.window_manager.cgml_export_format == 'CITYGML3')
     a = os.path.join(out, f"{name}_a.gml")
     j = os.path.join(out, f"{name}.city.json")
     b = os.path.join(out, f"{name}_b.gml")

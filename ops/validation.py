@@ -30,6 +30,41 @@ def _building_ids(context):
     return sorted(str(r.get("gml_id")) for r in roots if r is not None and r.get("gml_id"))
 
 
+def scope_ids(context):
+    """gml:ids a check or repair works on: the selected Buildings, else every Building of the scene."""
+    from ..shared.export_scope import top_level_features
+    return _building_ids(context) or [g for g, t in top_level_features(context.scene).items()
+                                      if t in ("Building", "BuildingPart")]
+
+
+def ask_first(op, context, event, n, name, unsafe="", noun="building"):
+    """The question before a repair: how many objects it works on. A script (EXEC) is not asked."""
+    if not n:
+        op.report({'WARNING'}, f"No {noun} to repair")
+        return {'CANCELLED'}
+    picked = _building_ids(context) if noun == "building" else context.selected_objects
+    where = "The selection" if picked else f"Every {noun} in the scene: none is selected"
+    return context.window_manager.invoke_confirm(
+        op, event, title=f"{name} on {n} {noun}{'s' if n != 1 else ''}?", icon='WARNING' if unsafe else 'QUESTION',
+        message=" ".join(filter(None, (unsafe, f"{where}. Undo with Ctrl+Z."))), confirm_text=name)
+
+
+def last_checked(scene):
+    """gml:ids in the last check, or None without one. Read it before a repair: a repair may store its own check."""
+    from ..shared import agent_api
+    doc = json.loads(scene.get(agent_api.LAST_VALIDATION_KEY) or "{}")
+    return None if doc.get("left_out_only") else list(doc.get("buildings") or ()) or None
+
+
+def check_again(context, ids):
+    """After a repair: check ``ids`` (``last_checked``) again, so the list and the verdict stay true."""
+    from ..shared import agent_api
+    if not ids:
+        return None
+    again = agent_api.validate(ids, _version(context))
+    return again if again["ok"] else agent_api.validate(None, _version(context))
+
+
 def _version(context):
     from .. import _detect_citygml_version_from_scene
     return _detect_citygml_version_from_scene(context.scene) or "3.0"
@@ -64,6 +99,7 @@ class CGML_OT_check_geometry(Operator):
             self.report({'ERROR'}, f"{res['error_code']}: {res['message']}")
             return {'CANCELLED'}
         _report_findings(self.report, res["buildings"], res["summary"], None)
+        context.window_manager.cgml_panel_tab = 'CHECK'  # also pressed in the right-click menu
         return {'FINISHED'}
 
 
@@ -77,7 +113,7 @@ class CGML_OT_citydoctor_validate(Operator):
     def poll(cls, context):
         from ..shared import agent_api, citydoctor
         if agent_api.citydoctor_validator() is None:
-            cls.poll_message_set("CityDoctor is not set up: press the ? button beside it "
+            cls.poll_message_set("CityDoctor is not set up: see Check > More Checks "
                                  f"(path e.g. {citydoctor.path_hint()})")
             return False
         return not background_job.is_running()
@@ -194,15 +230,21 @@ class CGML_OT_repair_geometry(Operator):
          "List the polygons that cross each other (GE_S_SELF_INTERSECTION); nothing is changed"),
     ))
 
+    def invoke(self, context, event):
+        if self.code == 'GE_S_SELF_INTERSECTION':  # lists only
+            return self.execute(context)
+        unsafe = "This repair is NOT SAFE: it can break surfaces that are correct now." \
+            if self.code in ('SE_BS_UNFRAGMENTED', 'CGML_FILLING_RELINK') else ""  # as in finding_catalog.json
+        items = bpy.ops.cgml.repair_geometry.get_rna_type().properties["code"].enum_items
+        return ask_first(self, context, event, len(scope_ids(context)), items[self.code].name, unsafe)
+
     def execute(self, context):
         with in_object_mode(context):
             return self.run(context)
 
     def run(self, context):
         from ..shared import agent_api
-        from ..shared.export_scope import top_level_features
-        ids = _building_ids(context) or [g for g, t in top_level_features(context.scene).items()
-                                         if t in ("Building", "BuildingPart")]
+        ids, checked = scope_ids(context), last_checked(context.scene)
         before = after = 0
         notes = []
         for gid in ids:
@@ -218,6 +260,7 @@ class CGML_OT_repair_geometry(Operator):
                         f"{len(notes)} crossing polygon pair(s)" + (": " + "; ".join(notes[:3]) if notes else ""))
         else:
             self.report({'WARNING'} if after else {'INFO'}, f"{self.code}: {before} -> {after} in {len(ids)} building(s)")
+            check_again(context, checked)
         return {'FINISHED'}
 
 
@@ -233,15 +276,16 @@ class CGML_OT_repair_all(Operator):
     # redraw first: it deletes what Flatten would drag far; closing last: it uses the final polygons
     ORDER = ("GE_REDRAW", "GE_P_NON_PLANAR", "SE_BS_UNFRAGMENTED", "CGML_FILLING_RELINK", "GE_S_NOT_CLOSED_FILL")
 
+    def invoke(self, context, event):
+        return ask_first(self, context, event, len(scope_ids(context)), self.bl_label, "This runs repairs that are NOT SAFE.")
+
     def execute(self, context):
         with in_object_mode(context):
             return self.run(context)
 
     def run(self, context):
         from ..shared import agent_api
-        from ..shared.export_scope import top_level_features
-        ids = _building_ids(context) or [g for g, t in top_level_features(context.scene).items()
-                                         if t in ("Building", "BuildingPart")]
+        ids = scope_ids(context)
         done, failed = {}, []
         for gid in ids:
             for code in self.ORDER:
@@ -264,11 +308,11 @@ class CGML_OT_repair_all(Operator):
 classes = (*classes, CGML_OT_repair_all)
 
 
-# ------------------------------------------------- findings in the Edit tab and the viewport
+# ------------------------------------------------- findings in the Check tab and the viewport
 MATCH_TOL_M = 0.002   # file coordinates are written with mm precision
 COLOR_RING = (1.0, 0.1, 0.1, 0.9)
 COLOR_EDGE = (1.0, 0.75, 0.0, 0.95)
-_rows_cache = {"key": None, "rows": None, "gen": 0}
+_rows_cache = {"key": None, "rows": None, "checked": 0, "gen": 0}
 _draw_cache = {"key": None, "batches": None}
 _draw_handle = None
 
@@ -290,10 +334,42 @@ def last_rows(scene):
     if not raw:
         return None
     if _rows_cache["key"] != raw:
-        _rows_cache["rows"] = validation_findings.rows(json.loads(raw))
+        doc = json.loads(raw)
+        _rows_cache["rows"] = validation_findings.rows(doc)
+        # a BuildingPart is listed beside its Building: count it as that one
+        owners = {str(o["gml_id"]): _top_building(o) for o in scene.objects
+                  if o.get("gml_id") and o.get("cgml3_feature") in ("Building", "BuildingPart")}
+        _rows_cache["checked"] = 0 if doc.get("left_out_only") else len(
+            {str(owners[g].get("gml_id")) if g in owners else g for g in doc["buildings"]})
         _rows_cache["key"] = raw
         _rows_cache["gen"] += 1
     return _rows_cache["rows"]
+
+
+def verdict(scene) -> tuple:
+    """``(text, icon)`` of the last check for the Check tab."""
+    rows = last_rows(scene)
+    if rows is None:
+        return "Not checked yet", 'INFO'
+    n, k = _rows_cache["checked"], len(rows)
+    found = f"{k} finding{'s' if k != 1 else ''}" if k else "no findings"
+    if not n:  # the list came from an export (cgml.list_left_out) or the check saw no building
+        return (f"Not checked yet; the last export left out {k} polygon{'s' if k != 1 else ''}" if k
+                else "The last check found no building with polygons"), 'INFO'
+    return f"{n} building{'s' if n != 1 else ''} checked: {found}", 'ERROR' if k else 'CHECKMARK'
+
+
+def save_verdict(context) -> tuple:
+    """``(text, icon)`` of the last check for the Save tab; says so when it covered only some buildings."""
+    from ..shared.export_scope import top_level_features
+    rows, n = last_rows(context.scene), _rows_cache["checked"]
+    if rows is None or not n:
+        return "not checked", 'INFO'
+    total = sum(t == "Building" for t in top_level_features(context.scene).values())
+    part = f", {n} of {total} checked" if n < total else ""
+    if not rows:
+        return "no findings" + part, 'CHECKMARK'
+    return f"{len(rows)} open finding{'s' if len(rows) != 1 else ''}" + part, 'ERROR'
 
 
 def _building_objects(scene, gid):
@@ -335,6 +411,14 @@ class CGML_OT_show_finding(Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     index: bpy.props.IntProperty(options={'HIDDEN'})
+
+    @classmethod
+    def description(cls, context, properties):
+        from ..shared import finding_catalog as fc
+        rows = last_rows(context.scene) or []
+        kind = fc.match(rows[properties.index]["code"])["match"] if properties.index < len(rows) else "unknown"
+        return f"{cls.__doc__}.\n" + {"known": "A known error", "similar": "Similar to a known error",
+                                      "unknown": "Not in the knowledge base"}[kind]
 
     def execute(self, context):
         import bmesh
@@ -451,6 +535,7 @@ class CGML_OT_explain_finding(Operator):
 
     code: bpy.props.StringProperty(options={'HIDDEN'})
     building: bpy.props.StringProperty(options={'HIDDEN'})
+    index: bpy.props.IntProperty(default=-1, options={'HIDDEN', 'SKIP_SAVE'})  # row of the list, for the agent prompt
 
     @classmethod
     def description(cls, context, properties):
@@ -489,6 +574,9 @@ class CGML_OT_explain_finding(Operator):
             col.label(text=line, icon='FORWARD' if line.startswith("Next") else 'NONE')
         op = col.operator("cgml.record_incident", icon='BOOKMARKS')
         op.code, op.building = self.code, self.building
+        if self.index >= 0:
+            op = col.operator("cgml.copy_agent_prompt", icon='COPYDOWN')
+            op.scope, op.index = 'ROW', self.index
 
     def execute(self, context):
         from ..shared import finding_catalog
@@ -744,7 +832,7 @@ class CGML_OT_fix_finding(Operator):
         self._asked = True  # execute grants an approval only after this dialog (a person pressed OK)
         return context.window_manager.invoke_confirm(
             self, event, title="Apply a repair that is not verified?",
-            message="The knowledge base has no verified repair for this finding. You approve it; a change to an "
+            message="It changes 1 building. The knowledge base has no verified repair for this finding. You approve it; a change to an "
                     "official roof or to a window/door's wall is undone and recorded.")
 
     def execute(self, context):
@@ -756,16 +844,14 @@ class CGML_OT_fix_finding(Operator):
             self.report({'WARNING'}, "Run Check Geometry again: the list is out of date")
             return {'CANCELLED'}
         row = rows[self.index]
-        checked = list(json.loads(context.scene[agent_api.LAST_VALIDATION_KEY])["buildings"])
+        checked = last_checked(context.scene)
         token = agent_api._grant_approval(row["building"], FIXES[row["code"]], "Fix Finding dialog")
         res = agent_api.request_targeted_repair(row["building"], FIXES[row["code"]], finding_code=row["code"],
                                                 approval=token, version=_version(context))
         if not res["ok"]:
             _refused(self, res)
             return {'CANCELLED'}
-        again = agent_api.validate(checked, _version(context))  # the same buildings as the list
-        if not again["ok"]:
-            again = agent_api.validate(None, _version(context))
+        again = check_again(context, checked) or agent_api.validate([row["building"]], _version(context))
         left = sum(len(b["checks"]) for b in again.get("buildings", {}).values())
         rr = res["evidence"].get("repair_result") or {}
         self.report({'WARNING'} if rr.get("after") or left else {'INFO'},

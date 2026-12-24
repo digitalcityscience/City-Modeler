@@ -1380,7 +1380,7 @@ def place_city_furniture(source_gml_id, point, rotation_deg=0.0, function=None) 
 
 # ------------------------------------------------------------------ geometry error knowledge base (finding_catalog v2)
 # The knowledge base explains and remembers; Blender/City Modeler measures and changes. Agents (MCP
-# execute_blender_code or a headless script) call these; the Edit > Geometry Findings panel calls the same ones.
+# execute_blender_code or a headless script) call these; the Check tab calls the same ones.
 GUARD_ROUND = 6  # metres to 1 micrometre: any corner move of a protected roof counts
 APPROVAL_TTL_S = 900
 _APPROVALS: dict = {}  # one-time tokens; only the confirm dialogs (ops/validation.py) put one here

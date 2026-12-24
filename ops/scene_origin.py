@@ -67,7 +67,7 @@ class CGML3_OT_set_scene_origin(Operator):
 
     def execute(self, context):
         if getattr(context.scene.cgml3, "import_local", False):
-            self.report({'ERROR'}, "Local Import is on (File Import Options): it ignores the scene origin")
+            self.report({'ERROR'}, "Local Import is on (Open > Import Filters > Advanced): it ignores the scene origin")
             return {'CANCELLED'}
         crs = gr.epsg(self.crs)
         if crs == "Unknown CRS":
@@ -231,7 +231,7 @@ class CGML3_OT_align_to_scene_origin(Operator):
 
 class CGML3_PT_SceneOrigin(Panel):
     """Open tab: the scene origin and lining other data up with the city model."""
-    bl_label = "Align Other Data"
+    bl_label = "Scene Origin & Alignment"
     bl_idname = "CGML3_PT_SceneOrigin"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -243,11 +243,15 @@ class CGML3_PT_SceneOrigin(Panel):
         col = self.layout.column()
         o = scene_origin()
         if o is not None:
-            col.label(text=f"Blender 0,0,0 = {_fmt(o)}", icon='ORIENTATION_GLOBAL')
-        col.label(text="Point cloud, shapefile, mesh: select it, then Align", icon='INFO')
-        col.operator(CGML3_OT_align_to_scene_origin.bl_idname, text="Align Selected to City Model...",
-                     icon='SNAP_ON')
-        col.operator(CGML3_OT_set_scene_origin.bl_idname, text="Set Origin Before Opening...", icon='EMPTY_AXIS')
+            col.label(text=f"Origin (Blender 0,0,0): {_fmt(o)}", icon='ORIENTATION_GLOBAL')
+            col.label(text="Point cloud, shapefile, mesh: select it, then Align", icon='INFO')
+            if context.selected_objects:
+                col.operator(CGML3_OT_align_to_scene_origin.bl_idname, text="Align Selected to City Model...",
+                             icon='SNAP_ON')
+        else:
+            col.label(text="No origin yet: the first city model sets it", icon='INFO')
+        if not _city_data_open():  # refused once data is open
+            col.operator(CGML3_OT_set_scene_origin.bl_idname, text="Set Origin Before Opening...", icon='EMPTY_AXIS')
 
 
 classes = (CGML3_OT_set_scene_origin, CGML3_OT_align_to_scene_origin, CGML3_PT_SceneOrigin)

@@ -1,7 +1,7 @@
 # Blender Plugin: 3DCityDB / CityGML - Importer / Exporter
 # Year: 2026
 # ui/browse_panel.py
-"""Sidebar panel of Browse first (T08): index state, selection, Load / Unload."""
+"""Open > File while a preview is open: picks, Load / Unload, index state (T08)."""
 
 import os
 
@@ -14,38 +14,33 @@ from . import colors
 
 
 class CGML3_PT_Browse(Panel):
-    bl_label = "File Browse"
+    bl_label = "File Preview"
     bl_idname = "CGML3_PT_Browse"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Tool"
     bl_parent_id = "CGML3_PT_Main"
+    bl_options = {'HIDE_HEADER'}  # continues the preview box the File source draws
 
     @classmethod
     def poll(cls, context):
-        # The "Browse File..." entry lives in step 1 Open; this shows the session.
-        return browse_gml.active_session(context) is not None or bool(browse_gml.proxy_objects("file"))
-
-    def draw_header(self, context):
-        self.layout.label(icon='MESH_CUBE')
+        return context.window_manager.cgml_open_source == 'FILE' and (
+            browse_gml.active_session(context) is not None or bool(browse_gml.proxy_objects("file")))
 
     def draw(self, context):
         layout = self.layout
         s = browse_gml.active_session(context)
         if s is None:
             col = layout.column(align=True)
-            if browse_gml.proxy_objects("file"):
-                col.label(text="Index preview found in this file", icon='INFO')
-                col.operator("cgml3.browse_resume", icon='FILE_REFRESH')
-            col.operator("cgml3.browse_gml_file", text="Browse File...", icon='VIEWZOOM')
+            col.label(text="This scene has a file preview", icon='INFO')
+            col.operator("cgml3.browse_resume", icon='FILE_REFRESH')
             return
 
         box = layout.box()
-        box.label(text=os.path.basename(s.path), icon='FILE')
         version = s.index.version if s.index.version != "unknown" else "?"
         crs = s.crs if s.crs and s.crs != "Unknown CRS" else "CRS unknown"
-        box.label(text=f"{s.source_format} {version} · {crs} · {len(s.entries):,} features")
-        box.label(text=f"Preview: {s.preview()}")
+        box.label(text=f"{s.source_format} {version} · {crs} · {len(s.entries):,} features", icon='FILE')
+        box.label(text=f"Outlines: {s.preview()}")
         skipped = browse_gml.not_indexed_text(s)
         if skipped:
             box.label(text=skipped, icon='INFO')
@@ -64,17 +59,15 @@ class CGML3_PT_Browse(Panel):
             for name, n in sorted(risks.items()):
                 box.label(text=f"{name}: {n}", icon='ERROR')
 
-        layout.label(text="Show / Unshow: in the Open tab above", icon='INFO')
         if s.last_load:
-            layout.label(text=f"Last show: {s.last_load['features']} buildings · "
+            layout.label(text=f"Last load: {s.last_load['features']} buildings · "
                               f"{s.last_load['bytes_read'] / 1024:.0f} KB · {s.last_load['seconds']:.2f} s")
 
 
 def draw_show_unshow(layout, context, s) -> None:
-    """B12/B15: picked outlines -> Show (real building) -> Unshow (back to the outline).
+    """B12/B15: picked outlines -> Load (real building) -> Unload (back to the outline).
 
-    Drawn in "1 · Open" (open by default). Colours follow one rule
-    (``ui.colors``): blue adds / shows, red removes, grey selects or views.
+    One primary button (Load); red only for Unload, which deletes the loaded geometry and its edits.
     """
     box = layout.box()
     picking = browse_gml.CGML3_OT_browse_pick.running
@@ -108,21 +101,21 @@ def draw_show_unshow(layout, context, s) -> None:
     row = box.row(align=True)
     row.scale_y = 1.3
     row.enabled = s.complete and to_show > 0
-    colors.add(row, "cgml3.browse_load", text=f"Show ({to_show})  S", icon='HIDE_OFF').mode = 'HIGHEST'
+    colors.add(row, "cgml3.browse_load", text=f"Load {to_show} Picked  S", icon='IMPORT').mode = 'HIGHEST'
     sub = row.row(align=True)
     sub.scale_x = 0.8
-    if s.cityjson:  # CJ-05 (K6): the LoDs as written in the file; Show takes the first one
+    if s.cityjson:  # CJ-05 (K6): the LoDs as written in the file; Load takes the first one
         from ..shared.browse.cityjson_index import lod_texts
         from ..shared.cityjson_open import lod_choices
         for text in lod_choices(lod_texts(s.selected_entries() or s.entries)):
-            colors.add(sub, "cgml3.browse_load", text=text).lod = text
+            sub.operator("cgml3.browse_load", text=f"LoD {text}").lod = text
     else:
-        colors.add(sub, "cgml3.browse_load", text="LoD2").mode = 'LOD2'
+        sub.operator("cgml3.browse_load", text="LoD2").mode = 'LOD2'
     row = colors.remove_row(box)
     row.enabled = shown > 0
-    row.operator("cgml3.browse_unload", text="Unshow  U", icon='HIDE_ON').all = False
-    row.operator("cgml3.browse_unload", text=f"Unshow All ({shown})").all = True
-    colors.remove_row(box).operator("cgml3.browse_close", text="Close Preview", icon='X')
+    row.operator("cgml3.browse_unload", text="Unload  U", icon='PANEL_CLOSE').all = False
+    row.operator("cgml3.browse_unload", text=f"Unload All ({shown})").all = True
+    box.operator("cgml3.browse_close", text="Close Preview", icon='X')
 
 
 classes = (CGML3_PT_Browse,)

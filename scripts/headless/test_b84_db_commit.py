@@ -235,6 +235,11 @@ def main():
         k = kinds()
         check(k == {B1: "changed", new_id: "new", B2: "deleted"}, "changed / new / deleted are pending", str(k))
         check(checksum() == before, "the database is untouched by edit, add and delete in Blender")
+        wm = bpy.context.window_manager
+        wm.cgml_panel_tab, wm.cgml_save_target = "SAVE", "DATABASE"
+        check(bpy.types.CGML3_PT_SaveDBAdvanced.poll(bpy.context), "Save > Database: Advanced shows with a city model")
+        wm.cgml_save_target = "FILE"
+        check(not bpy.types.CGML3_PT_SaveDBAdvanced.poll(bpy.context), "Save > File: no database panel")
         out, labels = panel()
         text = " | ".join(labels)
         check("New, not in database: 1" in text and "Changed here: 1" in text

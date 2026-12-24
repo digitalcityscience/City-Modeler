@@ -283,7 +283,7 @@ def _job_report(op):
 
 # ---------------- Reload UI ----------------
 class CGML3_PT_Reload(Panel):
-    bl_label = "Plugin Reload"
+    bl_label = "Developer"
     bl_idname = "CGML3_PT_Reload"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -294,9 +294,10 @@ class CGML3_PT_Reload(Panel):
 
     @classmethod
     def poll(cls, context):
-        # B97: the bottom of the Open step (not only with Developer Extras): code edits come in
-        # without restarting Blender.
-        return header_panel.on_tab(context, "OPEN") and not header_panel.in_sidebar(context)
+        # Developer Extras only, but always once the files on disk are newer than the running code
+        from .common import code_freshness as cf
+        return (header_panel.on_tab(context, "OPEN") and not header_panel.in_sidebar(context)
+                and (context.preferences.view.show_developer_ui or bool(cf.changed_since_load())))
 
     def draw(self, context):
         from .common import code_freshness as cf
@@ -379,9 +380,9 @@ class CGML3_OT_ReloadAddon(Operator):
 
 # ---------------- Filter Helper Operators ----------------
 class CGML3_OT_SelectAllLODs(Operator):
-    """Select all LOD levels"""
+    """Select all LoDs"""
     bl_idname = "cgml3.select_all_lods"
-    bl_label = "Select All LODs"
+    bl_label = "Select All LoDs"
     
     def execute(self, context):
         cgml3 = context.scene.cgml3
@@ -393,9 +394,9 @@ class CGML3_OT_SelectAllLODs(Operator):
         return {'FINISHED'}
 
 class CGML3_OT_DeselectAllLODs(Operator):
-    """Deselect all LOD levels"""
+    """Deselect all LoDs"""
     bl_idname = "cgml3.deselect_all_lods"
-    bl_label = "Deselect All LODs"
+    bl_label = "Deselect All LoDs"
     
     def execute(self, context):
         cgml3 = context.scene.cgml3
@@ -506,7 +507,7 @@ class CGML3_Prefs(AddonPreferences):
     db_browse_limit: IntProperty(
         name="Boxes per query",
         default=1000, min=1, max=20000,
-        description="Largest number of buildings one 'Show Buildings in View' query shows (hard limit 20,000); "
+        description="Largest number of buildings one 'Find Buildings in View' query shows (hard limit 20,000); "
                     "more are reached with 'Next page'",
     )
     db_preview_footprint: BoolProperty(
@@ -630,7 +631,7 @@ class CGML3_Runtime(PropertyGroup):
         ),
     )
     xsd_validate: BoolProperty(
-        name="XSD-Validierung on",
+        name="XSD Validation",
         default=False,
         description=(
             "Validate against CityGML-3 XSD after import/export. "
@@ -649,7 +650,7 @@ class CGML3_Runtime(PropertyGroup):
 
     # Filter Options
     use_bbox_filter: BoolProperty(
-        name="Bounding Box Filter",
+        name="Bounding Box",
         default=False,
         description="Limit import/export to a specific geographic area"
     )
@@ -664,9 +665,9 @@ class CGML3_Runtime(PropertyGroup):
     )
     
     use_gmlid_filter: BoolProperty(
-        name="GML ID Filter",
+        name="ID Filter",
         default=False,
-        description="Limit import/export to specific CityObjects"
+        description="Limit import/export to the city objects with these ids (gml:id)"
     )
     gmlid_filter: StringProperty(
         name="GML IDs",
@@ -675,23 +676,23 @@ class CGML3_Runtime(PropertyGroup):
         maxlen=16384
     )
     
-    # LOD Filter (for direct GML imports)
+    # LoD Filter (for direct GML imports)
     use_lod_filter: BoolProperty(
-        name="LOD Filter",
+        name="LoD Filter",
         default=False,
-        description="Only import specific LODs (Level of Detail)"
+        description="Only import the ticked LoDs (levels of detail)"
     )
-    lod_0: BoolProperty(name="LOD 0", default=True, description="Import LOD 0 geometries")
-    lod_1: BoolProperty(name="LOD 1", default=True, description="Import LOD 1 geometries")
-    lod_2: BoolProperty(name="LOD 2", default=True, description="Import LOD 2 geometries")
-    lod_3: BoolProperty(name="LOD 3", default=True, description="Import LOD 3 geometries")
-    lod_4: BoolProperty(name="LOD 4", default=True, description="Import LOD 4 geometries (CityGML 2.0 only)")
+    lod_0: BoolProperty(name="LoD 0", default=True, description="Import LoD 0 geometries")
+    lod_1: BoolProperty(name="LoD 1", default=True, description="Import LoD 1 geometries")
+    lod_2: BoolProperty(name="LoD 2", default=True, description="Import LoD 2 geometries")
+    lod_3: BoolProperty(name="LoD 3", default=True, description="Import LoD 3 geometries")
+    lod_4: BoolProperty(name="LoD 4", default=True, description="Import LoD 4 geometries (CityGML 2.0 only)")
     
     # Feature-Type Filter (for direct GML imports)
     use_feature_type_filter: BoolProperty(
-        name="Feature-Typ Filter",
+        name="Feature Types",
         default=False,
-        description="import only specific Feature-Typs"
+        description="Only import the ticked feature types"
     )
     import_buildings: BoolProperty(name="Buildings", default=True)
     import_bridges: BoolProperty(name="Bridges", default=True)
@@ -823,7 +824,7 @@ def _draw_foldout_section(layout, data, prop_name, label):
 
 # ---------------- Panels ----------------
 class CGML3_PT_Main(Panel):
-    """Step 1 Open (B02): get buildings from a file or 3DCityDB, a few at a time."""
+    """Open tab: the source chooser, and the File source itself. Database and Online are the sub-panels below."""
     bl_label = "Open"
     bl_idname = "CGML3_PT_Main"
     bl_space_type = 'VIEW_3D'
@@ -839,42 +840,35 @@ class CGML3_PT_Main(Panel):
 
     def draw(self, ctx):
         layout = self.layout
-        sc = ctx.scene.cgml3
-
+        wm = ctx.window_manager
+        layout.row(align=True).prop(wm, "cgml_open_source", expand=True)
+        if wm.cgml_open_source == 'ONLINE':
+            layout.row(align=True).prop(wm, "cgml_online_kind", expand=True)
+        if wm.cgml_open_source != 'FILE':
+            return  # the source's own panels follow
         s = browse_gml.active_session(ctx)
-        if s is not None:  # B12: the picked boxes' next step comes first
+        row = layout.row()
+        row.scale_y = 1.3
+        # the primary step is opening a file, or loading the picks once a preview is open
+        row.operator("cgml3.browse_gml_file", text="Pick Buildings from File...", icon='VIEWZOOM', depress=s is None)
+        layout.operator("cgml3.import_gml_file", text="Open Whole File...", icon='IMPORT')
+        layout.label(text="or drop a .gml / .city.json file into the viewport", icon='BLANK1')
+        if s is not None:
             browse_panel.draw_show_unshow(layout, ctx, s)
 
-        box = layout.box()
-        box.label(text="From a file (CityGML 2.0 / 3.0, CityJSON)", icon='FILE')
-        row = box.row()
-        row.scale_y = 1.3
-        colors.add(row, "cgml3.browse_gml_file", text="Preview File (pick buildings)...", icon='VIEWZOOM')
-        colors.add(box, "cgml3.import_gml_file", text="Open Whole File (small files)...", icon='IMPORT')
-        box.label(text="or drop a .gml / .city.json file into the viewport", icon='BLANK1')
-
-        box = layout.box()
-        box.label(text="From 3DCityDB", icon='NETWORK_DRIVE')
-        # B83: one way in (Connect, then Browse); the citydb-tool dialog sits at the end of Browse
-        if sc.db_profile and sc.db_name:
-            box.label(text=f"City model: {sc.db_target_label or sc.db_schema}", icon='WORLD')
-            box.label(text="Pick buildings in 3DCityDB Browse below", icon='BLANK1')
-        else:
-            box.label(text="Connect below, then pick buildings", icon='BLANK1')
-
-        box = layout.box()  # 3DT-1: remote context buildings
-        box.label(text="From 3D Tiles (URL)", icon='URL')
-        box.label(text="Buildings around the selection: open 3D Tiles below", icon='BLANK1')
-
 class CGML3_PT_Filter(Panel):
-    """B83: options of Open Whole File and the citydb-tool dialog; rarely needed ones fold away."""
-    bl_label = "File Import Options"
+    """What Open Whole File, Load and the citydb-tool dialog bring in; rarely needed options fold away."""
+    bl_label = "Import Filters"
     bl_idname = "CGML3_PT_Filter"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Tool"
     bl_parent_id = "CGML3_PT_Main"
     bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, ctx):
+        return ctx.window_manager.cgml_open_source != 'ONLINE'
 
     def draw(self, ctx):
         layout = self.layout
@@ -883,84 +877,55 @@ class CGML3_PT_Filter(Panel):
         # Semantic hierarchy (ticket 06, default flipped on in ticket 13)
         layout.prop(cgml3, "use_semantic_objects")
 
-        # LOD Filter
+        # Each filter's settings are drawn once it is on
         box = layout.box()
-        row = box.row()
-        row.prop(cgml3, "use_lod_filter")
-        col = box.column()
-        col.enabled = cgml3.use_lod_filter
-        row = col.row(align=True)
-        row.operator("cgml3.select_all_lods", text="All", icon='CHECKBOX_HLT')
-        row.operator("cgml3.deselect_all_lods", text="None", icon='CHECKBOX_DEHLT')
-        grid = col.grid_flow(row_major=True, columns=3, even_columns=True, even_rows=True, align=True)
-        for i in range(5):
-            grid.prop(cgml3, f"lod_{i}")
+        box.prop(cgml3, "use_lod_filter")
+        if cgml3.use_lod_filter:
+            row = box.row(align=True)
+            row.operator("cgml3.select_all_lods", text="All", icon='CHECKBOX_HLT')
+            row.operator("cgml3.deselect_all_lods", text="None", icon='CHECKBOX_DEHLT')
+            grid = box.grid_flow(row_major=True, columns=3, even_columns=True, even_rows=True, align=True)
+            for i in range(5):
+                grid.prop(cgml3, f"lod_{i}")
 
-        # Feature-type filter: the add-on's modules first (scope decision), the rest under Advanced
+        # Feature types: the add-on's modules first (scope decision), the rest under Advanced
         box = layout.box()
         box.prop(cgml3, "use_feature_type_filter")
-        col = box.column(align=True)
-        col.enabled = cgml3.use_feature_type_filter
-        row = col.row(align=True)
-        row.operator("cgml3.select_all_feature_types", text="All", icon='CHECKBOX_HLT')
-        row.operator("cgml3.deselect_all_feature_types", text="None", icon='CHECKBOX_DEHLT')
-        col.prop(cgml3, "import_buildings")
-        col.prop(cgml3, "import_transportation")
-        col.prop(cgml3, "import_cityfurniture")
+        if cgml3.use_feature_type_filter:
+            col = box.column(align=True)
+            row = col.row(align=True)
+            row.operator("cgml3.select_all_feature_types", text="All", icon='CHECKBOX_HLT')
+            row.operator("cgml3.deselect_all_feature_types", text="None", icon='CHECKBOX_DEHLT')
+            col.prop(cgml3, "import_buildings")
+            col.prop(cgml3, "import_transportation")
+            col.prop(cgml3, "import_cityfurniture")
 
-        # GML ID Filter
         box = layout.box()
         box.prop(cgml3, "use_gmlid_filter")
-        col = box.column()
-        col.enabled = cgml3.use_gmlid_filter
-        col.prop(cgml3, "gmlid_filter")
+        if cgml3.use_gmlid_filter:
+            box.prop(cgml3, "gmlid_filter")
 
-        # Bounding Box Filter
         box = layout.box()
-        row = box.row()
-        row.prop(cgml3, "use_bbox_filter")
-
-        col = box.column()
-        col.enabled = cgml3.use_bbox_filter
-        
-        current_epsg = header_panel.scene_epsg(ctx.scene) or "Unknown"
-        col.label(text=f"Bounding Box ({current_epsg}):")
-        
-        # Info-Text
-        if current_epsg == "Unknown":
-            info_row = col.row()
-            info_row.label(text="No CRS loaded.", icon='INFO')
-        else:
-            info_row = col.row()
-            info_row.label(text="Coordinates in the CRS of the file to be imported", icon='INFO')
-        
-        # Quick input: comma-separated coordinates
-        col.separator()
-        col.label(text="Quick input (MinX, MinY, MaxX, MaxY):")
-        row = col.row(align=True)
-        row.prop(cgml3, "bbox_coords_string", text="")
-        row.operator("cgml3.parse_bbox_string", text="", icon='IMPORT')
-        
-        col.separator()
-        col.label(text="Individual values:")
-        
-        # Min X/Y
-        row = col.row()
-        row.prop(cgml3, "bbox_min_x")
-        row.prop(cgml3, "bbox_min_y")
-        
-        # Max X/Y
-        row = col.row()
-        row.prop(cgml3, "bbox_max_x")
-        row.prop(cgml3, "bbox_max_y")
-        
-        # Copy to String button
-        row = col.row()
-        row.operator("cgml3.bbox_to_string", text="Copy values to string", icon='COPYDOWN')
+        box.prop(cgml3, "use_bbox_filter")
+        if cgml3.use_bbox_filter:
+            col = box.column()
+            epsg = header_panel.scene_epsg(ctx.scene)
+            col.label(text=f"Coordinates in the CRS of the file ({epsg or 'no CRS in the scene yet'})", icon='INFO')
+            col.label(text="Quick input (MinX, MinY, MaxX, MaxY):")
+            row = col.row(align=True)
+            row.prop(cgml3, "bbox_coords_string", text="")
+            row.operator("cgml3.parse_bbox_string", text="Use")
+            row = col.row()
+            row.prop(cgml3, "bbox_min_x")
+            row.prop(cgml3, "bbox_min_y")
+            row = col.row()
+            row.prop(cgml3, "bbox_max_x")
+            row.prop(cgml3, "bbox_max_y")
+            col.operator("cgml3.bbox_to_string", text="Copy values to string", icon='COPYDOWN')
 
         adv = _draw_foldout_section(layout, cgml3, "filter_ui_show_advanced", "Advanced")
         if adv:
-            self._draw_advanced(adv, cgml3)
+            self._draw_advanced(adv, cgml3, ctx.preferences.view.show_developer_ui)
 
         # Import Statistics
         if cgml3.last_import_total > 0:
@@ -973,13 +938,13 @@ class CGML3_PT_Filter(Panel):
                 col.label(text=f"  Features Filtered: {cgml3.last_import_filtered}", icon='FILTER')
 
     @staticmethod
-    def _draw_advanced(layout, cgml3):
-        col = layout.column(align=True)
-        col.enabled = cgml3.use_feature_type_filter
-        col.label(text="Other feature types (3DCityDB work):")
-        for name in ("import_bridges", "import_tunnels", "import_vegetation", "import_water",
-                     "import_landuse", "import_relief", "import_generics"):
-            col.prop(cgml3, name)
+    def _draw_advanced(layout, cgml3, developer):
+        if cgml3.use_feature_type_filter:
+            col = layout.column(align=True)
+            col.label(text="Other feature types (3DCityDB work):")
+            for name in ("import_bridges", "import_tunnels", "import_vegetation", "import_water",
+                         "import_landuse", "import_relief", "import_generics"):
+                col.prop(cgml3, name)
 
         # Local Import
         box = layout.box()
@@ -987,8 +952,16 @@ class CGML3_PT_Filter(Panel):
         if cgml3.import_local:
             box.label(text="Objects will be imported at the origin (0,0,0)", icon='INFO')
 
-        # Mesh validate option with copy-data-path button
+        # Large-file warning
         box = layout.box()
+        box.label(text="Large files", icon='SETTINGS')
+        box.prop(cgml3, "import_streaming_threshold_mb", text="warn starting at (MB)")
+        box.label(text="Load all above the threshold: warning; above 200 MB: refused", icon='INFO')
+
+        if not developer:
+            return
+        box = layout.box()
+        box.label(text="Developer", icon='CONSOLE')
         row = box.row(align=True)
         row.prop(cgml3, "mesh_validate", text="Run mesh validate()")
         op = row.operator("ui.copy_data_path_button", text="", icon='COPYDOWN')
@@ -997,16 +970,6 @@ class CGML3_PT_Filter(Panel):
         except Exception:
             pass
         box.label(text="Disable for testing if faces are missing", icon='INFO')
-
-        # Large-file warning
-        box = layout.box()
-        box.label(text="Large files", icon='SETTINGS')
-        box.prop(cgml3, "import_streaming_threshold_mb", text="warn starting at (MB)")
-        box.label(text="Load all above the threshold: warning; above 200 MB: refused", icon='INFO')
-
-        # Export debug
-        box = layout.box()
-        box.label(text="Debug", icon='INFO')
         box.prop(cgml3, "export_debug", text="Export Debug (Console)")
 
 def _draw_db_target_section(layout, op, ui_state, flag_name):
@@ -1016,7 +979,7 @@ def _draw_db_target_section(layout, op, ui_state, flag_name):
         ui_state.db_name == op.db_name and ui_state.db_schema == op.db_schema) else ""
     box.label(text=f"3DCityDB: {label or op.db_schema or 'citydb'}", icon='NETWORK_DRIVE')
     box.label(text=f"{op.db_name} / {op.db_schema or 'citydb'} @ {op.db_host}:{op.db_port}  ({op.db_user})")
-    box.label(text="Choose another city model in the 3DCityDB panel; password: Password > Set", icon='INFO')
+    box.label(text="Choose another city model in Open > Database > Connection; password: Password > Set", icon='INFO')
     sub = _draw_foldout_section(layout, ui_state, flag_name, "Edit connection")
     if sub:
         sub.prop(op, "db_host"); sub.prop(op, "db_port")
@@ -1025,7 +988,7 @@ def _draw_db_target_section(layout, op, ui_state, flag_name):
 
 
 def _draw_db_area_section(layout, ctx):
-    """Area part of the DB dialogs: the scene's bounding box filter (Filter Options panel)."""
+    """Area part of the DB dialogs: the scene's bounding box (Import Filters panel)."""
     cgml3 = ctx.scene.cgml3
     layout.prop(cgml3, "use_bbox_filter", text="Limit to an area")
     col = layout.column(align=True)
@@ -1177,7 +1140,7 @@ def _cityjson_lod_items(self, _context):
 
 class CGML3_OT_ImportGMLFile(Operator):
     bl_idname = "cgml3.import_gml_file"
-    bl_label = "Import CityGML (File)"
+    bl_label = "Open Whole File"
     bl_options = {'REGISTER', 'UNDO'}
     bl_description = "Imports CityGML 2.0/3.0 or CityJSON 2.0/1.1, optionally with Appearance/Textures"
 
@@ -1219,7 +1182,8 @@ class CGML3_OT_ImportGMLFile(Operator):
     @classmethod
     def description(cls, context, props):
         # Only static text. No access to props.filepath, no parser calls.
-        return "Imports CityGML files optionally with Appearance, UV, and textures, or CityJSON files"
+        return ("Load every building of a CityGML 2.0 / 3.0 or CityJSON file at once. For small files: a large one "
+                "asks first, and above 200 MB it is refused (use Pick Buildings from File)")
 
     def _log_text(self, name_prefix, content):
         from .shared.export_helpers import log_text_to_blender
@@ -1622,7 +1586,7 @@ class CGML3_OT_ExportGMLFile(Operator):
 
         # Automatically detect CityGML version from the top-level collection
         detected_version = _detect_citygml_version_from_scene(ctx.scene)
-        if detected_version:
+        if detected_version and not self.properties.is_property_set("citygml_version"):
             self.citygml_version = detected_version
         # B56: the dialog shows the scope; the selection preselects SELECTION, scripts default to SCENE
         self.scope = 'SELECTION' if ctx.selected_objects else 'SCENE'
@@ -1799,10 +1763,10 @@ class CGML3_OT_ImportFromDB(Operator):
     type_names: StringProperty(
         name="Feature types", default="",
         description="Comma-separated feature types to load, e.g. bldg:Building,brid:Bridge. Empty: the feature "
-                    "types of the Filter Options panel when enabled, else all (citydb-tool --type-name)")
+                    "types of the Import Filters panel when enabled, else all (citydb-tool --type-name)")
     lod: StringProperty(
         name="LoD", default="",
-        description="Comma-separated LoDs to load, e.g. 1,2. Empty: the LoD filter of the Filter Options panel "
+        description="Comma-separated LoDs to load, e.g. 1,2. Empty: the LoD filter of the Import Filters panel "
                     "when enabled, else all (citydb-tool --lod)")
     lod_mode: EnumProperty(
         name="LoD match",
@@ -1959,7 +1923,7 @@ class CGML3_OT_ImportFromDB(Operator):
         from .shared.export_helpers import log_text_to_blender
 
         if self._missing_area(ctx):
-            self.report({'ERROR'}, "Pick an area first (Area: Current view) or use 3DCityDB Browse; "
+            self.report({'ERROR'}, "Pick an area first (Area: Current view) or use Open > Database > Buildings; "
                                    "the whole city model is not loaded")
             return {'CANCELLED'}
         _db_target_from_scene(self, ctx)
@@ -1968,7 +1932,7 @@ class CGML3_OT_ImportFromDB(Operator):
             return {'CANCELLED'}
         db_password, db_sslmode = resolved
         if browse_citydb.import_running():
-            self.report({'ERROR'}, "A 3DCityDB Browse load is running; wait for it or press Esc")
+            self.report({'ERROR'}, "Another load from 3DCityDB is running; wait for it or press Esc")
             return {'CANCELLED'}
 
         type_names = [s.strip() for s in self.type_names.split(",") if s.strip()] or None
@@ -2121,8 +2085,8 @@ class CGML3_OT_ImportFromDB(Operator):
                 warnings = import_citygml_auto(out_gml, context)
             except ImportTooLarge:
                 report({'ERROR'}, f"The export is too large to import at once (at most {LOAD_ALL_MAX_FEATURES:,} "
-                                  f"features, {LOAD_ALL_MAX_MB:,.0f} MB) and nothing was imported: add a filter, or use 'Show Buildings "
-                                  "in View' (3DCityDB Browse) and load the buildings you need")
+                                  f"features, {LOAD_ALL_MAX_MB:,.0f} MB) and nothing was imported: add a filter, or use 'Find Buildings "
+                                  "in View' (Open > Database > Buildings) and load the buildings you need")
                 return False
             except Exception as exc:
                 report_import_error(SimpleNamespace(report=report), exc, "citydb_import_error")
@@ -2294,13 +2258,13 @@ class CGML3_OT_ExportToDB(Operator):
     import_type_names: StringProperty(
         name="Feature types",
         description="Comma-separated feature types to write, e.g. bldg:Building,brid:Bridge. Empty: the feature "
-                    "types of the Filter Options panel when enabled, else all (citydb-tool --type-name)",
+                    "types of the Import Filters panel when enabled, else all (citydb-tool --type-name)",
         default=""
     )
     import_feature_ids: StringProperty(
         name="GML ids",
         description="Comma-separated GML ids to write, e.g. ID_001,ID_002. Empty: the GML id filter of the "
-                    "Filter Options panel when enabled (citydb-tool --id)",
+                    "Import Filters panel when enabled (citydb-tool --id)",
         default=""
     )
     import_bbox: StringProperty(
@@ -2429,7 +2393,7 @@ class CGML3_OT_ExportToDB(Operator):
 
         box = _draw_foldout_section(expert, ui_state, "db_export_ui_show_import_filters", "Filter and paging")
         if box:
-            box.label(text="Empty fields use the Filter Options panel", icon='INFO')
+            box.label(text="Empty fields use the Import Filters panel", icon='INFO')
             box.prop(self, "import_type_names")
             box.prop(self, "import_feature_ids")
             box.prop(self, "import_bbox")
@@ -2655,8 +2619,8 @@ class CGML3_OT_ExportToDB(Operator):
                 report({'ERROR'}, result["problem"])
                 return False
             if result["warning"]:
-                print(f"[CityGML Export] XSD-Warnung (toleriert): {result['warning']}")
-                report({'WARNING'}, f"XSD-Warnung (3DCityDB): {result['warning'][:100]}... Export wird fortgesetzt.")
+                print(f"[CityGML Export] XSD warning (tolerated): {result['warning']}")
+                report({'WARNING'}, f"XSD warning (3DCityDB): {result['warning'][:100]}... The export continues.")
             if "failed" in result:
                 report({'ERROR'}, _citydb_tool_unsupported_message(result["failed"]) or result["failed_text"])
                 return False
@@ -2681,12 +2645,14 @@ class CGML3_OT_ExportToDB(Operator):
 
 # ---------------- File menu entries ----------------
 def menu_func_import(self, context):
-    # preview first (B14): boxes on the ground, Show only the picked buildings
-    self.layout.operator(browse_gml.CGML3_OT_browse_gml_file.bl_idname, text="CityGML 2/3 Preview (.gml/.xml)")
-    self.layout.operator(CGML3_OT_ImportGMLFile.bl_idname, text="CityGML 2/3 Whole File (.gml/.xml)")
+    # preview first (B14): outlines on the ground, Load only the picked buildings
+    self.layout.operator(browse_gml.CGML3_OT_browse_gml_file.bl_idname, 
+                         text="City Model (.gml, .city.json): Pick Buildings...")
+    self.layout.operator(CGML3_OT_ImportGMLFile.bl_idname, text="City Model (.gml, .city.json): Whole File...")
 
 def menu_func_export(self, context):
-    self.layout.operator(CGML3_OT_ExportGMLFile.bl_idname, text="CityGML 2/3 (.gml)")
+    self.layout.operator(CGML3_OT_ExportGMLFile.bl_idname, text="CityGML (.gml)")
+    self.layout.operator("cgml3.export_cityjson_file", text="CityJSON (.city.json)")
 
 # ---------------- Register ----------------
 classes = (
@@ -2694,7 +2660,7 @@ classes = (
     *citydb_connection.property_classes,
     *commit_citydb.property_classes,
     CGML3_Prefs, CGML3_Runtime,
-    # Sidebar: status strip (ui.register), 1 Open, 2 Edit, 3 Save, More Tools.
+    # Right panel: status strip (header_panel.register), then the tabs' panels.
     # Sub-panels follow their parent in registration order.
     CGML3_PT_Main,
     *building_authoring.operator_classes,
@@ -2732,7 +2698,6 @@ classes = (
     assign_object_part.CGML3_MT_AssignObjectPartContext,
     ring_opening_sync.CGML3_OT_SyncRingToOpening,
     ring_opening_sync.CGML3_OT_SyncOpeningToRing,
-    ring_opening_sync.CGML3_PT_RingOpeningSync,
     facade_authoring.CGML_OT_split_surfaces,
     facade_authoring.CGML_OT_facade_draw,
     facade_authoring.CGML_OT_door_draw,
@@ -2784,14 +2749,22 @@ def register():
         print("[CityGML] To enable 10-50× speedup, run: python setup.py build_ext --inplace")
     
     header_panel.register()  # B90: the parent of the step panels below
+    # what the Open tab shows; beside cgml_panel_tab on the window manager
+    bpy.types.WindowManager.cgml_open_source = EnumProperty(name="Source", items=[
+        ('FILE', "File", "A CityGML or CityJSON file"),
+        ('DATABASE', "Database", "A 3DCityDB server"),
+        ('ONLINE', "Online", "3D Tiles or CityJSON from a web service"),
+    ], default='FILE')
+    bpy.types.WindowManager.cgml_online_kind = EnumProperty(name="Online source", items=[
+        ('TILES3D', "3D Tiles", "Buildings of a 3D Tiles service, as plain meshes"),
+        ('CITYJSON', "CityJSON", "Buildings of a CityJSON service (e.g. 3DBAG), as city objects with surfaces"),
+    ], default='TILES3D')
     for c in classes:
         bpy.utils.register_class(c)
-        # Presets is the first sub-panel of More Tools.
-        if c is workflow_panels.CGML3_PT_Tools:
-            try:
-                cgml3_presets.register()
-            except Exception as e:
-                print(f"[CityGML] Presets register failed: {e}")
+    try:
+        cgml3_presets.register()
+    except Exception as e:
+        print(f"[CityGML] Presets register failed: {e}")
     try:
         cgml3_ui.register()
     except Exception as e:
@@ -2935,6 +2908,7 @@ def unregister():
         traceback.print_exc()
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
+    del bpy.types.WindowManager.cgml_open_source, bpy.types.WindowManager.cgml_online_kind
     header_panel.unregister()
 
 if __name__ == "__main__":

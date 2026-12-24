@@ -125,7 +125,7 @@ def render(data: dict) -> str:
               f"3. Repair only unattended on a working copy: `api.autonomous_repair_building(\"{gid}\", workdir, "
               "source_path=<original file>)` or `api.request_targeted_repair(building, repair, mode=\"autonomous\", "
               "workdir=..., finding_code=code)`. Only catalog procedures with `autonomous: true` run; a person "
-              "reviews the result later (Edit tab > Repair Review).",
+              "reviews the result later (Check tab > Changes to Review).",
               "4. What cannot be repaired: `api.findings_file(gml_id, path)`; an unknown finding: "
               "`api.record_error_incident(code, gml_id, raw=...)`. Do not invent a repair.",
               "5. Never: `api.repair`, Repair All, setting a review status, `bpy.ops.ed.undo`, disabling/enabling "

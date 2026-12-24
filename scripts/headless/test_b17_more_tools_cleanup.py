@@ -1,6 +1,7 @@
-"""B17: More Tools cleanup (removal only).
+"""B17: More Tools cleanup; the UI redesign then deleted More Tools itself.
 
-- More Tools holds exactly Presets, Surface Types (ModelTyper), Ring / Opening Sync
+- its three panels: Presets on Open and Save, Classify from Custom Properties on Edit, Openings and Wall
+  Holes on Check
 - removed operators are gone (viewport performance, cut openings display)
 - object right-click menu has no Material Preview entry; Join stays
 - ModelTyper panel: Mapping + Analyze only (no auto/manual assign buttons),
@@ -19,7 +20,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "tests"))
 
 import bpy  # noqa: E402
 
-from addon_test_utils import ensure_addon_enabled  # noqa: E402
+from addon_test_utils import ensure_addon_enabled, footprint  # noqa: E402
 
 FAILURES = []
 
@@ -62,11 +63,19 @@ def main():
     panels = [c for c in bpy.types.Panel.__subclasses__()
               if getattr(c, "is_registered", False) and getattr(c, "bl_category", "") == "Tool"
               and addon in c.__module__]  # B89
-    tools = {c.bl_label for c in panels if getattr(c, "bl_parent_id", "") == "CGML3_PT_Tools"}
-    check("More Tools has three panels", tools == {"Presets", "Surface Types (ModelTyper)", "Ring / Opening Sync"},
-          str(sorted(tools)))
-    gone = {"Viewport Performance", "Join Object Parts", "Openings Cutter", "Cut Openings (Display)",
-            "Surface Types Info"}
+    parents = {c.bl_label: getattr(c, "bl_parent_id", "") for c in panels}
+    want = {"Presets": "VCS3DCITYDB_PT_header", "Classify from Custom Properties": "CGML3_PT_Edit"}
+    check("the More Tools panels moved to their tabs", want.items() <= parents.items(), str(parents))
+    bpy.ops.cgml.building_new(points=footprint())
+    wm, on = bpy.context.window_manager, []
+    for tab in ("OPEN", "EDIT", "CHECK", "SAVE"):
+        wm.cgml_panel_tab = tab
+        if bpy.types.CGML3_PT_Presets.poll(bpy.context):
+            on.append(tab)
+    wm.cgml_panel_tab = "OPEN"
+    check("Presets show on Open and Save", on == ["OPEN", "SAVE"], str(on))
+    gone = {"More Tools", "Viewport Performance", "Join Object Parts", "Openings Cutter", "Cut Openings (Display)",
+            "Surface Types Info", "Openings and Wall Holes"}  # the last: two buttons under Check > Repairs
     check("removed panels are not registered", not (gone & {c.bl_label for c in panels}))
 
     for idname in ("cgml3.cut_openings_display", "cgml3.optimize_viewport", "cgml3.restore_viewport",

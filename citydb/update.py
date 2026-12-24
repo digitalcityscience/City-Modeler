@@ -182,7 +182,7 @@ def new_active_row(before_ids: Iterable[int], after: Sequence[CatalogRow]) -> Op
 def eligibility(props: Mapping[str, object], scene_key: str) -> Tuple[bool, str]:
     """``(ok, reason)`` for the update button of a root object's custom properties."""
     if props.get("cgml3_source_kind") != "citydb":
-        return False, "Not loaded from 3DCityDB (load it with DB Browse first)"
+        return False, "Not loaded from 3DCityDB (load it in Open > Database)"
     fid = props.get("cgml3_db_feature_id")
     if fid in (None, ""):
         return False, "No 3DCityDB feature id on this object"

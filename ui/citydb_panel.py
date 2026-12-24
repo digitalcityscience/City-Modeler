@@ -15,6 +15,7 @@ from bpy.types import Panel, UIList
 from ..citydb import credentials, models
 from ..common import background
 from ..ops import citydb_connection as dbc
+from . import colors
 
 _STATUS_ICONS = {
     models.OK: 'WORLD',
@@ -170,12 +171,16 @@ def connection_status(context):
 
 class CGML3_PT_CityDB(Panel):
     """B83: server -> Connect -> city model (= Load and Save target); settings and details fold away."""
-    bl_label = "Connect to 3DCityDB"
+    bl_label = "Connection"
     bl_idname = "CGML3_PT_CityDB"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Tool"
     bl_parent_id = "CGML3_PT_Main"
+
+    @classmethod
+    def poll(cls, context):
+        return context.window_manager.cgml_open_source == 'DATABASE'
 
     def draw_header(self, context):
         self.layout.label(icon='NETWORK_DRIVE')
@@ -195,6 +200,12 @@ class CGML3_PT_CityDB(Panel):
 
         # 1) Server: one row; its settings only while not connected or on request (gear)
         box = layout.box()
+        if not len(prefs.db_profiles):
+            row = box.row()
+            row.scale_y = 1.3
+            colors.add(row, "cgml3.db_profile_add", text="Add Server...", icon='ADD')
+            box.label(text="A PostgreSQL server with 3DCityDB 5 city models", icon='INFO')
+            return
         row = box.row(align=True)
         row.prop_search(prefs, "db_active_profile", prefs, "db_profiles", text="", icon='NETWORK_DRIVE')
         row.prop(wm, "cgml3_db_show_advanced", text="", icon='PREFERENCES')
@@ -203,10 +214,15 @@ class CGML3_PT_CityDB(Panel):
 
         profile = dbc.active_profile(context)
         if profile is None:
-            box.label(text="Add a server (+) to see its city models", icon='INFO')
+            box.label(text="Choose a server to see its city models", icon='INFO')
             return
 
         connected = wm.cgml3_db_state == "OK"
+        idx = wm.cgml3_db_models_index
+        model = wm.cgml3_db_models[idx] if 0 <= idx < len(wm.cgml3_db_models) else None
+        if connected and model is not None:
+            _label_wrapped(box, context, f"{profile.host}:{profile.port} / {model.database} · "
+                                         f"{'Read & write' if model.can_write else 'Read only'}", icon='LINKED')
         if wm.cgml3_db_show_advanced or not connected:
             col = box.column(align=True)
             row = col.row(align=True)
@@ -222,7 +238,7 @@ class CGML3_PT_CityDB(Panel):
         row = box.row()
         row.scale_y = 1.3
         running = background.is_running(dbc.DISCOVER_JOB)
-        row.operator("cgml3.db_discover", icon='FILE_REFRESH',
+        row.operator("cgml3.db_discover", depress=not connected, icon='FILE_REFRESH',
                      text="Connecting ..." if running else ("Reconnect" if connected else "Connect"))
         _draw_status(box.column(), context, wm)
 
@@ -236,9 +252,8 @@ class CGML3_PT_CityDB(Panel):
                           rows=3, maxrows=8)
         sub = _foldout(box, wm, "cgml3_db_show_details", "Details")
         if sub:
-            idx = wm.cgml3_db_models_index
-            if 0 <= idx < len(wm.cgml3_db_models):
-                _draw_details(sub, context, wm.cgml3_db_models[idx])
+            if model is not None:
+                _draw_details(sub, context, model)
             if wm.cgml3_db_other:
                 col = sub.column(align=True)
                 col.label(text="Other databases", icon='INFO')

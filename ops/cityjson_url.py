@@ -125,6 +125,7 @@ class CGML3_OT_CityJSONURLLoad(Operator):
             conflict = gr.crs_conflict(bbox_crs, gr.scene_crs_lock())
             if conflict:   # say it before downloading, not after
                 raise ValueError(conflict)
+            area.aoi_mode = area.aoi_mode   # keep Lon / Lat chosen once this load has given the scene its CRS
             crs, origin = tiles3d.scene_georef(context)
             scene_crs = crs or bbox_crs
             box = geo.buffered(*tiles3d.area_of_interest(context, area, scene_crs, origin), area.buffer_m)

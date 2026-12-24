@@ -4,8 +4,8 @@ Headless Blender has no UI to draw into, so each registered panel's poll()
 and draw() run against a recording layout that checks what a real layout
 would reject: unknown operator ids or operator properties, missing data
 properties, unknown icons and menus. Also checks the sidebar order
-(status, Open, Edit, Save, More Tools) and that the specialist panels
-sit under More Tools.
+(status, Open, Edit, Check, Save, Presets) and that the specialist panels
+sit on the tab they belong to.
 
 States: empty scene; imported LoD3 building (building active, a window
 active); the same building in Edit Mode via "Add Window / Door"; a plain
@@ -153,7 +153,7 @@ def sidebar_panels():
 
 
 def draw_all(state):
-    for tab in ("OPEN", "EDIT", "SAVE"):  # B96: a step panel draws only on its tab
+    for tab in ("OPEN", "EDIT", "CHECK", "SAVE"):  # B96: a step panel draws only on its tab
         bpy.context.window_manager.cgml_panel_tab = tab
         _draw_tab(f"{state}/{tab}")
     bpy.context.window_manager.cgml_panel_tab = "OPEN"
@@ -188,21 +188,25 @@ def main():
     # B90: the status strip is the one top-level panel; the steps are its children, in bl_order
     top = sorted((c for c in sidebar_panels() if getattr(c, "bl_parent_id", "") in ("", "VCS3DCITYDB_PT_header")),
                  key=lambda c: getattr(c, "bl_order", 0))
-    labels = [c.bl_label for c in top if c.bl_idname != "CGML3_PT_Reload"]
-    check("sidebar order: status, Open, Edit, Save, More Tools",
-          labels == ["CityGML", "Open", "Edit", "Save", "More Tools"], f"got {labels}")
+    labels = [c.bl_label for c in top if c.bl_idname not in ("CGML3_PT_Reload", "CGML3_PT_SidebarHint")]
+    check("sidebar order: status, Open, Edit, Check, Save, Presets",
+          labels == ["City Modeler", "Open", "Edit", "Check", "Save", "Presets"], f"got {labels}")
     wm = bpy.context.window_manager  # B96: one step panel per tab, Assign Surface Class under Edit
-    for tab, panel in (("OPEN", "CGML3_PT_Main"), ("EDIT", "CGML3_PT_Edit"), ("SAVE", "CGML3_PT_Save")):
+    steps = {"OPEN": "CGML3_PT_Main", "EDIT": "CGML3_PT_Edit", "CHECK": "CGML3_PT_Check", "SAVE": "CGML3_PT_Save"}
+    for tab, panel in steps.items():
         wm.cgml_panel_tab = tab
-        shown = [p for p in ("CGML3_PT_Main", "CGML3_PT_Edit", "CGML3_PT_Save") if getattr(bpy.types, p).poll(bpy.context)]
+        shown = [p for p in steps.values() if getattr(bpy.types, p).poll(bpy.context)]
         check(f"tab {tab} shows only its step", shown == [panel], str(shown))
     wm.cgml_panel_tab = "OPEN"
     check("Assign Surface Class is a panel of the Edit tab",
           bpy.types.CGML3_PT_AssignSurface.bl_parent_id == "CGML3_PT_Edit")
-    tools = {c.bl_label for c in sidebar_panels() if getattr(c, "bl_parent_id", "") == "CGML3_PT_Tools"}
-    # B17: Viewport Performance, Join Object Parts, Openings Cutter, Cut Openings (Display) removed
-    expected_tools = {"Presets", "Surface Types (ModelTyper)", "Ring / Opening Sync"}
-    check("specialist panels are under More Tools", tools == expected_tools, f"got {sorted(tools)}")
+    parents = {c.bl_label: getattr(c, "bl_parent_id", "") for c in sidebar_panels()}
+    check("More Tools is gone, its mapping panel sits on Edit", not hasattr(bpy.types, "CGML3_PT_Tools")
+          and parents.get("Classify from Custom Properties") == "CGML3_PT_Edit", str(parents))
+    view = bpy.context.preferences.view
+    view.show_developer_ui = False
+    check("Reload Extension: hidden without Developer Extras", not bpy.types.CGML3_PT_Reload.poll(bpy.context))
+    view.show_developer_ui = True  # on for the rest: more panels draw
     check("B97 Reload Extension: bottom of the Open tab only",
           bpy.types.CGML3_PT_Reload.poll(bpy.context) and bpy.types.CGML3_PT_Reload.bl_order == 999)
     wm.cgml_panel_tab = "EDIT"
@@ -250,8 +254,6 @@ def main():
     check("the whole building is in Edit Mode (walls included)",
           any(o.get("cgml3_feature") == "WallSurface" for o in in_edit), f"{len(in_edit)} in edit")
     draw_all("edit mode")
-    # B24: Window / Door / Stamp / Surface Type are in the City Modeler row above the viewport
-    check("Edit Mode points at the City Modeler row", any("City Modeler row" in t for t in edit_labels()))
     bpy.ops.object.mode_set(mode='OBJECT')
 
     bpy.ops.mesh.primitive_cube_add()

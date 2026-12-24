@@ -125,8 +125,8 @@ def _flag_ambiguous(pair) -> None:
     print(
         f"[CityGML] Edit-exit: '{pair.opening.name}' and its wall ring on "
         f"'{pair.wall.name}' both changed in this edit - halting, not "
-        "guessing. Run 'Sync Ring -> Opening' or 'Sync Opening -> Ring' "
-        "(CityGML > Ring / Opening Sync panel) to pick the authoritative side."
+        "guessing. Run 'Fit Opening to Wall Hole' or 'Fit Wall Hole to Opening' "
+        "(Check > Repairs) to pick the authoritative side."
     )
     if bpy.app.background:
         return
@@ -380,7 +380,7 @@ class CGML_OT_validate_building_openings(Operator):
     - covers what the automatic local handler deliberately never scans for."""
 
     bl_idname = "cgml.validate_building_openings"
-    bl_label = "Validate Openings in Active Building"
+    bl_label = "Check Openings"
     bl_description = "Check every opening/ring pair in the active object's Building for desync"
     bl_options = {'REGISTER'}
 
@@ -409,7 +409,7 @@ class CGML_OT_validate_building_openings(Operator):
             self.report(
                 {'WARNING'},
                 f"'{anchor.name}': {len(desynced)} opening/ring pair(s) desynced across "
-                f"{len(targets)} building object(s) - use Sync Ring/Opening",
+                f"{len(targets)} building object(s) - see Check > Repairs > Openings",
             )
         return {'FINISHED'}
 
@@ -419,7 +419,7 @@ class CGML_OT_validate_scene_openings(Operator):
     the "validate before export" command."""
 
     bl_idname = "cgml.validate_scene_openings"
-    bl_label = "Validate All Openings in Scene"
+    bl_label = "Check All Openings"
     bl_description = "Check every opening/ring pair in every Building/BuildingPart in the scene for desync"
     bl_options = {'REGISTER'}
 
@@ -449,7 +449,7 @@ class CGML_OT_validate_scene_openings(Operator):
             self.report(
                 {'WARNING'},
                 f"{desynced_total} opening/ring pair(s) desynced across {desynced_buildings} "
-                f"building object(s) ({len(targets)} checked) - use Sync Ring/Opening before export",
+                f"building object(s) ({len(targets)} checked) - see Check > Repairs > Openings before export",
             )
         return {'FINISHED'}
 

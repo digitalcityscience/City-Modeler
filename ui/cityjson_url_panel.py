@@ -1,7 +1,7 @@
 # Blender Plugin: City Modeler
 # Year: 2026
 # ui/cityjson_url_panel.py
-"""Open tab: CityJSON from a web service (3DBAG, ...), below the 3D Tiles source; same area settings."""
+"""Open > Online > CityJSON: a web service such as 3DBAG; the same Where settings as 3D Tiles."""
 
 from bpy.types import Panel
 
@@ -11,25 +11,27 @@ from . import colors, tiles3d_panel
 
 
 class CGML3_PT_CityJSONURL(Panel):
-    bl_label = "CityJSON (URL)"
+    bl_label = "CityJSON"
     bl_idname = "CGML3_PT_CityJSONURL"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Tool"
     bl_parent_id = "CGML3_PT_Main"
-    bl_options = {'DEFAULT_CLOSED'}
+    bl_options = {'HIDE_HEADER'}  # the Online chooser above names it
 
-    def draw_header(self, context):
-        self.layout.label(icon='URL')
+    @classmethod
+    def poll(cls, context):
+        wm = context.window_manager
+        return wm.cgml_open_source == 'ONLINE' and wm.cgml_online_kind == 'CITYJSON'
 
     def draw(self, context):
         p, area = cityjson_url.props(context), tiles3d.props(context)
         layout = self.layout
         col = layout.column(align=True)
         col.prop(p, "source", text="")
-        col.prop(p, "url", text="")
         src = ca.SOURCES.get(p.source)
         if src is None:
+            col.prop(p, "url", text="", placeholder="https://.../items")
             layout.prop(p, "bbox_crs")
         else:
             box = layout.box()
@@ -39,20 +41,34 @@ class CGML3_PT_CityJSONURL(Panel):
                 box.label(text=src.point_note, icon='PIVOT_CURSOR')
             why = cityjson_url.default_point_reason(context, area, src)
             if why:
-                warn = box.row()
-                warn.alert = True
-                warn.label(text=f"{why}: Load uses the default point above", icon='ERROR')
-        row = layout.row(align=True)
-        row.prop(p, "lod")
-        row.prop(p, "max_features", text="Max")
+                box.label(text=f"{why}:", icon='INFO')
+                box.label(text="Load uses the default point", icon='BLANK1')
 
-        layout.label(text="Area (shared with 3D Tiles)", icon='PIVOT_BOUNDBOX')
-        tiles3d_panel.draw_area(layout, area)
+        tiles3d_panel.draw_area(layout, context, area)
 
         row = layout.row()
         row.scale_y = 1.3
         colors.add(row, "cgml3.cityjson_url_load", icon='IMPORT')
-        layout.label(text="Opened like a CityJSON file: city objects with surfaces", icon='INFO')
+        layout.label(text="Loads city objects with surfaces, ready to edit", icon='INFO')
 
 
-classes = (CGML3_PT_CityJSONURL,)
+class CGML3_PT_CityJSONURLOptions(Panel):
+    bl_label = "Options"
+    bl_idname = "CGML3_PT_CityJSONURLOptions"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Tool"
+    bl_parent_id = "CGML3_PT_CityJSONURL"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        p = cityjson_url.props(context)
+        layout = self.layout
+        if p.source != "CUSTOM":  # a custom endpoint asks for it above
+            layout.prop(p, "url", text="URL")
+        row = layout.row(align=True)
+        row.prop(p, "lod")
+        row.prop(p, "max_features", text="Max")
+
+
+classes = (CGML3_PT_CityJSONURL, CGML3_PT_CityJSONURLOptions)

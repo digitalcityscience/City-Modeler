@@ -27,8 +27,6 @@ from addon_test_utils import ensure_addon_enabled  # noqa: E402
 FAILURES = []
 REPO = Path(__file__).resolve().parents[2]
 LOD1 = REPO / "test_files" / "Building" / "CitySmith" / "CS1_lod1.gml"  # CityGML 2.0, no 3.0 LoD1 sample
-# B21: balcony / chimney moved to the toolbar; the card keeps Edit Facade + Check Openings
-EDIT_TOOLS = {"cgml.validate_building_openings"}  # B24: Edit Facade moved to the City Modeler row
 
 
 def check(cond, label, detail=""):
@@ -112,7 +110,8 @@ def edit_building(label, root):
         return
     ops, labels = edit_panel()
     check(any(t.startswith("Building: ") for t in labels), f"{label}: 2 · Edit shows the building card", labels[:2])
-    check(EDIT_TOOLS <= ops, f"{label}: 2 · Edit shows the editing tools", str(sorted(EDIT_TOOLS - ops)))
+    check("cgml.goto_tab" not in ops and "cgml.validate_building_openings" not in ops,
+          f"{label}: 2 · Edit is not the empty view and holds no checks (Check tab)", str(sorted(ops)))
     face = wall_face(root)
     check(face is not None, f"{label}: building has a wall face")
     if face is None:

@@ -102,6 +102,15 @@ class CGML3_MODELTYPER_OT_ApplyPropertyMapping(bpy.types.Operator):
     bl_label = "Apply Property Mapping"
     bl_options = {'REGISTER', 'UNDO'}
 
+    def invoke(self, context, event):
+        props = context.scene.cgml3_modeltyper_props
+        where = "the selected meshes" if props.assignment_mode == "SELECTION" else f"collection {props.collection_enum}"
+        text = (f"Overwrites the surface class and material of every matching face on {where}."
+                if props.mapping_overwrite_existing_semantics
+                else f"Classifies the matching faces without a surface class on {where}.")
+        return context.window_manager.invoke_confirm(self, event, title="Apply the property mapping?", message=text,
+                                                     confirm_text="Apply")
+
     def execute(self, context):
         if context.mode != "OBJECT":
             self.report({'ERROR'}, "Please switch to Object Mode")

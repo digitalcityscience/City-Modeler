@@ -250,7 +250,7 @@ def start_commit(context, objectids: Optional[Iterable[str]] = None, *, manual: 
             raise RuntimeError(f"Leave {context.mode} mode first ({exc})")
     found = scan(context)
     if found is None:
-        raise RuntimeError("Connect and pick a city model first (Open tab)")
+        raise RuntimeError("Connect and pick a city model first (Open > Database)")
     only = None if objectids is None else set(objectids)
     todo = [c for c in changes.pending(found[1]) if only is None or c.objectid in only]
     if not todo:
@@ -450,7 +450,7 @@ class CGML3_OT_db_commit(bpy.types.Operator):
     def invoke(self, context, event):
         found = scan(context)
         if found is None:
-            self.report({'ERROR'}, "Connect and pick a city model first (Open tab)")
+            self.report({'ERROR'}, "Connect and pick a city model first (Open > Database)")
             return {'CANCELLED'}
         ids = self._ids(context)
         todo = [c for c in changes.pending(found[1]) if ids is None or c.objectid in ids]
@@ -514,7 +514,7 @@ class CGML3_OT_db_keep(bpy.types.Operator):
             return {'CANCELLED'}
         track(context.scene, found[0], remove=gone)
         remove_shells(context.scene, gone)
-        self.report({'INFO'}, f"{len(gone)} feature(s) stay in the database (load them again in 3DCityDB Browse)")
+        self.report({'INFO'}, f"{len(gone)} feature(s) stay in the database (load them again in Open > Database)")
         return {'FINISHED'}
 
 
@@ -535,7 +535,7 @@ class CGML3_OT_db_resolve(bpy.types.Operator):
             return {'CANCELLED'}
         ids = entry["ids"]
         if len(ids) > 1:
-            self.report({'ERROR'}, f"{len(ids)} active versions in the database: use Advanced Write (replace same IDs)")
+            self.report({'ERROR'}, f"{len(ids)} active versions in the database: use Save > Database > Advanced > Overwrite by ID")
             return {'CANCELLED'}
         root = export_scope.top_level_feature_objects(context.scene).get(self.objectid)
         if ids:  # the database row becomes the base; no fingerprint -> "changed"

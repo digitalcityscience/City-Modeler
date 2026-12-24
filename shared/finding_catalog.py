@@ -1,6 +1,6 @@
 """What a geometry finding or a refused repair means and what fixes it, from ``finding_catalog.json``. No bpy.
 
-The Edit > Geometry Findings panel, the repair buttons and ``agent_api`` read it, so a user (or an agent) gets the
+The Check tab, the repair buttons and ``agent_api`` read it, so a user (or an agent) gets the
 same explanation for every code without knowing which of the buttons applies. Add a code there, not here.
 
 Version 2 makes it the geometry error knowledge base: repair procedures with a status (only ``verified`` is an

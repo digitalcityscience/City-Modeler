@@ -1,6 +1,6 @@
 {
   "schema": "city-modeler-finding-catalog/2",
-  "about": "What each geometry finding means, where it usually comes from, and what repairs it. 'repair' is an agent_api.repair code (the wrench button in Edit > Geometry Findings, or Repair All); 'manual' is what to do in Blender when no button does it. Errors: what a refused repair or export means. Read by shared/finding_catalog.py.",
+  "about": "What each geometry finding means, where it usually comes from, and what repairs it. 'repair' is an agent_api.repair code (the Fix button in the Check tab, or Check > Repairs); 'manual' is what to do in Blender when no button does it. Errors: what a refused repair or export means. Read by shared/finding_catalog.py.",
   "lifecycle": {
     "statuses": ["candidate", "investigating", "verified", "rejected", "deprecated", "unsafe"],
     "rules": [
@@ -20,7 +20,7 @@
       "means": "A corner of the polygon is more than 1 cm off the polygon's plane.",
       "cause": "Source data rounded per corner, or a roof/wall drawn through corners at different heights.",
       "repair": "GE_P_NON_PLANAR",
-      "button": "Flatten (wrench) / Repair All",
+      "button": "Fix Planarity",
       "manual": "Bent more than 5 cm: Redraw Broken Faces draws it again as planar pieces. By hand: select the face, Mesh > Clean Up > Split Non-Planar Faces.",
       "kb_id": "KB-F-001",
       "validator": "both",
@@ -62,7 +62,7 @@
       "means": "Some edges of the shell are used by one polygon only: the solid has a hole.",
       "cause": "A missing surface (roof part, ground, under a balcony), corners a few mm apart, or a corner lying inside a neighbour's edge (T-junction).",
       "repair": "GE_S_NOT_CLOSED_FILL",
-      "button": "Close Open Shell / Repair All",
+      "button": "Close Open Shell",
       "manual": "If it stays open: the rest are edges used twice in one direction (overlapping or flipped polygons). Select the open edges (show the finding), delete the overlapping face, Flip the reversed one, then Close Open Shell.",
       "kb_id": "KB-F-003",
       "validator": "both",
@@ -122,7 +122,7 @@
       "means": "One wall/roof surface holds polygons that point in different directions.",
       "cause": "Source data grouped several roof or wall faces under one surface id.",
       "repair": "SE_BS_UNFRAGMENTED",
-      "button": "Split Bent Surfaces / Repair All",
+      "button": "Split Bent Surfaces (unsafe)",
       "manual": null,
       "kb_id": "KB-F-006",
       "validator": "CityDoctor",
@@ -400,7 +400,7 @@
     "GE_P_NON_PLANAR": {
       "kb_id": "KB-R-001",
       "title": "Flatten non-planar polygons",
-      "operator": "agent_api.repair(building_id, 'GE_P_NON_PLANAR'); button Flatten (wrench)",
+      "operator": "agent_api.repair(building_id, 'GE_P_NON_PLANAR'); button Fix Planarity",
       "changes_geometry": true,
       "changes_semantics": false,
       "may_modify": ["WallSurface", "RoofSurface", "GroundSurface", "OuterCeilingSurface", "OuterFloorSurface", "ClosureSurface", "Window", "Door"],

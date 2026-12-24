@@ -1,12 +1,13 @@
-"""B24: CityGML build row in the 3D view's tool-settings row, LoD order, target-aware.
+"""B24: CityGML build row in the 3D view's tool-settings row, target-aware.
 
 - the row is prepended to VIEW3D_HT_tool_header (Object + Edit Mode only)
-- Object Mode: LoD1 New Building / From Footprint, LoD2 Roof, LoD3 Edit Facade,
-  Window, Door, Stamp, Balcony, Chimney; Edit Mode: Done, Window, Door, Stamp,
-  Balcony, Chimney (B28), Assign Surface Class (no Object-Mode steps)
-- a step is enabled only when its target is selected: Roof <- a building, Balcony
-  <- a wall / door / window face, Chimney <- a roof face (both in Edit Facade, B28), Window / Door <- one wall face in
-  Edit Mode; tooltip says what is missing; a disabled step refuses to start
+- Object Mode: New Building, From Footprint | Roof | Edit Facade, Window, Door, Balcony,
+  Chimney | Copy; Edit Mode: Done | the four tools, each with its type arrow | Paste |
+  Face Wall, Auto; separators between the groups, no LoD labels
+- Object Mode, a building active: Window / Door / Balcony / Chimney enter Edit Facade and
+  start that tool in one click
+- in Edit Mode a step is enabled only when its target is selected: Balcony <- a wall /
+  door / window face, Chimney <- a roof face (B28), Window / Door <- one wall face; tooltip says what is missing; a disabled step refuses to start
 - Edit Facade leaves no CityGML tool active (select tool until a face is picked)
 - "2 · Edit" no longer holds Create / Edit Facade / Done (they live in the row)
 - modal hints (preview picking, balcony/chimney placing) go to the status bar,
@@ -52,6 +53,12 @@ class Rec:
     def row(self, *a, **k):
         return Rec(self.out, self)
 
+    def separator(self, *a, **k):
+        self.out.append(("sep", "|", True, False, ""))
+
+    def prop(self, data, name, **k):
+        self.out.append(("prop", name, self._on(), False, ""))
+
     def label(self, text="", **k):
         self.out.append(("label", text, self._on(), False, ""))
 
@@ -90,6 +97,17 @@ def steps(out):
     return {(e[4] or e[1]): e[2] for e in out if e[0] == "op"}
 
 
+def groups(out):
+    """The row's controls, split at its separators."""
+    res = [[]]
+    for e in out:
+        if e[0] == "sep":
+            res.append([])
+        elif e[0] in ("op", "prop"):
+            res[-1].append(e[4] or e[1])
+    return [g for g in res if g]
+
+
 def panel_ops(wp):
     out = []
     methods = {k: v for k, v in vars(wp.CGML3_PT_Edit).items() if callable(v)}
@@ -126,12 +144,13 @@ def main():
             bpy.data.objects.remove(o)
 
         out = row(tools)
-        order = [e[4] or e[1] for e in out if e[0] == "op"]
-        check("object row in LoD order",
-              order == ["cgml.building_new", "cgml.building_from_footprint", "roof", "cgml.facade_edit_start",
-                        "window", "door", "balcony", "chimney", "stamp"], str(order))  # B71: Copy last
+        order = groups(out)
+        check("object row: groups in order",
+              order == [["cgml.building_new", "cgml.building_from_footprint"], ["roof"],
+                        ["cgml.facade_edit_start", "window", "door", "balcony", "chimney"],
+                        ["stamp"]], str(order))  # B71: Copy last
         labels = [e[1] for e in out if e[0] == "label"]
-        check("LoD1 / LoD2 / LoD3 labels", labels[1:] == ["LoD1", "LoD2", "LoD3"], str(labels))
+        check("no LoD labels, only the title", labels == ["City Modeler"], str(labels))
         st = steps(out)
         # B33: Edit Facade / From Footprint are gated by step_reason too
         check("nothing selected: only New Building can start",
@@ -139,32 +158,43 @@ def main():
               and not bpy.ops.cgml.facade_edit_start.poll(), str(st))
         check("tooltip says what is missing",
               "Now: Select a building" in tools.CGML_OT_tool_pick.description(
-                  bpy.context, type("P", (), {"key": "roof"})()))
+                  bpy.context, type("P", (), {"key": "roof"})())
+              and all("Now: Select a building" in tools.CGML_OT_tool_pick.description(
+                  bpy.context, type("P", (), {"key": k})()) for k in tools.GALLERIES))
         res = bpy.ops.cgml.tool_pick(key="window")
         check("disabled step refuses to start", res == {'CANCELLED'})
 
         bpy.ops.cgml.building_new(points=footprint())
         building = bpy.context.active_object
         st = steps(row(tools))
-        check("building selected: Roof + Edit Facade enabled; Window/Balcony/Chimney not",
-              st["roof"] and st["cgml.facade_edit_start"] and not st["window"] and not st["balcony"]
-              and not st["chimney"], str(st))
-        check("LoD1 ticked for a LoD1 building",
-              any(e[0] == "label" and e[1] == "LoD1" for e in row(tools)))
+        check("building selected: Roof, Edit Facade and the four tools enabled",
+              all(st[k] for k in ("roof", "cgml.facade_edit_start", *tools.GALLERIES)), str(st))
 
         kids = {str(o.get("cgml3_feature")): o for o in building.children_recursive}
-        # B28: Balcony / Chimney work on a face picked in Edit Facade, not on an Object-Mode selection
-        activate(kids["WallSurface"])
+        for key in tools.GALLERIES:  # one click: Edit Facade + the tool, also from a wall of the building
+            activate(kids["WallSurface"] if key == "balcony" else building)
+            res = bpy.ops.cgml.tool_pick(key=key)
+            check(f"Object Mode {key}: one click enters Edit Facade with the tool active",
+                  res == {'FINISHED'} and bpy.context.mode == 'EDIT_MESH'
+                  and tools.tool_active(bpy.context, tools.TOOL_IDS[key]))
+            check(f"{key}: next step is a face", "face" in tools.step_reason(bpy.context, key),
+                  tools.step_reason(bpy.context, key))
+            bpy.ops.object.mode_set(mode='OBJECT')
+        mesh = bpy.data.meshes.new("road")
+        road = bpy.data.objects.new("road", mesh)
+        road["cgml3_feature"] = "Road"
+        bpy.context.collection.objects.link(road)
+        activate(road)
         st = steps(row(tools))
-        check("Object Mode wall: Balcony waits for Edit Facade", not st["balcony"] and not st["chimney"]
-              and tools.step_reason(bpy.context, "balcony").startswith("Edit Facade"), str(st))
+        check("a road: the four building tools stay off", not any(st[k] for k in tools.GALLERIES), str(st))
+        bpy.data.objects.remove(road)
+        activate(kids["WallSurface"])
 
         panel = panel_ops(wp)
         pops = [e[1] for e in panel if e[0] == "op"]
         check("2 · Edit: no Create / Edit Facade (moved to the row)",
               not {"cgml.building_new", "cgml.building_from_footprint", "cgml.facade_edit_start"} & set(pops),
               str(pops))
-        check("2 · Edit points at the row", any(e[0] == "label" and "City Modeler row" in e[1] for e in panel))
 
         activate(building)
         bpy.ops.wm.tool_set_by_id(name="cgml.window_tool")  # leftover tool from before
@@ -173,11 +203,12 @@ def main():
         check("Edit Facade: Edit Mode, select tool (no CityGML tool yet)",
               bpy.context.mode == 'EDIT_MESH' and tools.tool_active(bpy.context, "builtin.select_box"))
         out = row(tools)
-        order = [e[4] or e[1] for e in out if e[0] == "op"]
-        check("edit row: Done, Window, Door, Balcony, Chimney (B98: each with its type dropdown), Face Wall (B68), Paste (B71); B96: surface is in the right panel",
-              order == ["object.mode_set", "window", "CGML_PT_window_gallery", "door", "CGML_PT_door_gallery",
-                        "balcony", "CGML_PT_balcony_gallery", "chimney", "CGML_PT_chimney_gallery",
-                        "cgml.face_wall", "stamp"], str(order))
+        order = groups(out)
+        check("edit row: Done | the four tools (B98: each with its type dropdown) | Paste (B71) | Face Wall, Auto (B68); B96: surface is in the right panel",
+              order == [["object.mode_set"],
+                        ["window", "CGML_PT_window_gallery", "door", "CGML_PT_door_gallery",
+                         "balcony", "CGML_PT_balcony_gallery", "chimney", "CGML_PT_chimney_gallery"],
+                        ["stamp"], ["cgml.face_wall", "cgml_face_wall_auto"]], str(order))
         st = steps(out)
         check("no face selected: Window/Door off", not st["window"] and not st["door"], str(st))
         check("why: select one wall face", tools.step_reason(bpy.context, "window") == "Select one wall face")

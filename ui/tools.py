@@ -430,6 +430,8 @@ class StampToolEdit(CityGMLTool):
 class StampToolObject(StampToolEdit):
     bl_context_mode = 'OBJECT'
     bl_label = "Copy"  # B71: Object Mode copies, Edit Facade pastes
+    bl_description = ("Copy the selected window, door, balcony or chimney. Paste is in Edit Facade, in the City Modeler "
+                      "row above the viewport")
     bl_keymap = SELECT_KEYMAP
 
 
@@ -543,9 +545,9 @@ TOOLS = (
 
 # --- CityGML build row (B24) ------------------------------------------------------
 # Blender appends add-on tools to the bottom of the toolbar, where they scroll away.
-# The build steps sit in the tool-settings row instead, in LoD order, as labelled
-# buttons. A step is enabled only when its target is selected (a wall face for a
-# window, a roof for a chimney ...); its tooltip says what is missing.
+# The build steps sit in the tool-settings row instead, as labelled buttons. A step is
+# enabled only when its target is selected (Object Mode: a building; Edit Facade: a wall
+# face for a window, a roof for a chimney ...); its tooltip says what is missing.
 TOOL_IDS = {"roof": "cgml.roof_tool", "window": "cgml.window_tool", "door": "cgml.door_tool",
             "stamp": "cgml.stamp_tool", "balcony": "cgml.balcony_tool", "chimney": "cgml.chimney_tool",
             "surface": "cgml.surface_brush_tool"}
@@ -574,8 +576,10 @@ def step_reason(context, key):
     mode = context.mode
     if key == "surface":
         return "" if mode == 'EDIT_MESH' and obj is not None and obj.type == 'MESH' else "Edit Facade first"
+    if key in GALLERIES and mode == 'OBJECT':  # one click enters Edit Facade and starts the tool
+        return step_reason(context, "edit_facade") if building_root(obj) is not None else "Select a building"
     if key in ("window", "door"):
-        return _wall_face_reason(obj) if mode == 'EDIT_MESH' else "Edit Facade, then select one wall face"
+        return _wall_face_reason(obj)
     if key == "stamp":  # B71: Copy in Object Mode, Paste in Edit Facade
         src = _copied(context)
         if mode == 'OBJECT':
@@ -590,9 +594,6 @@ def step_reason(context, key):
             return selected_face_placement(context, 'ROOF' if _kind(src) == "chimney" else 'WALL')[1]
         return _wall_face_reason(obj)
     if key in ("balcony", "chimney"):  # B28: on the face selected in Edit Facade
-        what = "a wall, door or window face" if key == "balcony" else "a roof face"
-        if mode != 'EDIT_MESH':
-            return f"Edit Facade, then select {what}"
         from ..ops.installation_authoring import selected_face_placement
         _cand, reason = selected_face_placement(context, 'WALL' if key == "balcony" else 'ROOF')
         return reason
@@ -645,6 +646,12 @@ class CGML_OT_tool_pick(bpy.types.Operator):
         obj = context.active_object
         if self.key == "stamp" and context.mode == 'OBJECT' and bpy.ops.cgml.set_semantic_stamp_source.poll():
             bpy.ops.cgml.set_semantic_stamp_source()
+        if self.key in GALLERIES and context.mode == 'OBJECT':
+            bpy.ops.cgml.facade_edit_start('EXEC_DEFAULT', True)  # True: its own undo step, as its button
+            if context.mode != 'EDIT_MESH':
+                return {'CANCELLED'}
+            face = "roof" if self.key == "chimney" else "wall"
+            self.report({'INFO'}, f"Select a {face} face, then drag on it")
         bpy.ops.wm.tool_set_by_id(name=TOOL_IDS[self.key])
         if self.key in ("window", "door", "stamp", "balcony"):  # B71: not the chimney (roof)
             facade_view.auto_face(context)  # B68: the face already selected turns to you
@@ -847,56 +854,50 @@ def draw_installation_settings(key, context, layout, tool):
         layout.label(text=text, icon='MOUSE_LMB')
 
 
-def _lod_label(layout, n, lod):
-    layout.label(text=f"LoD{n}", icon='CHECKMARK' if lod >= n else 'BLANK1')
-
-
 def draw_build_row(self, context):
     """Prepended to the 3D view's tool-settings row (Object and Edit Mode)."""
     if context.mode not in ('OBJECT', 'EDIT_MESH'):
         return
-    from ..ops.installation_authoring import building_root
-    from ..shared.lod_helpers import top_level_lods
-    root = building_root(context.active_object)
-    lod = max(top_level_lods(root) or [0]) if root is not None else -1
-    edit = context.mode == 'EDIT_MESH'
     layout = self.layout
     row = layout.row(align=False)
     row.label(text="City Modeler", icon='HOME')
+    row.separator()
 
-    if edit:  # Edit Mode: only its steps, so the active tool's settings keep their room
-        _lod_label(row, 3, lod)
-        grp = row.row(align=True)
-        grp.operator("object.mode_set", text="Done", icon='CHECKMARK').mode = 'OBJECT'
-        for key in ("window", "door", "balcony", "chimney"):  # B70: all tools, one way
+    if context.mode == 'EDIT_MESH':  # only its steps, so the active tool's settings keep their room
+        row.operator("object.mode_set", text="Done", icon='CHECKMARK').mode = 'OBJECT'
+        row.separator()
+        for key in GALLERIES:  # B70: all tools, one way
+            grp = row.row(align=True)  # the arrow reads as this button's menu
             _step_button(grp, context, key)
             grp.popover(panel=GALLERIES[key].bl_idname, text="", icon='DOWNARROW_HLT')  # B98: type first, with search
-        face = row.row(align=True)  # B96: Assign Surface Class is in the right panel (Edit tab)  # B68: draw at 90°; Shift+F does the same
+        row.separator()
+        _step_button(row, context, "stamp", "Paste")  # B71: what Copy remembered
+        row.separator()
+        face = row.row(align=True)  # B68: draw at 90°; Shift+F does the same
         face.operator(facade_view.CGML_OT_face_wall.bl_idname, icon='AXIS_FRONT', depress=facade_view.is_facing())
         auto = face.row(align=True)
         auto.active = not facade_view.corner_balcony(context)  # B92: grey: Auto skips a corner balcony
         auto.prop(context.window_manager, "cgml_face_wall_auto", text="Auto")
-        _step_button(row, context, "stamp", "Paste")  # B71: last, what Copy remembered
         layout.separator()
         return
 
-    _lod_label(row, 1, lod)
     grp = row.row(align=True)
     grp.operator_context = 'INVOKE_REGION_WIN'  # B27: draw in the viewport, not in the header
     _op_button(grp, context, "new_building", "cgml.building_new")
     _op_button(grp, context, "from_footprint", "cgml.building_from_footprint")
 
-    _lod_label(row, 2, lod)
+    row.separator()
     if step_reason(context, "roof"):
         _step_button(row, context, "roof")  # grey, the tooltip says what is missing
     else:  # B26: a gallery straight on the selected building
         row.popover(panel=CGML_PT_roof_gallery.bl_idname, text="Roof")
 
-    _lod_label(row, 3, lod)
+    row.separator()
     grp = row.row(align=True)
     _op_button(grp, context, "edit_facade", "cgml.facade_edit_start")
-    for key in ("window", "door", "balcony", "chimney"):
+    for key in GALLERIES:
         _step_button(grp, context, key)
+    row.separator()
     _step_button(row, context, "stamp", "Copy")  # B71: the selected window / door / balcony / chimney
     layout.separator()
 

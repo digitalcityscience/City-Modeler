@@ -16,6 +16,7 @@ from bpy.types import Operator, Panel
 
 from ..shared import codelists
 from . import attribute_card as card
+from .header_panel import has_city_objects
 
 MODES = (('FUNCTION', "Function", "One colour per function code"),
          ('YEAR', "Year built", "Old (blue) to new (red); grey = unknown"),
@@ -153,7 +154,12 @@ class CGML3_PT_ThemeView(Panel):
     bl_region_type = 'UI'
     bl_category = "Tool"
     bl_parent_id = "CGML3_PT_Edit"
+    bl_order = 6  # after Surface Classes
     bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return has_city_objects(context)
 
     def draw(self, context):
         layout = self.layout

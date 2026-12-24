@@ -556,7 +556,7 @@ def resolve_target(
         raise db_errors.CityDBError(db_errors.OTHER, f"Invalid port: {port}") from None
     if not server.host or not (database or "").strip():
         raise db_errors.CityDBError(
-            db_errors.OTHER, "No 3DCityDB target - pick a city model in the 3DCityDB panel")
+            db_errors.OTHER, "No 3DCityDB target - pick a city model in Open > Database > Connection")
     target = CityDBTarget(server, database.strip(), (schema or "").strip() or DEFAULT_SCHEMA)
     password, _ = credentials.lookup(server.key)
     if verify and client.available():
@@ -568,7 +568,7 @@ def resolve_target(
 def describe_error(exc: db_errors.CityDBError) -> str:
     """Operator report text, with the fix when the password is the problem."""
     if exc.needs_password:
-        return f"{exc.message} - set it in the 3DCityDB panel (Password)"
+        return f"{exc.message} - set it in Open > Database > Connection (Password)"
     return exc.message
 
 

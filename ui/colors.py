@@ -11,9 +11,6 @@ Blender buttons have only two colours besides grey: highlighted (blue, the
 - grey: selection, view and checks
 """
 
-LEGEND = "Blue: add · Red: remove · Grey: view"
-
-
 def add(layout, idname, **kw):
     """A blue button."""
     return layout.operator(idname, depress=True, **kw)

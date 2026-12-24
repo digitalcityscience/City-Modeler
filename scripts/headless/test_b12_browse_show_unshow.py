@@ -55,6 +55,8 @@ class Recorder:
     def separator(self, *a, **kw):
         pass
 
+    prop = separator
+
 
 def roots():
     return [o for o in bpy.data.objects if o.get("cgml3_feature_id")]
@@ -91,7 +93,7 @@ def main():
     print("\n[B12] --- C: Show / Unshow ---")
     check({'S', 'RET', 'U'} <= getattr(bm.CGML3_OT_browse_pick, "SHOW_KEYS", set()), "pick mode keys S / Enter / U")
     hint = getattr(bm, "PICK_HINT", "")
-    check(all(t in hint for t in ("S / Enter Show", "U Unshow", "right-click", "Picking button")), "header lists the keys", hint)
+    check(all(t in hint for t in ("S / Enter Load", "U Unload", "right-click", "Picking button")), "header lists the keys", hint)
     src = inspect.getsource(bm.CGML3_OT_browse_pick.modal)
     check("'ESC'" not in src, "B73: Esc does not stop picking (a tool's Esc turned it off)")
     menu_funcs = bpy.types.VIEW3D_MT_object_context_menu._dyn_ui_initialize()
@@ -101,10 +103,11 @@ def main():
     bm.set_selection(s, [s.id_to_index[gid]])
     ops = []
     bm.draw_context_menu(type("M", (), {"layout": Recorder(ops)})(), bpy.context)
-    check(ops[:2] == ["cgml3.browse_load", "cgml3.browse_unload"], "menu offers Show and Unshow", str(ops))
+    check(ops[:2] == ["cgml3.browse_load", "cgml3.browse_unload"], "menu offers Load and Unload", str(ops))
     ops = []
+    bpy.context.window_manager.cgml_open_source = 'FILE'
     bpy.types.CGML3_PT_Main.draw(type("Pn", (), {"layout": Recorder(ops)})(), bpy.context)
-    check("cgml3.browse_load" in ops and "cgml3.browse_unload" in ops, "1 · Open shows Show / Unshow", str(ops))
+    check("cgml3.browse_load" in ops and "cgml3.browse_unload" in ops, "Open > File shows Load / Unload", str(ops))
 
     res = bm.run_show(True)  # = S key
     check(res == {'FINISHED'} and [o.get("cgml3_feature_id") for o in roots()] == [gid], "S shows the picked building",

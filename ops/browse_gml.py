@@ -905,9 +905,9 @@ def _refresh_loaded(session: BrowseSession) -> None:
 
 
 def shown_targets(context, session: BrowseSession) -> Set[int]:
-    """Shown features to Unshow: picked boxes plus buildings selected in the viewport.
+    """Loaded features to Unload: picked boxes plus buildings selected in the viewport.
 
-    After Show the box is hidden, so the user selects the real building (any
+    After Load the box is hidden, so the user selects the real building (any
     surface of it); its root carries the feature id.
     """
     out = set(session.selected)
@@ -1088,12 +1088,12 @@ def load_features(context, session: BrowseSession, indices: Iterable[int], mode:
     return level, f"{message} · {bytes_read / 1024:.0f} KB read" if bytes_read else message
 
 
-# --------------------------------------------------------------------------- show / unshow
+# --------------------------------------------------------------------------- load / unload from the viewport
 # B12: one gesture for file and DB previews; the existing Load/Unload operators do the work.
 SHOW_OPS = {"file": ("cgml3.browse_load", "cgml3.browse_unload"),
             "citydb": ("cgml3.db_browse_load", "cgml3.db_browse_unload")}
 PICK_HINT = ("Pick: click an outline · Shift+click add/remove · drag or B box select · "
-             "F focus · S / Enter Show · U Unshow · right-click menu · Picking button (Open tab) stops it")
+             "F focus · S / Enter Load · U Unload · right-click menu · Picking button (Open tab) stops it")
 
 
 def picked_session() -> Optional[BrowseSession]:
@@ -1121,16 +1121,16 @@ def run_show(show: bool = True, mode: str = 'HIGHEST'):
 
 
 def confirm_unshow(op, context, event):
-    """Unshow deletes the real geometry and edits on it, and undo does not bring it back."""
+    """Unload deletes the real geometry and edits on it, and undo does not bring it back."""
     if bpy.app.background:
         return op.execute(context)
     return context.window_manager.invoke_confirm(
-        op, event, title="Unshow", confirm_text="Unshow", icon='WARNING',
-        message="Deletes the shown buildings and any edits on them (no undo). Save first to keep edits.")
+        op, event, title="Unload", confirm_text="Unload", icon='WARNING',
+        message="Removes the loaded buildings and any edits on them (no undo). Save first to keep edits.")
 
 
 def draw_context_menu(self, context):
-    """Viewport right-click menu: Show / Unshow while a preview is open."""
+    """Viewport right-click menu: Load / Unload while a preview is open."""
     s = picked_session()
     ids = show_op_ids(s)
     if ids is None:
@@ -1140,8 +1140,8 @@ def draw_context_menu(self, context):
     n = len(s.selected - s.loaded)
     row = layout.row()
     row.enabled = n > 0
-    row.operator(ids[0], text=f"Show Picked Buildings ({n})", icon='HIDE_OFF').mode = 'HIGHEST'
-    layout.operator(ids[1], text="Unshow (back to outline)", icon='HIDE_ON')
+    row.operator(ids[0], text=f"Load {n} Picked", icon='IMPORT').mode = 'HIGHEST'
+    layout.operator(ids[1], text="Unload (back to outline)", icon='PANEL_CLOSE')
     layout.operator("cgml3.browse_frame_picked", icon='ZOOM_SELECTED')
 
 
@@ -1172,14 +1172,14 @@ def frame_picked(context, session) -> int:
 def _session_or_report(op, context) -> Optional[BrowseSession]:
     s = active_session(context)
     if s is None:
-        op.report({'ERROR'}, "No file is being browsed (File > Import > CityGML, Browse first)")
+        op.report({'ERROR'}, "No file preview is open (Open > File > Pick Buildings from File)")
     return s
 
 
 class CGML3_OT_browse_gml_file(bpy.types.Operator):
-    """Preview the file: one flat outline per building on the ground; Show only the buildings you pick"""
+    """Show one flat outline per building of a CityGML or CityJSON file, then load only the buildings you pick"""
     bl_idname = "cgml3.browse_gml_file"
-    bl_label = "Preview CityGML (outlines first)"
+    bl_label = "Pick Buildings from File"
     bl_options = {'REGISTER'}
 
     filepath: StringProperty(name="CityGML", subtype='FILE_PATH')
@@ -1222,9 +1222,11 @@ class CGML3_OT_browse_gml_file(bpy.types.Operator):
             return {'CANCELLED'}
         if not session.complete and driver.finished:
             return {'CANCELLED'}
+        # a dropped file: show the preview box, whatever tab or source was open
+        bpy.ops.cgml.goto_tab(tab='OPEN', source='FILE')
         # CityJSON: the sniff's count and LoDs are a token scan; the index reports the real ones when done
-        self.report({'INFO'}, f"Browsing {summary.format} {os.path.basename(path)}" if session.cityjson
-                    else f"Browsing {summary.label()}")
+        self.report({'INFO'}, f"Preview of {summary.format} {os.path.basename(path)}" if session.cityjson
+                    else f"Preview of {summary.label()}")
         return {'FINISHED'}
 
 
@@ -1264,9 +1266,9 @@ class CGML3_OT_browse_select(bpy.types.Operator):
 
 
 class CGML3_OT_browse_load(bpy.types.Operator):
-    """Show the real geometry of the picked outlines (only their bytes are read from the file)"""
+    """Load the real geometry of the picked outlines (only their bytes are read from the file)"""
     bl_idname = "cgml3.browse_load"
-    bl_label = "Show"
+    bl_label = "Load Picked"
     bl_options = {'REGISTER', 'UNDO'}
 
     mode: EnumProperty(name="LoD", items=[
@@ -1281,10 +1283,10 @@ class CGML3_OT_browse_load(bpy.types.Operator):
     @classmethod
     def description(cls, context, props):
         if props.lod:
-            return f"Show the picked buildings in LoD {props.lod}; buildings without it are skipped and counted"
+            return f"Load the picked buildings in LoD {props.lod}; buildings without it are skipped and counted"
         if props.mode == 'HIGHEST':
-            return "Show the picked buildings in their highest LoD (only their bytes are read)"
-        return "Show the picked buildings in LoD2 (only their bytes are read)"
+            return "Load the picked buildings in their highest LoD (only their bytes are read)"
+        return "Load the picked buildings in LoD2 (only their bytes are read)"
 
     def execute(self, context):
         s = _session_or_report(self, context)
@@ -1307,12 +1309,12 @@ class CGML3_OT_browse_load(bpy.types.Operator):
 
 
 class CGML3_OT_browse_unload(bpy.types.Operator):
-    """Unshow: delete the real geometry of the picked (or selected) buildings and show their outlines again"""
+    """Unload: delete the real geometry of the picked (or selected) buildings and show their outlines again"""
     bl_idname = "cgml3.browse_unload"
-    bl_label = "Unshow"
+    bl_label = "Unload"
     bl_options = {'REGISTER', 'UNDO'}
 
-    all: BoolProperty(name="All", description="Unshow every shown building of this file", default=False)
+    all: BoolProperty(name="All", description="Unload every loaded building of this file", default=False)
 
     def invoke(self, context, event):
         return confirm_unshow(self, context, event)
@@ -1323,17 +1325,17 @@ class CGML3_OT_browse_unload(bpy.types.Operator):
             return {'CANCELLED'}
         targets = set(s.loaded) if self.all else shown_targets(context, s)
         if not targets:
-            self.report({'WARNING'}, "Select a shown building (or pick its outline) to unshow it")
+            self.report({'WARNING'}, "Select a loaded building (or pick its outline) to unload it")
             return {'CANCELLED'}
         n = unload_features(s, targets)
-        self.report({'INFO'}, f"Unshown {len(targets)} building(s), {n} objects removed; outlines are back")
+        self.report({'INFO'}, f"Unloaded {len(targets)} building(s), {n} objects removed; outlines are back")
         return {'FINISHED'}
 
 
 class CGML3_OT_browse_close(bpy.types.Operator):
-    """Close the outline preview of this file (shown buildings stay)"""
+    """Close the outline preview of this file (loaded buildings stay)"""
     bl_idname = "cgml3.browse_close"
-    bl_label = "Close Browse"
+    bl_label = "Close Preview"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -1347,9 +1349,9 @@ class CGML3_OT_browse_close(bpy.types.Operator):
 
 
 class CGML3_OT_browse_resume(bpy.types.Operator):
-    """Index this preview's file again (from the cache when unchanged)"""
+    """Open this preview's file again to pick more buildings (from the cache when unchanged)"""
     bl_idname = "cgml3.browse_resume"
-    bl_label = "Resume Browsing"
+    bl_label = "Resume Picking"
     bl_options = {'REGISTER'}
 
     def execute(self, context):
@@ -1361,7 +1363,7 @@ class CGML3_OT_browse_resume(bpy.types.Operator):
             objs = proxy_objects("file")
             path = objs[0][PROXY_PATH_PROP] if objs else None
         if not path:
-            self.report({'ERROR'}, "No CityGML index preview in this file")
+            self.report({'ERROR'}, "This scene has no file preview")
             return {'CANCELLED'}
         return bpy.ops.cgml3.browse_gml_file(filepath=path)
 
@@ -1419,7 +1421,7 @@ class CGML3_OT_browse_pick(bpy.types.Operator):
             CGML3_OT_browse_pick.running = False  # second press stops it
             return {'CANCELLED'}
         if not _sessions:
-            self.report({'ERROR'}, "No file is being browsed")
+            self.report({'ERROR'}, "No preview is open")
             return {'CANCELLED'}
         self._press = None
         self._rect_mode = False

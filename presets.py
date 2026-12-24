@@ -231,26 +231,34 @@ class CGML3_PT_Presets(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Tool"
-    bl_parent_id = "CGML3_PT_Tools"
+    bl_parent_id = "VCS3DCITYDB_PT_header"
+    bl_order = 10  # below the tab's own panels
     bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        from .ui import header_panel
+        return header_panel.on_tab(context, "OPEN") or (
+            header_panel.on_tab(context, "SAVE") and header_panel.has_city_objects(context)
+            and context.window_manager.cgml_save_target == 'FILE')
 
     def draw(self, context):
         layout = self.layout
         scene = context.scene
 
+        layout.label(text="Import and export settings", icon='INFO')
+
         # Load preset
         box = layout.box()
-        box.label(text="Load Preset", icon='IMPORT')
         box.prop(scene, "cgml3_preset_select", text="")
         row = box.row(align=True)
-        row.operator("cgml3.load_preset", text="Load", icon='CHECKMARK')
+        row.operator("cgml3.load_preset", icon='CHECKMARK')
         row.operator("cgml3.delete_preset", text="", icon='TRASH')
 
         # Save preset
         box = layout.box()
-        box.label(text="Save Preset", icon='EXPORT')
         box.prop(scene, "cgml3_preset_name", text="Name")
-        box.operator("cgml3.save_preset", text="Save", icon='FILE_TICK')
+        box.operator("cgml3.save_preset", icon='FILE_TICK')
 
 
 # ---------------- Registration ----------------

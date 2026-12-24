@@ -79,10 +79,21 @@ def test_menu_and_drop(path):
     ids = [o[0] for o in ops]
     check(ids[:1] == ["cgml3.browse_gml_file"], "File > Import: first CityGML entry is the preview", str(ops))
     check("cgml3.import_gml_file" in ids[1:], "File > Import: whole file stays as a second entry", str(ops))
+    check([o[1] for o in ops] == ["City Model (.gml, .city.json): Pick Buildings...",
+                                  "City Model (.gml, .city.json): Whole File..."], "File > Import: the labels name both formats", str(ops))
+    ops = []
+    for f in [f for f in bpy.types.TOPBAR_MT_file_export._dyn_ui_initialize() if f.__module__ == addon]:
+        f(type("M", (), {"layout": Recorder(ops)})(), bpy.context)
+    check(ops == [("cgml3.export_gml_file", "CityGML (.gml)"), ("cgml3.export_cityjson_file", "CityJSON (.city.json)")],
+          "File > Export: CityGML and CityJSON", str(ops))
     check(bpy.types.CGML3_FH_citygml.bl_import_operator == "cgml3.browse_gml_file",
           "drag & drop opens the preview", bpy.types.CGML3_FH_citygml.bl_import_operator)
     # what the file handler runs on a drop: the operator with the dropped path, invoked
+    wm = bpy.context.window_manager
+    wm.cgml_panel_tab, wm.cgml_open_source = 'EDIT', 'DATABASE'
     res = bpy.ops.cgml3.browse_gml_file('INVOKE_DEFAULT', filepath=path, use_cache=False)
+    check((wm.cgml_panel_tab, wm.cgml_open_source) == ('OPEN', 'FILE'), "the drop shows Open > File",
+          f"{wm.cgml_panel_tab} {wm.cgml_open_source}")
     s = bm.get_session(path)
     check(res == {'FINISHED'} and s is not None and s.complete, "dropped file is browsed", str(res))
     check(not roots(), "no real building is loaded by the drop", str(len(roots())))

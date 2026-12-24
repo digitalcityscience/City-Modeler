@@ -6,7 +6,7 @@
       "means": "A corner of the polygon is more than 1 cm off the polygon's plane.",
       "cause": "Source data rounded per corner, or a roof/wall drawn through corners at different heights.",
       "repair": "GE_P_NON_PLANAR",
-      "button": "Flatten (wrench) / Repair All",
+      "button": "Fix Planarity",
       "manual": "Bent more than 5 cm: Redraw Broken Faces draws it again as planar pieces. By hand: select the face, Mesh > Clean Up > Split Non-Planar Faces."
     },
     "GE_R_SELF_INTERSECTION": {
@@ -22,7 +22,7 @@
       "means": "Some edges of the shell are used by one polygon only: the solid has a hole.",
       "cause": "A missing surface (roof part, ground, under a balcony), corners a few mm apart, or a corner lying inside a neighbour's edge (T-junction).",
       "repair": "GE_S_NOT_CLOSED_FILL",
-      "button": "Close Open Shell / Repair All",
+      "button": "Close Open Shell",
       "manual": "If it stays open: the rest are edges used twice in one direction (overlapping or flipped polygons). Select the open edges (show the finding), delete the overlapping face, Flip the reversed one, then Close Open Shell."
     },
     "CGML_SHELL_OPEN": {
@@ -46,7 +46,7 @@
       "means": "One wall/roof surface holds polygons that point in different directions.",
       "cause": "Source data grouped several roof or wall faces under one surface id.",
       "repair": "SE_BS_UNFRAGMENTED",
-      "button": "Split Bent Surfaces / Repair All",
+      "button": "Split Bent Surfaces (unsafe)",
       "manual": null
     },
     "GE_S_SELF_INTERSECTION": {

@@ -2,7 +2,7 @@ r"""B89: the City Modeler panels live in the "Tool" category, so Blender shows t
 editor's Tool tab (and in the sidebar's Tool tab); they must work with a Properties area as context.
 
 - every panel of the add-on that sits in a 3D-view sidebar is in the "Tool" category; none is left
-  in a "CityGML" tab; the top-level order is still status, Open, Edit, Save, More Tools
+  in a "CityGML" tab; the top-level order is status, Open, Edit, Check, Save, Presets
 - with the Properties editor as context (area PROPERTIES, no region_data), in the states empty
   scene / building / wall / window / installation / Edit Mode / plain mesh: every panel polls and
   draws without an error
@@ -56,7 +56,7 @@ def panels(addon):
 
 
 def draw_all(state, addon):
-    for tab in ("OPEN", "EDIT", "SAVE"):  # B96: a step panel draws only on its tab
+    for tab in ("OPEN", "EDIT", "CHECK", "SAVE"):  # B96: a step panel draws only on its tab
         bpy.context.window_manager.cgml_panel_tab = tab
         _draw_tab(f"{state}/{tab}", addon)
     bpy.context.window_manager.cgml_panel_tab = "OPEN"
@@ -69,8 +69,8 @@ def _draw_tab(state, addon):
                 for method in ("draw_header", "draw"):
                     if hasattr(cls, method):
                         fake = type("P", (), {"layout": Recorder(), "bl_label": cls.bl_label})()
-                        for name in dir(cls):  # helper methods of the panel class
-                            if name.startswith("_draw") and callable(getattr(cls, name)):
+                        for name in dir(cls):  # helper methods and constants of the panel class
+                            if name.isupper() or (name.startswith("_draw") and callable(getattr(cls, name))):
                                 setattr(type(fake), name, getattr(cls, name))
                         getattr(cls, method)(fake, bpy.context)
             problem = ""
@@ -95,13 +95,13 @@ def main():
     cats = {getattr(c, "bl_category", "") for c in ours}
     check('every one is in the "Tool" category', cats == {"Tool"}, str(cats))
     roots = [c.bl_idname for c in ours if not getattr(c, "bl_parent_id", "")]
-    check("B90: one top-level panel, the header-less status strip (it stays above Blender's own panels)",
-          roots == ["VCS3DCITYDB_PT_header"] and 'HIDE_HEADER' in bpy.types.VCS3DCITYDB_PT_header.bl_options, str(roots))
+    check("B90: one top-level panel, the header-less status strip (it stays above Blender's own panels), "
+          "and the pointer in the N sidebar", sorted(roots) == ["CGML3_PT_SidebarHint", "VCS3DCITYDB_PT_header"] and 'HIDE_HEADER' in bpy.types.VCS3DCITYDB_PT_header.bl_options, str(roots))
     top = sorted((c for c in ours if getattr(c, "bl_parent_id", "") in ("", "VCS3DCITYDB_PT_header")),
                  key=lambda c: getattr(c, "bl_order", 0))
-    labels = [c.bl_label for c in top if c.bl_idname != "CGML3_PT_Reload"]
-    check("order: status, Open, Edit, Save, More Tools",
-          labels == ["CityGML", "Open", "Edit", "Save", "More Tools"], str(labels))
+    labels = [c.bl_label for c in top if c.bl_idname not in ("CGML3_PT_Reload", "CGML3_PT_SidebarHint")]
+    check("order: status, Open, Edit, Check, Save, Presets",
+          labels == ["City Modeler", "Open", "Edit", "Check", "Save", "Presets"], str(labels))
 
     win = bpy.context.window_manager.windows[0]
     area = next((a for a in win.screen.areas if a.type == 'PROPERTIES'), None)
@@ -112,11 +112,12 @@ def main():
     with bpy.context.temp_override(window=win, area=area, region=region):
         check("context is the Properties editor", bpy.context.area.type == 'PROPERTIES'
               and bpy.context.region_data is None)
-        check("B90: the panels show here", bpy.types.VCS3DCITYDB_PT_header.poll(bpy.context))
+        check("B90: the panels show here, the sidebar pointer does not", bpy.types.VCS3DCITYDB_PT_header.poll(
+            bpy.context) and not bpy.types.CGML3_PT_SidebarHint.poll(bpy.context))
         title = Title()
         hp.draw_title(type("P", (), {"layout": title})(), bpy.context)
-        check("B90: the tab starts with the City Modeler title and says what the tool name is",
-              title.labels[:1] == ["City Modeler"] and any("Active tool" in t for t in title.labels), str(title.labels))
+        check("B90: the tab starts with the City Modeler title, one line", title.labels == ["City Modeler"],
+              str(title.labels))
         for o in list(bpy.data.objects):
             bpy.data.objects.remove(o)
         draw_all("empty scene", addon)
@@ -131,8 +132,8 @@ def main():
     with bpy.context.temp_override(window=win, area=view, region=next(r for r in view.regions if r.type == 'UI')):
         title = Title()
         hp.draw_title(type("P", (), {"layout": title})(), bpy.context)
-        check("B90: nothing of it in the 3D view's sidebar (one place only)",
-              not bpy.types.VCS3DCITYDB_PT_header.poll(bpy.context) and not title.labels, str(title.labels))
+        check("B90: the 3D view's sidebar only says where the panels are",
+              bpy.types.CGML3_PT_SidebarHint.poll(bpy.context) and not bpy.types.VCS3DCITYDB_PT_header.poll(bpy.context) and not title.labels, str(title.labels))
     check("B90: the title is hooked into the active-tool panel the Properties editor shows first",
           any(getattr(f, "__name__", "") == "draw_title"
               for f in bpy.types.VIEW3D_PT_active_tool_duplicate.draw._draw_funcs))

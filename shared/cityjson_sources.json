@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "about": "CityJSON web services offered in the CityJSON (URL) panel: an OGC API Features 'items' URL that answers a bbox query with CityJSONFeature pages (header in 'metadata'). Same place/content/provenance groups as tiles3d/catalog.json. place.extent (lon/lat box, optional) is the area the service covers: a point outside it is moved to the source's lon/lat before loading. 'number' is the stored enum value in .blend files: never change or reuse one (1 = Custom). bbox_crs is the CRS of the bbox the service expects.",
+ "about": "CityJSON web services offered in Open > Online > CityJSON: an OGC API Features 'items' URL that answers a bbox query with CityJSONFeature pages (header in 'metadata'). Same place/content/provenance groups as tiles3d/catalog.json. place.extent (lon/lat box, optional) is the area the service covers: a point outside it is moved to the source's lon/lat before loading. 'number' is the stored enum value in .blend files: never change or reuse one (1 = Custom). bbox_crs is the CRS of the bbox the service expects.",
  "sources": [
   {
    "key": "NL_3DBAG",
