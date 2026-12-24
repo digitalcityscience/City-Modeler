@@ -8,7 +8,7 @@ Eliminates duplication between CGML3_OT_ExportGMLFile and CGML3_OT_ExportToDB.
 import datetime
 import bpy
 
-from .object_helpers import children_map
+from . import object_helpers
 
 
 def log_text_to_blender(name_prefix: str, content: str):
@@ -93,18 +93,16 @@ def object_is_viewport_visible(obj, ctx=None) -> bool:
         return True
 
 
-_child_map = None   # {parent: [children]} while a writer runs
-
-
 def children_of(obj):
     """``obj.children`` for writer code: Blender scans every object of the file per call, a running export looks it
     up in the map ``restoring_semantic_merge`` built once (the writers do not add, remove or reparent objects)."""
-    return obj.children if _child_map is None else _child_map.get(obj, ())
+    kids = object_helpers.export_child_map
+    return obj.children if kids is None else kids.get(obj, ())
 
 
 def descendants_of(obj):
     """``obj.children_recursive`` (same order) through ``children_of``."""
-    if _child_map is None:
+    if object_helpers.export_child_map is None:
         return obj.children_recursive
     out = []
     for child in children_of(obj):
@@ -124,13 +122,12 @@ def restoring_semantic_merge(export_fn):
 
     @functools.wraps(export_fn)
     def wrapper(*args, **kwargs):
-        global _child_map
         own = {o.as_pointer(): o.data for o in bpy.data.objects if o.type == 'MESH'}
-        _child_map = children_map()
+        object_helpers.export_child_map = object_helpers.children_map()
         try:
             return export_fn(*args, **kwargs)
         finally:
-            _child_map = None
+            object_helpers.export_child_map = None
             for o in bpy.data.objects:
                 d = own.get(o.as_pointer())
                 if d is not None and o.data is not d and SEMANTIC_MERGE_SUFFIX in o.data.name:

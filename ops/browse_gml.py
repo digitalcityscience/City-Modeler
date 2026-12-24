@@ -63,7 +63,9 @@ from ..shared.browse.selection import (
     lod_summary,
     plan_load,
 )
+from ..shared.busy import busy
 from ..shared.citygml_sniff import sniff_file
+from ..shared.object_helpers import children_map
 
 ADDON_PACKAGE = __package__.rsplit(".", 1)[0]
 INDEX_COLLECTION = "CityGML Index"
@@ -926,26 +928,26 @@ def shown_targets(context, session: BrowseSession) -> Set[int]:
     return out & session.loaded
 
 
-def _remove_objects(roots) -> int:
-    objs = []
-    seen = set()
-    for r in roots:
-        for o in [r, *r.children_recursive]:
-            if o.as_pointer() not in seen:
-                seen.add(o.as_pointer())
-                objs.append(o)
-    datas = [o.data for o in objs if o.data is not None]
-    for o in objs:
-        bpy.data.objects.remove(o, do_unlink=True)
-    for d in datas:
-        try:
-            if d.users == 0:
-                if isinstance(d, bpy.types.Mesh):
-                    bpy.data.meshes.remove(d)
-                elif isinstance(d, bpy.types.Curve):
-                    bpy.data.curves.remove(d)
-        except ReferenceError:
-            pass
+def _remove_objects(roots, text="Unloading", with_data=True) -> int:
+    """Delete ``roots`` with everything below them, then (``with_data``) the meshes, curves and materials nothing uses
+    any more.
+    One ``batch_remove`` per kind: removing them one by one walks the whole file each time."""
+    kids = children_map()
+    objs = dict.fromkeys(roots)
+    queue = list(objs)
+    for o in queue:
+        new = [c for c in kids.get(o, ()) if c not in objs]
+        objs.update(dict.fromkeys(new))
+        queue += new
+    datas = {o.data for o in objs if isinstance(o.data, (bpy.types.Mesh, bpy.types.Curve))}
+    with busy(text):  # thousands of objects take Blender seconds even so
+        bpy.data.batch_remove(list(objs))
+        if not with_data:
+            return len(objs)
+        datas = [d for d in datas if d.users == 0]
+        mats = {m for d in datas for m in d.materials if m is not None}
+        bpy.data.batch_remove(datas)
+        bpy.data.batch_remove([m for m in mats if m.users == 0])
     return len(objs)
 
 

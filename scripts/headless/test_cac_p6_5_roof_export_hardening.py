@@ -29,7 +29,8 @@ RoofSurface rather than reusing the committed record's own gml_id. CS1 is
 therefore kept here only for the legacy-path characterization check
 (``cs1_building_exports_without_mutating_records``) and
 is the wrong fixture for every identity-preservation proof. (B64 later made
-CS1's Building eligible; the characterization check now asserts that.)
+CS1's Building eligible, but only while its id-less BuildingPart was left
+unattached; attached, it makes the Building legacy again.)
 
 The Railway LoD3 v2/v3 Building-only pair (same fixture P6.1 already uses
 for v2/v3 parity) **is** Building-level D-6 eligible after the same
@@ -235,10 +236,13 @@ def cs1_building_exports_without_mutating_records(R):
     fragment per polygon that the Phase-5 promotion matrix never promotes,
     which kept the Building legacy (PLAN.md point 15). B64 gives an id-less
     wall with openings a stable id, so its polygons form one surface and its
-    windows sit on it: the Building is now Building-level eligible
-    (``ir_full``). Either way the export must be xmllint-clean and must not
-    corrupt or touch the committed Roof records."""
+    windows sit on it. The Building's id-less BuildingPart is the one thing
+    left that keeps it legacy: the import used to leave it unattached, and the
+    IR path writes no parts, so an eligible CS1 would lose it. The export must
+    contain the part, be xmllint-clean and must not corrupt or touch the
+    committed Roof records."""
     from city_modeler.shared.authoring_core.blender import export_dispatch, storage
+    from city_modeler.shared.authoring_core.domain.export_eligibility import UNSUPPORTED_OR_INCOMPLETE_FEATURE
 
     building, roofs = _prepare_promoted(CS1, "2.0")
     if not roofs:
@@ -261,7 +265,11 @@ def cs1_building_exports_without_mutating_records(R):
     n_exported_roofs = len(ids.get("RoofSurface", ()))
 
     ok = (
-        plan.eligibility.eligible  # B64: was not eligible (wall fragments), see the docstring
+        # the id-less BuildingPart belongs to its Building since the import attaches it: legacy path, see the docstring
+        plan.eligibility.reason == UNSUPPORTED_OR_INCOMPLETE_FEATURE
+        and [_kind_of(o) for o in building.children if o.get("gml_id") in plan.eligibility.unsupported_features]
+        == ["BuildingPart"] and len(plan.eligibility.unsupported_features) == 1
+        and len(ids.get("BuildingPart", ())) == 1
         and lint["exit"] == 0 and lint["errors"] == 0
         and n_exported_roofs > 0
         and records_before == records_after

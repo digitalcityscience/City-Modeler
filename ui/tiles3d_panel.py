@@ -8,6 +8,7 @@ from bpy.types import Panel
 
 from ..citydb import credentials
 from ..ops import tiles3d
+from ..shared.authoring_core.blender.registry import scene_fact
 from ..shared.tiles3d import geo, net
 from . import colors
 
@@ -124,7 +125,7 @@ class CGML3_PT_Tiles3DOptions(Panel):
                             credentials.SOURCE_KEYCHAIN: "Stored in the system keychain"}.get(state, "No credentials stored"),
                       icon='LOCKED' if state else 'UNLOCKED')
             box.label(text="Sent only to this host, over HTTPS", icon='BLANK1')
-        if any(o.get(tiles3d.SOURCE_ID) for o in context.selected_objects):
+        if scene_fact(context, "tiles selected", lambda: any(o.get(tiles3d.SOURCE_ID) for o in context.selected_objects)):
             layout.operator("cgml3.tiles3d_check_geometry", icon='CHECKMARK')
 
 

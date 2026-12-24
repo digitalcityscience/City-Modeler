@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from ...object_helpers import face_material
+from ...object_helpers import breadth_first_descendants, face_material
 from ...facade_placement import (
     FacadeElementDefinition,
     PlacementRequest,
@@ -340,15 +340,6 @@ def _host_polygon_id(wall, face_index):
     return str(mat.get("gml_polygon_id") or "").strip()
 
 
-def _all_descendants(obj):
-    out, stack = [], list(obj.children)
-    while stack:
-        child = stack.pop()
-        out.append(child)
-        stack.extend(child.children)
-    return out
-
-
 def create_preflight(kind_name, wall, face_index, *, exclude=(), tolerate_duplicate_of=""):
     """Refuse a record-backed create of ``kind_name`` on ``wall`` before any
     mutation (CAC-P4.10). Raises ``CreateFeatureError``; returns ``None`` when
@@ -378,7 +369,7 @@ def create_preflight(kind_name, wall, face_index, *, exclude=(), tolerate_duplic
         raise CreateFeatureError(f"host {wall.name!r} carries no gml_id")
 
     root = lod_promotion_root(wall) or wall
-    reach = [root, *_all_descendants(root)]
+    reach = [root, *breadth_first_descendants(root)]
     if all(o is not wall for o in reach):
         reach.append(wall)
     malformed = sorted(o.name for o in reach if storage.record_state(o) == storage.RECORD_MALFORMED)

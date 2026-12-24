@@ -185,8 +185,9 @@ def _region(lonlat_rad, hmin=0.0, hmax=80.0, pad=1e-6):
     return [float(w), float(s), float(e), float(n), hmin, hmax]
 
 
-def _encode_tile(buildings, *, rtc=True, enu=True, uv=False, feature_ext=False, png=None, cesium_rtc=False):
-    """buildings: list of (id, verts scene CRS, tris). Returns (positions etc. for glb, rtc, region)."""
+def _encode_tile(buildings, *, rtc=True, enu=True, uv=False, feature_ext=False, png=None, cesium_rtc=False, split=None):
+    """buildings: list of (id, verts scene CRS, tris). Returns (positions etc. for glb, rtc, region).
+    ``split``: the triangles from this one on are a second part without UVs."""
     allv = np.vstack([b[1] for b in buildings])
     ecef_all, ll = to_ecef(allv)
     center = ecef_all.mean(0) if (rtc or cesium_rtc) else np.zeros(3)
@@ -206,12 +207,14 @@ def _encode_tile(buildings, *, rtc=True, enu=True, uv=False, feature_ext=False, 
         n += len(v)
     mesh = {"positions": np.vstack(pos), "triangles": np.vstack(tris), "batch": np.concatenate(batch),
             "uv": np.vstack(uvs) if uv else None}
-    g = glb([mesh], node_matrix=m4, feature_ext=feature_ext, image_png=png,
+    parts = [mesh] if split is None else [dict(mesh, triangles=mesh["triangles"][:split]),
+                                          dict(mesh, triangles=mesh["triangles"][split:], uv=None)]
+    g = glb(parts, node_matrix=m4, feature_ext=feature_ext, image_png=png,
             cesium_rtc=center if cesium_rtc else None)
     return g, center, _region(ll)
 
 
-def write_fixture(folder: str) -> dict:
+def write_fixture(folder: str, tex_split=None) -> dict:
     """Write the fixture tileset; returns {'url', 'center', 'buildings': {id: (verts, tris)}, ...}."""
     os.makedirs(os.path.join(folder, "sub"), exist_ok=True)
     os.makedirs(os.path.join(folder, "add"), exist_ok=True)
@@ -254,7 +257,7 @@ def write_fixture(folder: str) -> dict:
     with open(os.path.join(folder, "comp.cmpt"), "wb") as fh:
         fh.write(cmpt(b3dm(g, {"BATCH_LENGTH": 1, "RTC_CENTER": c.tolist()}, bt(["BLDG_CMPT"]))))
     # textured b3dm
-    g, c, reg_tex = _encode_tile([("BLDG_TEX", *bl["BLDG_TEX"])], uv=True, png=png_rgb())
+    g, c, reg_tex = _encode_tile([("BLDG_TEX", *bl["BLDG_TEX"])], uv=True, png=png_rgb(), split=tex_split)
     with open(os.path.join(folder, "tex.b3dm"), "wb") as fh:
         fh.write(b3dm(g, {"BATCH_LENGTH": 1, "RTC_CENTER": c.tolist()}, bt(["BLDG_TEX"])))
     # ADD refinement: parent and child both hold BLDG_ADD (child is finer: one more vertex row)

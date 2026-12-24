@@ -198,7 +198,7 @@ class Ctx:
         self.reset_step()
 
     def reset_step(self):
-        self.result, self.detail, self.asked = None, {}, []
+        self.result, self.detail = None, {}
 
     # data
     @property
@@ -415,20 +415,10 @@ def foreground():
 
 @step("open.auto", room, lambda r, c: {"key": r.choice(["S", "lod2_30"])}, weight=1, kind="open")
 def open_auto(c, key="S"):
-    """The Open Whole File button's own default (load_mode AUTO). Above the Browse-first threshold it only opens a
-    popup menu at the mouse; headless the question is recorded, not drawn."""
-    cls = addon().CGML3_OT_ImportGMLFile
-    real = cls._ask_browse_or_load
-
-    def ask(self, ctx, summary):
-        c.asked.append(f"popup: {summary.features_estimate} features, Browse first or Load all?")
-        return None if bpy.app.background else real(self, ctx, summary)
-    cls._ask_browse_or_load = ask
-    try:
-        with foreground():
-            c.op("cgml3.import_gml_file", filepath=c.file(key))
-    finally:
-        cls._ask_browse_or_load = real
+    """Open Whole File from a script (load_mode AUTO): above the Browse-first threshold it loads nothing and has to
+    say so. The button asks in a dialog, which cannot be clicked here."""
+    with foreground():
+        c.op("cgml3.import_gml_file", filepath=c.file(key))
 
 
 def online_area(c, lon=None, lat=None):
@@ -1346,7 +1336,7 @@ class Run:
         if self.live:
             rec["freeze_s"] = round(self.gap, 3)
         text = "\n".join(t for box in (*texts, late) for t in box)
-        rec["reports"] = (reports_of(text) + c.asked)[-6:]
+        rec["reports"] = reports_of(text)[-6:]
         rec["result"] = "/".join(sorted(c.result)) if c.result else None
         if rec["status"] == "ok" and c.result == {'CANCELLED'}:
             rec["status"] = "refused" if rec["reports"] else "silent"
@@ -1356,12 +1346,9 @@ class Run:
             self.fail(rec, "caught-traceback", text[text.rindex("Traceback (most recent call last)"):][:3000].split("\n\n")[0])
         if rec["status"] == "exception":
             self.fail(rec, "exception", rec.get("traceback") or error)
-        if s.kind == "open" and rec["status"] in ("ok", "silent") and not c.asked and not rec["reports"] and \
+        if s.kind == "open" and rec["status"] in ("ok", "silent") and not rec["reports"] and \
                 not any(o.as_pointer() not in before for o in bpy.data.objects):
             self.fail(rec, "open-silent", f"{name} returned {rec['result']}, loaded nothing and said nothing")
-        elif c.asked and not reports_of(text):
-            self.fail(rec, "open-popup-only", f"{name} returned {rec['result']} and loaded nothing; the only answer is a "
-                                              "popup menu at the mouse, gone once the mouse leaves it; no report")
         self.empty_export(rec, c.result, text)
         half = [o.name for o in bpy.data.objects if o.as_pointer() not in before and o.get("cgml3_feature")]
         if half and rec["status"] in ("refused", "exception") and name.startswith("open."):

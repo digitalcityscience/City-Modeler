@@ -30,7 +30,7 @@ from bpy.types import Operator, Panel
 
 from ..shared import codelists
 from ..shared.attribute_utils import CODE_SPACE_PREFIX
-from ..shared.authoring_core.blender.registry import REGISTRY
+from ..shared.authoring_core.blender.registry import REGISTRY, scene_fact
 from .header_panel import hidden_key
 
 LIST_PROP = "cgml3_codelist"
@@ -65,19 +65,20 @@ def targets(context):
     first = target(context.active_object)
     if first is None:
         return []
-    out = [first]
     if context.mode == 'EDIT_MESH':
-        return out
-    for o in context.selected_objects:
-        t = target(o)
-        if t is not None and t not in out and kind(t) == kind(first):
-            out.append(t)
-    return out
+        return [first]
+    same = {f for f, k in KINDS.items() if k == kind(first)}
+    found = dict.fromkeys(target(o) for o in context.selected_objects)
+    return [first] + [t for t in found if t is not None and t != first and _feature(t) in same]
 
 
 def version(t):
     if t.get("cgml_source") == "authored":
         return "3.0"
+    names = [c.name.upper() for c in bpy.context.scene.collection.children]
+    marks = {"3.0" if "CITYGML3" in n else "2.0" for n in names if "CITYGML3" in n or "CITYGML2" in n}
+    if len(marks) < 2:  # else it depends on which one holds ``t``: a walk over all their objects
+        return marks.pop() if marks else "3.0"
     try:
         from ..Openings_Cutter.Openings_Cutter import detect_citygml_version_for_object
         return detect_citygml_version_for_object(t) or "3.0"
@@ -246,9 +247,37 @@ def write(t, slot, value):
                 del t[key]
 
 
+def _differ(values):
+    """True when ``values`` are not all the same (stops at the first other one)."""
+    values = map(repr, values)
+    first = next(values, None)
+    return any(v != first for v in values)
+
+
+def selection(context):
+    """What drawing needs to know of the other selected objects: ``{"targets": n, "mixed": {slot}, "elements": n,
+    "mixed_fields": {field index}}``. Kept until the scene changes (``scene_fact``: selecting sends a depsgraph
+    update, the card's own setters and operators say so), so a redraw does not walk the selection again."""
+    def compute():
+        ts, es = targets(context), elements(context)
+        fields = codelists.element_fields(_feature(es[0])) if es else ()
+        first, mixed_fields = None, set()
+        for e in es:
+            mats = _own_materials(e)
+            values = [element_read(e, f, mats) for f in fields]
+            first = first or values
+            mixed_fields |= {i for i, v in enumerate(values) if v != first[i]}
+            if len(mixed_fields) == len(fields):
+                break
+        return {"targets": len(ts), "elements": len(es), "mixed_fields": mixed_fields,
+                "mixed": {s for s, _k in (slots(ts[0]) if ts else ()) if _differ(read(t, s) for t in ts)}}
+    active = context.active_object
+    return scene_fact(context, ("card selection", active.session_uid if active is not None else 0, context.mode,
+                                context.view_layer.name), compute)
+
+
 def mixed(context, slot):
-    ts = targets(context)
-    return len({repr(read(t, slot)) for t in ts}) > 1
+    return slot in selection(context)["mixed"]
 
 
 # --- window-manager proxies ---------------------------------------------------------
@@ -267,10 +296,9 @@ def _keep(key, out):
 
 def _code_items(slot):
     def items(_self, context):
-        ts = targets(context)
+        t = target(context.active_object)
         out = [(NONE, "— not set —", "No value", 0)]
-        if ts:
-            t = ts[0]
+        if t is not None:
             key = attr_key(t, slot)
             lid = list_of(t)
             current = read(t, slot)
@@ -288,11 +316,11 @@ def _code_items(slot):
 def _code_get(slot):
     def get(self):
         ctx = bpy.context
-        ts = targets(ctx)
-        if not ts:
+        t = target(ctx.active_object)
+        if t is None:
             return 0
         items = _code_items(slot)(self, ctx)  # fresh: the selection may have changed since the last draw
-        want = "__mixed__" if mixed(ctx, slot) else (read(ts[0], slot) or NONE)
+        want = "__mixed__" if mixed(ctx, slot) else (read(t, slot) or NONE)
         return next((i[3] for i in items if i[0] == want), 0)
     return get
 
@@ -319,8 +347,8 @@ def _code_set(slot):
 
 def _plain_get(slot, default):
     def get(self):
-        ts = targets(bpy.context)
-        return read(ts[0], slot) if ts else default
+        t = target(bpy.context.active_object)
+        return default if t is None else read(t, slot)
     return get
 
 
@@ -338,9 +366,10 @@ def _list_items(_self, _context):
 
 
 def _list_get(self):
-    ts = targets(bpy.context)
+    t = target(bpy.context.active_object)
     ids = [r["id"] for r in codelists.registry()]
-    return ids.index(list_of(ts[0])) if ts and list_of(ts[0]) in ids else 0
+    chosen = list_of(t) if t is not None else ""
+    return ids.index(chosen) if chosen in ids else 0
 
 
 @_marks_change
@@ -368,15 +397,22 @@ SURFACE_STORE = "cgml3_surface_generic_attributes"
 ELEMENT_SLOTS = 3  # most fields any element has
 
 
+def active_element(context):
+    """The active object when it has fields of its own (surface, opening, installation), else None."""
+    obj = context.active_object
+    return obj if obj is not None and codelists.element_fields(_feature(obj)) else None
+
+
 def elements(context):
     """Active element first, then the other selected ones of the same feature type ([] when the
     active object has no fields of its own)."""
-    first = context.active_object
-    if first is None or not codelists.element_fields(_feature(first)):
+    first = active_element(context)
+    if first is None:
         return []
     if context.mode == 'EDIT_MESH':  # B101: as in ``targets``
         return [first]
-    return [first] + [o for o in context.selected_objects if o is not first and _feature(o) == _feature(first)]
+    feature = _feature(first)
+    return [first] + [o for o in context.selected_objects if o is not first and _feature(o) == feature]
 
 
 def _own_materials(obj):
@@ -400,13 +436,14 @@ def _derived_function(obj):
     return CANONICAL_TYPE_INSTALLATION_CODE.get(obj.get("cgml_semantic_type"))
 
 
-def element_read(obj, field):
+def element_read(obj, field, mats=None):
+    """The value of ``field``; ``mats``: ``_own_materials(obj)`` when several fields are read."""
     if "attr" in field:
         value = obj.get(field["attr"])
         if value is None and field["attr"] == "bldg:function":
             value = _derived_function(obj)
         return "" if value is None else str(value)
-    return next((v for _i, mat in _own_materials(obj) if (v := _store_read(mat, field["name"]))), "")
+    return next((v for _i, mat in (_own_materials(obj) if mats is None else mats) if (v := _store_read(mat, field["name"]))), "")
 
 
 def _set_coded(obj, attr, code, code_space):
@@ -457,18 +494,19 @@ def _store_write(mat, name, code):
 
 
 def _elem_field(context, i):
-    es = elements(context)
-    fields = codelists.element_fields(_feature(es[0])) if es else ()
-    return es, (fields[i] if i < len(fields) else None)
+    """(active element, its field ``i``); the field is None when it has fewer."""
+    e = active_element(context)
+    fields = codelists.element_fields(_feature(e)) if e is not None else ()
+    return e, (fields[i] if i < len(fields) else None)
 
 
 def _elem_items(i):
     def items(_self, context):
-        es, field = _elem_field(context, i)
+        e, field = _elem_field(context, i)
         out = [(NONE, "— not set —", "No value", 0)]
         if field:
-            current = element_read(es[0], field)
-            if len({element_read(e, field) for e in es}) > 1:
+            current = element_read(e, field)
+            if i in selection(context)["mixed_fields"]:
                 out.append(("__mixed__", "— differs —", "The selected elements have different values", 1))
             for code, label in field["codes"].items():
                 out.append((code, f"{code}  {label}" if "attr" in field else label, label, len(out)))
@@ -480,12 +518,12 @@ def _elem_items(i):
 
 def _elem_get(i):
     def get(self):
-        es, field = _elem_field(bpy.context, i)
+        e, field = _elem_field(bpy.context, i)
         if not field:
             return 0
         items = _elem_items(i)(self, bpy.context)
-        mixed_ = len({element_read(e, field) for e in es}) > 1
-        want = "__mixed__" if mixed_ else (element_read(es[0], field) or NONE)
+        mixed_ = i in selection(bpy.context)["mixed_fields"]
+        want = "__mixed__" if mixed_ else (element_read(e, field) or NONE)
         return next((it[3] for it in items if it[0] == want), 0)
     return get
 
@@ -493,11 +531,11 @@ def _elem_get(i):
 def _elem_set(i):
     @_marks_change
     def set_(self, value):
-        es, field = _elem_field(bpy.context, i)
+        _e, field = _elem_field(bpy.context, i)
         ident = next((it[0] for it in _ITEMS.get(f"__elem{i}__") or [] if it[3] == value), None)
         if not field or ident is None or ident == "__mixed__":
             return
-        for e in es:
+        for e in elements(bpy.context):
             element_write(e, field, "" if ident == NONE else ident)
     return set_
 
@@ -544,8 +582,7 @@ def surface_groups(obj):
 
 def _isurf(context, i):
     """(field, materials) of surface row ``i`` of the active installation (0 = all), or (None, [])."""
-    es = elements(context)
-    gs = surface_groups(es[0]) if es else []
+    gs = surface_groups(active_element(context))
     if not gs or i > len(gs):
         return None, []
     if i == 0:  # shortcut: every row takes the wall list here; a roof keeps a facade code as "(other)"
@@ -605,7 +642,7 @@ def _register_props():
                                         set=_plain_set("height"), description="0 = not set")
     wm.cgml_attr_height_status = EnumProperty(
         name="Status", items=HEIGHT_STATUSES, description="con:height status (3.0); 2.0 has none",
-        get=lambda self: 1 if (targets(bpy.context) and get_height_status(targets(bpy.context)[0]) == "measured") else 0,
+        get=lambda self: int((t := target(bpy.context.active_object)) is not None and get_height_status(t) == "measured"),
         set=_plain_set("height_status"))
     wm.cgml_attr_storeys = IntProperty(name="Storeys above ground", min=0, get=_plain_get("storeys", 0),
                                        set=_plain_set("storeys"), description="0 = not set")
@@ -699,7 +736,7 @@ class CGML_OT_attr_generic_set(Operator):
 
     @classmethod
     def poll(cls, context):
-        return bool(targets(context))
+        return target(context.active_object) is not None
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
@@ -751,8 +788,7 @@ class CGML_OT_attr_template_apply(Operator):
 
     @classmethod
     def poll(cls, context):
-        ts = targets(context)
-        return bool(ts) and kind(ts[0]) == "bldg"
+        return kind(target(context.active_object)) == "bldg"
 
     def execute(self, context):
         tpl = next((tp for tp in codelists.templates() if tp["id"] == self.template), None)
@@ -859,23 +895,24 @@ def _active_face_material(obj):
     return obj.data.materials[mi] if 0 <= mi < len(obj.data.materials) else None
 
 
-def _draw_element(layout, wm, es):
-    """B88 element box: the clicked element's own fields; B101: an installation's surfaces under them."""
-    fields = codelists.element_fields(_feature(es[0]))
+def _draw_element(layout, wm, e, n):
+    """B88 element box: the clicked element's own fields; B101: an installation's surfaces under them.
+    ``n``: selected elements of its type, ``e`` included."""
+    fields = codelists.element_fields(_feature(e))
     box = layout.box()
-    more = f" (+{len(es) - 1} selected)" if len(es) > 1 else ""
-    box.label(text=f"{nice(es[0])} ({_feature(es[0])}){more}", icon='FACESEL')
-    box.label(text=f"ID: {es[0].get('gml_id') or '—'}")  # B94: set on placement, shown so nobody types one
+    more = f" (+{n - 1} selected)" if n > 1 else ""
+    box.label(text=f"{nice(e)} ({_feature(e)}){more}", icon='FACESEL')
+    box.label(text=f"ID: {e.get('gml_id') or '—'}")  # B94: set on placement, shown so nobody types one
     col = box.column(align=True)
     for i, field in enumerate(fields):
         row = col.row(align=True)
         row.label(text=field["label"])
         _prop_with_search(row, wm, f"cgml_elem_{i}")
-    gs = surface_groups(es[0])[:ISURF_SLOTS - 1]
+    gs = surface_groups(e)[:ISURF_SLOTS - 1]
     if gs:
-        hot = _active_face_material(es[0])
+        hot = _active_face_material(e)
         col = box.column(align=True)
-        col.label(text="Surface material" + (" (active one only)" if len(es) > 1 else ""))
+        col.label(text="Surface material" + (" (active one only)" if n > 1 else ""))
         row = col.row(align=True)
         row.label(text="All surfaces")
         _prop_with_search(row, wm, "cgml_isurf_0")
@@ -906,18 +943,18 @@ class CGML3_PT_Attributes(Panel):
     def draw(self, context):
         layout = self.layout
         wm = context.window_manager
-        ts = targets(context)
-        t = ts[0]
-        es = elements(context)
+        t = target(context.active_object)
+        e = active_element(context)
+        others = selection(context)
         layout.label(text=_path(context.active_object, t), icon='OUTLINER')  # B101: Building › Wall › Window
-        if es:  # B88: what was clicked comes first, its building below
-            _draw_element(layout, wm, es)
+        if e is not None:  # B88: what was clicked comes first, its building below
+            _draw_element(layout, wm, e, others["elements"])
             header, layout = layout.panel("CGML3_attr_building_of", default_closed=True)  # B101: folded
             header.label(text=f"Building: {t.name}", icon='HOME')
             if not layout:
                 return
-        if len(ts) > 1:
-            layout.label(text=f"{len(ts)} selected: changes go to all", icon='INFO')
+        if others["targets"] > 1:
+            layout.label(text=f"{others['targets']} selected: changes go to all", icon='INFO')
         rows = slots(t)
         if kind(t) == "bldg":  # B95: the AdV LoD2 core first; AdV has no class / usage (LoD2-DE)
             adv = list_of(t) == "ADV"

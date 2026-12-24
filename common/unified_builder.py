@@ -20,6 +20,7 @@ first, or 3DCityDB v5, does that job).
 from __future__ import annotations
 
 import os
+import traceback
 from pathlib import Path
 
 import bpy
@@ -396,6 +397,27 @@ def import_with_builder(filepath: str, context, *, schema: str, import_appearanc
         shell_ids=lambda: shell_polygon_ids(root) if schema == "3.0" else None)
 
 
+def next_uid() -> int:
+    """The ``session_uid`` the next data-block gets at least (they only rise); see ``remove_since``."""
+    mark = bpy.data.meshes.new("cgml_mark")
+    uid = mark.session_uid
+    bpy.data.meshes.remove(mark)
+    return uid
+
+
+def remove_since(start: int) -> None:
+    """Remove every object, mesh, material and image created since ``start = next_uid()``."""
+    bpy.data.batch_remove([b for blocks in (bpy.data.objects, bpy.data.meshes, bpy.data.materials, bpy.data.images)
+                           for b in blocks if b.session_uid >= start])
+
+
+def _roll_back(ctx, start: int) -> None:
+    """``remove_since``, and out of the lookups later features use."""
+    for cache in ("id_to_obj", "geometry_cache", "implicit_meshes", "materials_by_name"):
+        setattr(ctx, cache, {k: b for k, b in getattr(ctx, cache).items() if b.session_uid < start})
+    remove_since(start)
+
+
 def _build_roots(roots, filepath, context, v, opts, filters, notices, *, import_appearance, max_features,
                  file_crs, set_appearance, prepare_world, feature_crs_factory, shell_ids) -> list:
     """The scene from IR ``roots``, whatever reader made them (CityGML or CityJSON, CJ-02). The
@@ -438,15 +460,46 @@ def _build_roots(roots, filepath, context, v, opts, filters, notices, *, import_
     # geometry is all in its TrafficAreas / Sections (CityGML 2.0, CityJSON)
     ctx.part_owners = {parent for parent, child, _kind in plan.edges
                        if types.get(child) == "BuildingPart" or types.get(parent) in bp.TRANSPORT_TOP_TYPES}
-    built = 0
+    owner_of = {child_id: parent_id for parent_id, child_id, _kind in plan.edges}
+
+    def top_of(feat_id):
+        seen = set()
+        while feat_id in owner_of and feat_id not in seen:   # a file with repeated ids can hold a loop
+            seen.add(feat_id)
+            feat_id = owner_of[feat_id]
+        return feat_id
+
+    # a feature that fails goes with its whole building: a half-built one would be exported as if complete
+    built, top, before, start, failed = 0, None, 0, 0, {}
     for payload in plan.features:
-        if build_feature(payload, ctx) is not None:
-            built += 1
+        if top_of(payload.gml_id) != top:
+            top, before, start = top_of(payload.gml_id), built, next_uid()
+        if top in failed:
+            continue
+        try:
+            if build_feature(payload, ctx) is not None:
+                built += 1
+        except Exception as exc:
+            if not failed:
+                traceback.print_exc()
+            failed[top] = str(exc) or type(exc).__name__
+            built = before
+            _roll_back(ctx, start)
+    if failed:
+        notices.append(f"{len(failed)} feature(s) could not be built and were removed again, with their parts: "
+                       + "; ".join(f"{gid} ({why})" for gid, why in list(failed.items())[:5])
+                       + (" ..." if len(failed) > 5 else ""))
+        if not built:
+            for coll in [*ctx.collections.root.children, ctx.collections.root]:
+                if not coll.all_objects:
+                    bpy.data.collections.remove(coll)
+            raise ImportNotSupported(notices[-1])
 
     # a feature without geometry (a Section, a TrafficSpace) builds no object: its children hang below
     # the nearest ancestor that has one (the old importer leaves them unparented)
-    owner_of = {child_id: parent_id for parent_id, child_id, _kind in plan.edges}
     for parent_id, child_id, _kind in plan.edges:
+        if top_of(parent_id) in failed:
+            continue
         while parent_id not in ctx.id_to_obj and parent_id in owner_of:
             parent_id = owner_of[parent_id]
         parent_obj, child_obj = ctx.id_to_obj.get(parent_id), ctx.id_to_obj.get(child_id)

@@ -5,7 +5,8 @@ City Modeler is driven from Python inside Blender through `shared/agent_api.py` 
 an MCP client) that calls it.
 
 ## Geometry findings
-- Check a building with `agent_api.validate([gml_id], citydoctor=True)`. Every code in the result has an entry in
+- Check a building with `agent_api.validate([gml_id])`. Add `citydoctor=True` only when CityDoctor's answer is needed
+  (it is off by default and Blender does not react while it runs). Every code in the result has an entry in
   `advice` (from `shared/finding_catalog.json`): what it means, the repair code (`agent_api.repair(gml_id, code)`) or
   what to do by hand in Blender.
 - Repair only what the catalog names; check again after every repair and keep a change only when neither City

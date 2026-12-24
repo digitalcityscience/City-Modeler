@@ -2098,7 +2098,7 @@ def _restore_version(it):
             bpy.data.objects.remove(o)
             if mesh is not None and mesh.users == 0:
                 bpy.data.meshes.remove(mesh)
-    bpy.ops.cgml3.import_gml_file(filepath=path)
+    bpy.ops.cgml3.import_gml_file(filepath=path, load_mode='ALL')   # never the large-file question
     if find_object(it["building_id"]) is None:
         raise CommandError("INTERNAL", f"import of {path} did not bring back {it['building_id']}")
     return path

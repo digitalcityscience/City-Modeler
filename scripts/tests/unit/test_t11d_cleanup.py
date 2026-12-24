@@ -109,7 +109,7 @@ def test_traffic_area_without_gml_id_gets_a_generated_name():
     _roots, plan = plan_of(body)
     names = [p.gml_id for p in plan.features]
     assert names[0] == "R" and names[1].startswith("feat_") and len(set(names)) == 2
-    assert plan.edges == []                        # no id in the file: no parent edge (as the old importers)
+    assert plan.edges == [("R", names[1], "part")]   # without the edge the 2.0 export drops it
 
 
 def test_road_with_only_a_network_curve_is_left_to_the_old_importer():

@@ -176,7 +176,7 @@ class CGML3_PT_Edit(Panel):
         obj = context.active_object
         if _feature(obj):
             root = lod_promotion_root(obj)
-            self._draw_card(layout, obj, root)
+            self._draw_card(layout, context, obj, root)
             if obj.mode != 'EDIT':
                 self._draw_actions(layout, context, obj, root)
         elif _plain_mesh(obj):  # also without any city object: 3D Tiles buildings start like this
@@ -210,7 +210,7 @@ class CGML3_PT_Edit(Panel):
         row.scale_y = 1.3
         colors.add(row, "cgml.make_citygml", icon='MOD_BUILD')
 
-    def _draw_card(self, layout, obj, root):
+    def _draw_card(self, layout, context, obj, root):
         box = layout.box()
         col = box.column(align=True)
         if root.get("cgml_source") == "authored":
@@ -220,10 +220,11 @@ class CGML3_PT_Edit(Panel):
                 root.get(browse_gml.SOURCE_KIND_PROP), "file")
         col.label(text=f"{_feature(root)}: {root.name}", icon='COLLECTION_COLOR_04')
         col.label(text=f"ID: {root.get('gml_id') or '(none yet)'}", icon='BLANK1')
-        lods = top_level_lods(root)
+        lods, summary = scene_fact(context, ("identity card", root.session_uid),
+                                   lambda: (top_level_lods(root), _summary(root)))
         lod_text = "/".join(f"LoD{v}" for v in lods) if lods else "LoD unknown"
         col.label(text=f"{lod_text} · from {source}", icon='BLANK1')
-        for line in _summary(root):
+        for line in summary:
             col.label(text=line, icon='BLANK1')
         if obj is not root:
             col.separator()
@@ -268,6 +269,15 @@ class CGML3_PT_AssignSurface(Panel):
         _step_button(row, context, "surface")
 
 
+def _check_scope(context):
+    """``(selected buildings, buildings a check or repair works on)``, for drawing."""
+    def compute():
+        from ..ops.validation import _building_ids, scope_ids
+        picked = len(_building_ids(context))
+        return picked, picked or len(scope_ids(context))
+    return scene_fact(context, "check scope", compute)
+
+
 def _plural(n, noun):
     return f"{n} {noun}{'s' if n != 1 else ''}"
 
@@ -289,13 +299,13 @@ class CGML3_PT_Check(Panel):
         return on_tab(context, "CHECK")
 
     def draw(self, context):
-        from ..ops.validation import FIXES, MATCH_ICON, _building_ids, last_rows, scope_ids, verdict
+        from ..ops.validation import FIXES, MATCH_ICON, last_rows, verdict
         from ..shared import finding_catalog as fc
         layout = self.layout
         if not has_city_objects(context):
             draw_nothing_open(layout)
             return
-        picked, n = len(_building_ids(context)), len(scope_ids(context))
+        picked, n = _check_scope(context)
         if not n:
             layout.label(text="No building in the scene: only buildings are checked", icon='INFO')
             return
@@ -384,11 +394,10 @@ class CGML3_PT_Repairs(Panel):
         return has_city_objects(context)
 
     def draw(self, context):
-        from ..ops.validation import _building_ids, scope_ids
         from ..shared.ring_opening_sync import RING_OPENING_SYNC_TOLERANCE_M
         layout = self.layout
-        n = len(scope_ids(context))
-        layout.label(text=f"Changes {_plural(n, 'selected building')}" if _building_ids(context)
+        picked, n = _check_scope(context)
+        layout.label(text=f"Changes {_plural(n, 'selected building')}" if picked
                      else f"Changes all {_plural(n, 'building')}: none is selected", icon='INFO')
         col = layout.column(align=True)
         col.operator("cgml.fix_planarity", text="Fix Planarity...", icon='MOD_SMOOTH')
@@ -575,7 +584,7 @@ class CGML3_PT_Save(Panel):
         if not context.selected_objects:
             layout.label(text=f"Writes the whole scene: {_plural(len(tops), noun)}", icon='SCENE_DATA')
             return
-        n = len(commit_citydb.selected_ids(context, {name: gid for name, (gid, _kind) in tops.items()}))
+        n = len(commit_citydb.selected_shown(context))
         row = layout.row()
         row.label(text=f"Writes the {_plural(n, f'selected {noun}')} (of {len(tops)})" if n
                   else f"The selection holds no {noun} (of {len(tops)})", icon='RESTRICT_SELECT_OFF')

@@ -172,8 +172,7 @@ def draw_changes(layout, context) -> None:
     if not n and not by_kind[changes.SYNCED]:
         col.label(text="No city objects in the scene", icon='BLANK1')
     # the active object's state, so one building can be checked at a glance
-    mine = set(commit_citydb.selected_ids(
-        context, {name: gid for name, (gid, _type) in commit_citydb.features_shown(context).items()}))
+    mine = set(commit_citydb.selected_shown(context))
     picked = [c for c in found[1] if c.objectid in mine]
     if len(picked) == 1:
         box.label(text=f"Selected: {changes.LABELS[picked[0].kind].lower()}", icon='RESTRICT_SELECT_OFF')

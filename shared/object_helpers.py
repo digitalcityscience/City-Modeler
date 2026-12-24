@@ -25,6 +25,9 @@ def face_material(mesh: Any, poly: Any) -> Any:
     return materials[idx] if 0 <= idx < len(materials) else None
 
 
+export_child_map = None  # the children_map of the export running now (export_helpers.restoring_semantic_merge)
+
+
 def children_map() -> dict:
     """``{parent: [children]}`` of every object in the file, in ``Object.children`` order. ``Object.children``
     walks the whole file on each access: build this once per walk (or scan) instead of reading it per node."""
@@ -40,7 +43,7 @@ def children_map() -> dict:
 def _child_lists(obj: Any) -> Callable[[Any], list]:
     object_type = getattr(getattr(sys.modules.get("bpy"), "types", None), "Object", None)
     if isinstance(object_type, type) and isinstance(obj, object_type):
-        kids = children_map()
+        kids = children_map() if export_child_map is None else export_child_map
         return lambda node: kids.get(node, ())
     return lambda node: getattr(node, "children", []) or []  # stand-ins of the pure-Python tests
 

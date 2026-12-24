@@ -35,6 +35,7 @@ import bpy
 from bpy.types import WorkSpaceTool
 
 from ..shared import modal_hint
+from ..shared.authoring_core.blender.registry import scene_fact
 from . import facade_view
 
 
@@ -613,7 +614,8 @@ def step_reason(context, key):
         if root is None:
             return "Select a building"
         from .workflow_panels import roof_editable
-        return "" if roof_editable(root) else "This building already has its imported LoD2 roof"
+        editable = scene_fact(context, ("roof editable", root.session_uid), lambda: roof_editable(root))
+        return "" if editable else "This building already has its imported LoD2 roof"
     return ""
 
 

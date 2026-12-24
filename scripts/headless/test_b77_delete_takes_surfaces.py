@@ -26,6 +26,36 @@ def check(label, cond, detail=""):
         FAILURES.append(label)
 
 
+def many_at_once():
+    """Several buildings in one Delete: the parent map is not rebuilt per building, meshes stay in the file, one undo."""
+    from city_modeler.ops import authoring_core_ops, browse_gml
+    for i in range(3):
+        bpy.ops.cgml.building_new(points=footprint(10, 8, centre=(30.0 * (i + 2), 0.0, 0.0)), height=9.0)
+    plain = bpy.data.objects.new("plain", None)
+    bpy.context.scene.collection.objects.link(plain)
+    before = {o.name for o in bpy.data.objects}
+    meshes = {m.name for m in bpy.data.meshes}
+    for o in bpy.context.scene.objects:
+        o.select_set(o.get("cgml3_feature") == "Building")
+    calls = []
+    real = browse_gml.children_map
+    for mod in (authoring_core_ops, browse_gml):
+        mod.children_map = lambda: calls.append(1) or real()
+    try:
+        bpy.ops.ed.undo_push(message="before")
+        done = bpy.ops.cgml.guarded_delete()
+        bpy.ops.ed.undo_push(message="after")
+    finally:
+        for mod in (authoring_core_ops, browse_gml):
+            mod.children_map = real
+    left = {o.name for o in bpy.data.objects}
+    check("several buildings deleted, the plain object kept", done == {'FINISHED'} and left == {"plain"}, str(left))
+    check("meshes stay in the file", meshes <= {m.name for m in bpy.data.meshes})
+    check("parent map built twice for four buildings", len(calls) == 2, str(len(calls)))
+    bpy.ops.ed.undo()
+    check("one undo brings all back", {o.name for o in bpy.data.objects} == before)
+
+
 def main():
     ok, addon = ensure_addon_enabled()
     if not ok:
@@ -53,6 +83,7 @@ def main():
     import re
     ids = re.findall(r"<bldg:Building gml:id=\"([^\"]+)\"", txt)
     check("export has only the kept building", ids == [keep["gml_id"]], f"{ids} keep={keep['gml_id']} gone={gone_id}")
+    many_at_once()
     if FAILURES:
         raise SystemExit(f"FAILED: {FAILURES}")
     print("ALL OK")

@@ -42,6 +42,8 @@ from ..shared.authoring_core.blender.roof_usecases import (
 )
 from ..shared.authoring_core.domain.roof_lifecycle import plan_roof_delete
 from ..shared.facade_placement import close_opening
+from ..shared.object_helpers import children_map
+from .browse_gml import _remove_objects
 
 _OPENING_FEATURES = {"window", "windowsurface", "door", "doorsurface"}
 
@@ -234,13 +236,18 @@ class CGML_OT_guarded_delete(Operator):
     def execute(self, context):
         # B77: a deleted CityGML object takes its surfaces / openings / installations along; left
         # behind they stayed visible and were exported as loose OtherConstruction features
-        kids = {c.name for o in context.selected_objects if o.get("cgml3_feature") for c in o.children_recursive}
+        below = children_map()
+        queue = [o for o in context.selected_objects if o.get("cgml3_feature")]
+        kids = set()  # names: _delete may remove some of them itself
+        for o in queue:
+            new = [c for c in below.get(o, ()) if c.name not in kids]
+            kids.update(c.name for c in new)
+            queue += new
         done = self._delete(context)
         if 'FINISHED' in done:
-            for name in kids:
-                ob = bpy.data.objects.get(name)
-                if ob is not None:
-                    bpy.data.objects.remove(ob)
+            left = [ob for ob in map(bpy.data.objects.get, kids) if ob is not None]
+            if left:
+                _remove_objects(left, "Deleting", with_data=False)  # meshes stay in the file, as after Blender's own delete
         return done
 
     def _delete(self, context):

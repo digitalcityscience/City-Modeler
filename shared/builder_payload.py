@@ -982,7 +982,7 @@ def feature_payload(node, ref_origin, default_srs: str = "", schema: str = "2.0"
 
 def edge_kind(parent, child, schema: str) -> str:
     """How the importer parents ``child`` below ``parent`` ('' for no parenting).
-    CityGML 2.0: every child with an id. CityGML 3.0 (its pre-scan): parts below a
+    CityGML 2.0: every child. CityGML 3.0 (its pre-scan): parts below a
     Building, installations below a Building / BuildingPart."""
     ptype, ctype = parent.feature_type, child.feature_type
     if ctype in TRANSPORT_TYPES:
@@ -1002,7 +1002,7 @@ def plan_document(roots, ref_origin, default_srs: str = "", schema: str = "2.0",
                   filters: Optional[ImportFilters] = None,
                   shell_ids: Optional[set] = None, skip: Optional[set] = None) -> DocumentPlan:
     """Payloads of every supported city object that passes ``filters``, in document order, and the
-    parent edges between kept features that have ids in the file. ``skip``: ``id()`` of features left
+    parent edges between kept features (by ``object_id``). ``skip``: ``id()`` of features left
     out, with their children (``skipped_features``)."""
 
     plan = DocumentPlan()
@@ -1016,11 +1016,10 @@ def plan_document(roots, ref_origin, default_srs: str = "", schema: str = "2.0",
         keep = filters is None or filters.passes(node)
         if keep:
             built.append(feature_payload(node, ref_origin, default_srs, schema, lods, shell_ids=shell_ids))
-        if keep and parent is not None and (filters is None or filters.passes(parent)) \
-                and not node.extra.get("generated_id") and not parent.extra.get("generated_id"):
+        if keep and parent is not None and (filters is None or filters.passes(parent)):
             kind = edge_kind(parent, node, schema)
-            if kind:
-                plan.edges.append((parent.gml_id, node.gml_id, kind))
+            if kind:   # by object id: a balcony without gml:id still belongs to its building
+                plan.edges.append((object_id(parent), object_id(node), kind))
         for child in _children(node):
             visit(child, node)
 

@@ -1172,12 +1172,16 @@ class CGML3_OT_ImportGMLFile(Operator):
         options={'SKIP_SAVE'},
     )
 
+    asking: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})         # the large-file dialog is open
+    from_browser: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})   # execute follows the file browser
+
     _sniff_cache = {}
 
     def invoke(self, ctx, evt):
         # Drag & drop (FileHandler) and scripted calls pass a path: no file browser.
         if self.filepath:
-            return self.execute(ctx)
+            return self._ask(ctx) if ctx.window is not None and self._undecided(ctx) else self.execute(ctx)
+        self.from_browser = True
         ctx.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
@@ -1208,6 +1212,9 @@ class CGML3_OT_ImportGMLFile(Operator):
 
     def draw(self, ctx):
         summary = self._sniff(self.filepath) if self.filepath else None
+        if self.asking and summary is not None:
+            self._draw_question(summary)
+            return
         if summary is not None and summary.format and summary.format != "CityGML":
             box = self.layout.box()
             box.label(text=summary.label(), icon='FILE')
@@ -1261,10 +1268,8 @@ class CGML3_OT_ImportGMLFile(Operator):
             return {'CANCELLED'}
         if self.load_mode == 'BROWSE' or summary.format == "CityJSONSeq":
             return bpy.ops.cgml3.browse_gml_file(filepath=self.filepath)
-        # like GML: background runs (scripts, tests) have no popup and load all
-        if kind == 'browse' and self.load_mode == 'AUTO' and not bpy.app.background:
-            self._ask_browse_or_load(ctx, summary)
-            return {'FINISHED'}
+        if self._undecided(ctx):
+            return self._answer_missing(ctx, summary)
         lod = self.cityjson_lod if self.cityjson_lod in summary.lods else None
         snapshot = ImportSnapshot()
         warnings = []
@@ -1279,30 +1284,51 @@ class CGML3_OT_ImportGMLFile(Operator):
         self.report({level}, message)
         return {'FINISHED'}
 
-    def _ask_browse_or_load(self, ctx, summary):
-        path = self.filepath
-        appearance = self.import_appearance
-        n = summary.features_estimate
-        threshold = int(getattr(_get_citydb_prefs(ctx), "browse_threshold_features", 30))
+    def _undecided(self, ctx):
+        """The summary of a large file nobody has chosen Pick Buildings or Load All for yet, else None. Background
+        runs (scripts, tests) have no dialog and load all."""
+        summary = self._sniff(self.filepath)
+        if self.load_mode != 'AUTO' or bpy.app.background or summary is None:
+            return None
+        if summary.format in ("CityJSON", "CityJSONSeq", "JSON"):   # CityJSONSeq is always picked from
+            large = summary.format == "CityJSON" and self._cityjson_decision(ctx, summary)[0] == 'browse'
+        else:
+            large = self._browse_recommended(ctx, summary)
+        return summary if large else None
+
+    def _ask(self, ctx):
+        """A dialog, not a popup menu: it stays until it is answered."""
+        self.asking, self.load_mode = True, 'BROWSE'
+        return ctx.window_manager.invoke_props_dialog(self, width=420, title="Open a Large File", confirm_text="Open")
+
+    def _draw_question(self, summary):
         from .shared.cityjson_open import load_all_refusal
+        n = f"{'' if summary.exact else 'about '}{summary.features_estimate:,}"
+        col = self.layout.column()
+        col.label(text=f"{Path(self.filepath).name} holds {n} buildings / city objects", icon='FILE')
+        col.prop_enum(self, "load_mode", 'BROWSE', text="Pick Buildings (recommended)", icon='VIEWZOOM')
         too_large = load_all_refusal(summary)   # the Load-all limits, the same for GML and CityJSON
+        if too_large:
+            col.label(text=f"Too large to load all ({too_large}): pick buildings, or use 3DCityDB v5", icon='ERROR')
+            return
+        col.prop_enum(self, "load_mode", 'ALL', text=f"Load All {n}", icon='IMPORT')
+        if self.load_mode == 'ALL':
+            col.label(text="Slow, needs much memory; Blender does not react meanwhile", icon='INFO')
+            if len(summary.lods) > 1 and summary.format == "CityJSON":
+                col.prop(self, "cityjson_lod")
 
-        def draw_menu(menu, _context):
-            col = menu.layout.column()
-            col.label(text=f"{'~' if not summary.exact else ''}{n:,} features, Browse first above {threshold}")
-            op = col.operator("cgml3.browse_gml_file", text="Browse first (recommended)", icon='VIEWZOOM')
-            op.filepath = path
-            if too_large:
-                col.label(text=f"Too large for Load all ({too_large}): use Browse first or 3DCityDB v5", icon='ERROR')
-            else:
-                op = col.operator("cgml3.import_gml_file",
-                                  text=f"Load all ({'~' if not summary.exact else ''}{n:,} features) - slow, needs much memory",
-                                  icon='ERROR')
-                op.filepath = path
-                op.load_mode = 'ALL'
-                op.import_appearance = appearance
-
-        ctx.window_manager.popup_menu(draw_menu, title=summary.label(), icon='QUESTION')
+    def _answer_missing(self, ctx, summary):
+        """``execute`` of a large file without a choice: after the file browser ask now, a script gets the reason."""
+        if self.from_browser and ctx.window is not None:
+            lod = {"cityjson_lod": self.cityjson_lod} if summary.format == "CityJSON" and self.cityjson_lod else {}
+            bpy.ops.cgml3.import_gml_file('INVOKE_DEFAULT', filepath=self.filepath,
+                                          import_appearance=self.import_appearance, **lod)
+        else:
+            n = f"{'' if summary.exact else 'about '}{summary.features_estimate:,}"
+            self.report({'WARNING'}, f"Nothing loaded: {Path(self.filepath).name} is a large file ({n} buildings / city "
+                                     "objects). Use Pick Buildings from File (cgml3.browse_gml_file), or "
+                                     "load_mode='ALL' to load everything")
+        return {'CANCELLED'}
 
     def execute(self, ctx):
         from .common.import_landing import ImportSnapshot
@@ -1324,11 +1350,8 @@ class CGML3_OT_ImportGMLFile(Operator):
 
         if self.load_mode == 'BROWSE':
             return bpy.ops.cgml3.browse_gml_file(filepath=self.filepath)
-        # Large files ask first; background runs (scripts, tests) have no popup and load all.
-        if (self.load_mode == 'AUTO' and summary is not None and not bpy.app.background
-                and self._browse_recommended(ctx, summary)):
-            self._ask_browse_or_load(ctx, summary)
-            return {'FINISHED'}
+        if self._undecided(ctx):
+            return self._answer_missing(ctx, summary)
 
         # The Load-all size limit before anything reads the whole file (1.0 copy, XSD); the builder checks again.
         from .shared.load_limits import size_notice
@@ -2836,7 +2859,7 @@ def register():
     # Deleting it on every register made each session recompile all modules;
     # one compile() holds the GIL for the whole module (T09 follow-up).
     from .common import code_freshness   # which code runs now: shown in the Open tab and after Reload
-    print(f"[CityGML] Code {code_freshness.snapshot(__package__ or __name__)['id']} loaded")
+    code_freshness.snapshot(__package__ or __name__)
 
 def unregister():
     try:

@@ -190,12 +190,9 @@ def is_shell(root, kids=None) -> bool:
 
 
 def remove_shells(scene, objectids: Iterable[str]) -> None:
-    roots = export_scope.top_level_feature_objects(scene)
-    for oid in objectids:
-        root = roots.get(oid)
-        if root is not None and is_shell(root):
-            for o in (*root.children_recursive, root):
-                bpy.data.objects.remove(o)
+    roots, kids = export_scope.top_level_feature_objects(scene), children_map()
+    found = [roots[oid] for oid in objectids if oid in roots]
+    bc._remove_objects([root for root in found if is_shell(root, kids)])
 
 
 def scan(context) -> Optional[Tuple[str, List[Change]]]:
@@ -244,6 +241,12 @@ def selected_ids(context, by_name=None) -> List[str]:
         if o is not None:
             out.add(by_name[o.name])
     return sorted(out)
+
+
+def selected_shown(context) -> List[str]:
+    """``selected_ids`` for panel drawing."""
+    return scene_fact(context, "selected features", lambda: selected_ids(
+        context, {name: gid for name, (gid, _kind) in features_shown(context).items()}))
 
 
 # --------------------------------------------------------------------------- job

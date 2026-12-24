@@ -49,6 +49,7 @@ class LoadResult:
     notes: fmt.Notes
     placement: str
     root_asset: dict = field(default_factory=dict)
+    skipped: set = field(default_factory=set)   # the ``skip_ids`` met in the tiles
 
 
 def run(req: LoadRequest, fetcher: Fetcher, progress=lambda done, total, text: None,
@@ -66,6 +67,7 @@ def run(req: LoadRequest, fetcher: Fetcher, progress=lambda done, total, text: N
                  buildings_already_in_scene=0, triangles=0, contents_failed=0)
     t1 = time.perf_counter()
     found: dict = {}
+    skipped: set = set()
     for i, sc in enumerate(contents):
         if cancelled():
             raise InterruptedError("cancelled")
@@ -82,6 +84,7 @@ def run(req: LoadRequest, fetcher: Fetcher, progress=lambda done, total, text: N
             stats["features_decoded"] += 1
             if f.key in req.skip_ids:
                 stats["buildings_already_in_scene"] += 1
+                skipped.add(f.key)
                 continue
             # the tiles' own 'transform' (accumulated down the tree): basemap.de places every tile with one
             ecef = f.positions if np.array_equal(sc.transform, np.eye(4)) else \
@@ -111,7 +114,8 @@ def run(req: LoadRequest, fetcher: Fetcher, progress=lambda done, total, text: N
     stats["timing_s"] = {"select": round(t1 - t0, 2), "download_decode": round(t2 - t1, 2),
                          "total": round(time.perf_counter() - t0, 2)}
     stats.update(fetcher.stats)
-    return LoadResult(buildings, origin, stats, notes, placement.describe(), dict(root.get("asset") or {}))
+    return LoadResult(buildings, origin, stats, notes, placement.describe(), dict(root.get("asset") or {}),
+                      skipped)
 
 
 def _merge(found: dict, f: fmt.Feature, xyz, content: fmt.Content, depth: int, notes: fmt.Notes) -> None:
@@ -130,8 +134,8 @@ def _merge(found: dict, f: fmt.Feature, xyz, content: fmt.Content, depth: int, n
         return
     notes.add("BUILDING_IN_SEVERAL_TILES", f.key)
     n, m = len(old.vertices), len(old.materials)
+    old.uvs = fmt.join_uvs([(old.uvs, n), (f.uvs, len(xyz))])
     old.vertices = np.vstack([old.vertices, xyz])
     old.triangles = np.vstack([old.triangles, f.triangles + n])
     old.tri_material = np.concatenate([old.tri_material, f.tri_material + m])
-    old.uvs = np.vstack([old.uvs, f.uvs]) if old.uvs is not None and f.uvs is not None else None
     old.materials = list(old.materials) + list(content.materials)

@@ -113,8 +113,9 @@ def parse_ids(text) -> list[str]:
 
 
 def validate_scope(view_layer, scene, scope: str, gml_ids=()) -> set:
-    """The ids IDS selects; ``ValueError`` for an unknown scope, an empty selection with SELECTION,
-    and ids that are not top-level features of the scene with IDS (nothing is written then)."""
+    """The ids IDS selects; ``ValueError`` for an unknown scope, an empty selection with SELECTION, ids that
+    are not top-level features of the scene with IDS, and when every feature to write is hidden (the writers
+    skip hidden objects). Nothing is written then."""
     if scope not in SCOPES:
         raise ValueError(f"unknown export scope {scope!r} (use one of {', '.join(SCOPES)})")
     conflicts = identity_conflicts(scene)
@@ -125,15 +126,17 @@ def validate_scope(view_layer, scene, scope: str, gml_ids=()) -> set:
                          + (f" (+{len(conflicts) - 1} more)" if len(conflicts) > 1 else ""))
     if scope == "SELECTION" and not any(o.select_get(view_layer=view_layer) for o in view_layer.objects):
         raise ValueError("export scope SELECTION but nothing is selected")
-    if scope != "IDS":
-        return set()
-    ids = parse_ids(gml_ids)
-    if not ids:
+    ids = parse_ids(gml_ids) if scope == "IDS" else []
+    if scope == "IDS" and not ids:
         raise ValueError("export scope IDS needs at least one GML id")
-    known = top_level_features(scene)
+    known = top_level_feature_objects(scene)
     missing = [i for i in ids if i not in known]
     if missing:
         raise ValueError("not a top-level feature of the scene: " + ", ".join(missing[:10]))
+    wanted = [known[i] for i in ids] or list(known.values())
+    if scope != "SELECTION" and wanted and not any(o.visible_get(view_layer=view_layer) for o in wanted):
+        raise ValueError(f"all {len(wanted)} city object(s) to export are hidden: nothing was written. "
+                         "Show them (Alt+H, or the eye icon in the Outliner) and export again")
     return set(ids)
 
 

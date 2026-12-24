@@ -191,7 +191,7 @@ def test_installation_surface_id_and_multisurface_for_a_generated_id():
     assert g.surf_labels[0][0] == "BuildingInstallation"
 
 
-def test_edges_follow_ids_the_file_defines():
+def test_edges_include_children_without_gml_id():
     ring = ((0, 0, 0), (1, 0, 0), (1, 1, 0))
     geom = {"lod2MultiSurface": GeometryNode(gml_type="MultiSurface", polygons=(
         PolygonNode("P", RingNode("R", "P", "exterior", ring)),))}
@@ -200,7 +200,8 @@ def test_edges_follow_ids_the_file_defines():
     anonymous = SpaceNode("x_BuildingPart_3", "BuildingPart", geometries=geom, extra={"generated_id": True})
     root = SpaceNode("B", "Building", geometries=geom, spaces=(part, inst, anonymous))
     plan = bp.plan_document([root], (0.0, 0.0, 0.0))
-    assert plan.edges == [("B", "PART", "part"), ("B", "INST", "installation")]
+    assert plan.edges == [("B", "PART", "part"), ("B", "INST", "installation"),
+                          ("B", bp.object_id(anonymous), "part")]
     payload = {f.gml_id: f for f in plan.features}["INST"]
     assert (payload.source_role, payload.source_element) == ("outer", "bldg:outerBuildingInstallation")
 

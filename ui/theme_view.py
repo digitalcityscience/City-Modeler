@@ -107,9 +107,10 @@ def apply(context, mode):
     """Colour the scene by ``mode``; 'OFF' restores what was there before the first colouring."""
     global _legend
     scene = context.scene
+    by_name = {o.name: o for o in scene.objects}  # scene.objects[name] walks the whole list
     if mode == 'OFF':
         for name, rgba in _saved["colors"].items():
-            o = scene.objects.get(name)
+            o = by_name.get(name)
             if o is not None:
                 o.color = rgba
         for space in _views(context):
@@ -122,12 +123,12 @@ def apply(context, mode):
     new, _legend = colours(scene, mode)
     for name in new:
         if name not in _saved["colors"]:
-            _saved["colors"][name] = tuple(scene.objects[name].color)
+            _saved["colors"][name] = tuple(by_name[name].color)
     for space in _views(context):
         _saved["shading"].setdefault(space.as_pointer(), space.shading.color_type)
         space.shading.color_type = 'OBJECT'
     for name, rgba in new.items():
-        scene.objects[name].color = rgba
+        by_name[name].color = rgba
     _saved["mode"] = mode
     return len(new)
 

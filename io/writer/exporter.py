@@ -959,14 +959,14 @@ def export_blender_to_citygml3(
         has_parts = any(str(c.get("cgml3_feature") or "") == "BuildingPart"
                         for c in children_of(building_obj) or [])
         if marker == "semantic_objects" and not has_semantic_children and not has_parts:
-            raise RuntimeError(
-                f"Building '{feat_id}' is marked cgml_hierarchy_model='semantic_objects' but has no "
-                "WallSurface/RoofSurface/GroundSurface/Window/Door child objects. Export halted to avoid "
-                "producing an empty building - fix or re-import this building before exporting."
+            raise ValueError(  # refused, not a bug: the operators show it without a traceback
+                f"object '{building_obj.name}' (Building '{feat_id}') has no wall, roof or ground objects any "
+                "more; Blender's Join (Ctrl+J) merges them like that. Nothing was written. Undo the join "
+                "(Ctrl+Z), or delete this object and open its buildings again"
             )
         if marker != "semantic_objects" and has_semantic_children:
-            raise RuntimeError(
-                f"Building '{feat_id}' has semantic surface/opening child objects (WallSurface/Window/...) "
+            raise ValueError(
+                f"object '{building_obj.name}' (Building '{feat_id}') has semantic surface/opening child objects (WallSurface/Window/...) "
                 "but is not marked cgml_hierarchy_model='semantic_objects' (marker is "
                 f"'{marker or '<missing>'}'). Export halted rather than guessing - this would otherwise "
                 "export the outer shell and the semantic children as duplicate geometry (see "

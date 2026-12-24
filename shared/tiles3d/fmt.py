@@ -226,9 +226,16 @@ class Feature:
     positions: np.ndarray            # (N, 3) float64 ECEF
     triangles: np.ndarray            # (M, 3) int64 into positions
     tri_material: np.ndarray         # (M,) int: index into Content.materials
-    uvs: np.ndarray | None           # (N, 2) float64, only with textures
+    uvs: np.ndarray | None           # (N, 2) float64, only with textures; NaN: a part without UVs
     attributes: dict
     persistent_id: bool              # False: id made up from tile + feature index
+
+
+def join_uvs(parts):
+    """UVs of ``[(uvs or None, vertex count)]`` one below the other; NaN for a part without, None when none has any."""
+    if all(uv is None for uv, _n in parts):
+        return None
+    return np.vstack([np.full((n, 2), np.nan) if uv is None else uv for uv, n in parts])
 
 
 @dataclass
@@ -570,7 +577,7 @@ def _decode_glb(glb, url, rtc, table, with_textures, id_property, fetch, notes, 
     for root in scene_nodes.get("nodes", []):
         visit(root, base)
     feats = [Feature(k, np.vstack(v["p"]), np.vstack(v["t"]), np.concatenate(v["m"]),
-                     np.vstack(v["uv"]) if v["uv"] and all(u is not None for u in v["uv"]) else None,
+                     join_uvs([(uv, len(p)) for uv, p in zip(v["uv"], v["p"])]),
                      v["attrs"], v["persistent"]) for k, v in features.items()]
     return Content(url, feats, materials, batch_length or len(features), tri_total)
 

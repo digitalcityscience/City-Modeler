@@ -89,6 +89,14 @@ def test_textures_only_when_asked(fixture):
     assert tex.materials[0].image.startswith(b"\x89PNG") and tex.materials[0].image_ext == "png"
 
 
+def test_a_part_without_uvs_keeps_the_uvs_of_the_other_parts(tmp_path):
+    fix = fx.write_fixture(str(tmp_path), tex_split=8)   # 8 textured triangles, 4 in a part without UVs
+    tex = {b.key: b for b in _run(fix, with_textures=True).buildings}["BLDG_TEX"]
+    has_uv = ~np.isnan(tex.uvs[tex.triangles]).any(axis=(1, 2))
+    assert has_uv.tolist() == [True] * 8 + [False] * 4
+    assert fmt.join_uvs([(None, 3), (None, 2)]) is None
+
+
 def test_already_present_ids_are_not_loaded_again(fixture):
     res = _run(fixture, skip_ids=frozenset({"BLDG_A"}))
     assert "BLDG_A" not in {b.key for b in res.buildings}

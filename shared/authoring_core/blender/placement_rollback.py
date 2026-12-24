@@ -74,6 +74,7 @@ class PlacementSnapshot:
         import bpy
 
         from ...lod_helpers import lod_promotion_root
+        from ...object_helpers import breadth_first_descendants
 
         self.wall = wall
         self.mode = wall.mode
@@ -87,11 +88,8 @@ class PlacementSnapshot:
         }
         root = lod_promotion_root(wall) or wall
         members = {_pointer(wall): wall, _pointer(root): root}
-        stack = list(root.children)
-        while stack:
-            obj = stack.pop()
+        for obj in breadth_first_descendants(root):
             members.setdefault(_pointer(obj), obj)
-            stack.extend(obj.children)
         self.object_props = [(obj, _props(obj)) for obj in members.values()]
         materials = {}
         for obj in members.values():

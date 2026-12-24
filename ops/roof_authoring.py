@@ -18,6 +18,7 @@ from ..modeltyper.core import materials as mt_materials
 from ..shared import building_shapes, codelists, roof_shapes
 from ..shared.attribute_utils import CODE_SPACE_PREFIX
 from ..shared.authoring_core.blender.guards import refuse_if_record_backed
+from ..shared.authoring_core.blender.registry import scene_fact
 from ..shared.lod_helpers import lod_promotion_root
 from .building_authoring import (AUTHORED_SCHEMA, explode_authored, footprint_from_object, model_height,
                                  set_height, set_lod)
@@ -111,10 +112,12 @@ class CGML_OT_roof_add(Operator):
         from ..ui.tools import tool_active
         if context.mode == 'OBJECT' and tool_active(context, "cgml.roof_tool"):
             return True  # B19: the click picks the building
-        root, reason = roof_target(context)
-        if root is None:
+        active = context.active_object  # the gallery asks 13 times per redraw; execute looks again itself
+        reason = scene_fact(context, ("roof target", active.session_uid if active is not None else 0, context.mode),
+                            lambda: roof_target(context)[1])
+        if reason:
             cls.poll_message_set(reason)  # tooltip of the greyed-out button
-        return root is not None
+        return not reason
 
     def invoke(self, context, event):
         if self.from_tool and not self._pick_clicked(context, event):

@@ -58,6 +58,86 @@ def naive(obj, should_descend=None):
     return out
 
 
+def many_selected(wm, registry):
+    """The Attributes panel says the same of a big selection as before, without walking it on every redraw."""
+    card = mod("ui.attribute_card")
+    roots = [building(f"M{i:03}") for i in range(200)]
+    for root in roots:
+        root["cgml_source"], root["bldg:storeysAboveGround"] = "authored", 2
+    walls = [o for root in roots for o in root.children if o["cgml3_feature"] == "WallSurface"]
+    for wall in walls:
+        wall.data.materials.append(bpy.data.materials.new(wall.name))
+    wm.cgml_panel_tab = "EDIT"
+
+    def select(objs, active):
+        for o in bpy.context.selected_objects:
+            o.select_set(False)
+        for o in objs:
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = active
+        bpy.context.view_layer.update()
+
+    def panel():
+        return "\n".join(ui_dump.panel_lines(card.CGML3_PT_Attributes, ui_dump.ours(bpy.types.Panel)))
+
+    def redraw_ms():
+        panel()  # the first one after a change looks at the selection
+        times = []
+        for _ in range(9):
+            t = time.perf_counter()
+            panel()
+            times.append(time.perf_counter() - t)
+        return min(times) * 1000
+
+    family = [o for root in roots for o in (root, *root.children)]
+    for what, active in (("building", roots[0]), ("wall", walls[0])):
+        select([active], active)
+        one = redraw_ms()
+        check(f"one {what}: no count", "selected" not in panel())
+        select(family, active)
+        many = redraw_ms()
+        check(f"Attributes redraw, active {what}: 200 buildings selected cost what one costs", many < 3 * one + 2,
+              f"{one:.2f} -> {many:.2f} ms")
+        check("they are counted", "200 selected: changes go to all" in panel())
+    check("walls are counted", "(+199 selected)" in panel())
+    check("same values", "differs" not in panel())
+    card.element_write(walls[7], card.codelists.element_fields("WallSurface")[0], "x")
+    registry.REGISTRY.mark_dirty()
+    check("another wall has another material", "— differs —" in panel())
+    select([roots[0], roots[1]], roots[0])
+    check("smaller selection", "2 selected" in panel())
+    wm.cgml_attr_storeys = 5
+    check("the card writes to all selected, nothing differs", [r["bldg:storeysAboveGround"] for r in roots[:3]] == [5, 5, 2]
+          and "[label] —" not in panel())
+    select(roots[:3], roots[0])
+    check("one more selected has other storeys", "[label] —" in panel())
+
+
+def unload_all():
+    """Unload All takes objects, meshes and materials with it, and nothing another object still uses."""
+    bg, bm = mod("ops.browse_gml"), mod("common.background_job")
+
+    def counts():
+        return [len(d) for d in (bpy.data.objects, bpy.data.meshes, bpy.data.materials)]
+    repo = os.path.join(HERE, "..", "..", "test_files", "CityJSON", "3dbag_delft_5.city.json")
+    bpy.ops.cgml3.browse_gml_file(filepath=os.path.abspath(repo))
+    while bm.is_running():
+        time.sleep(0.02)
+    session, before = bg.active_session(bpy.context), counts()
+    bpy.ops.cgml3.browse_select(action='SET', indices="0,1,2")
+    bpy.ops.cgml3.browse_load()
+    loaded = counts()
+    check("Load", len(session.loaded) == 3 and all(n > b for n, b in zip(loaded, before)), f"{before} -> {loaded}")
+    shared = next(m for o in bg._feature_objects(session)[0].children_recursive if o.type == 'MESH'
+                  for m in o.data.materials if m is not None)
+    name = shared.name
+    add("user's own").data.materials.append(shared)
+    bpy.ops.cgml3.browse_unload(all=True)
+    check("Unload All removes objects, meshes and materials", counts() == [before[0] + 1, before[1] + 1, before[2] + 1]
+          and not session.loaded, f"{before} -> {counts()}")
+    check("a material another object uses stays", bpy.data.materials.get(name) is not None)
+
+
 def main():
     ui_dump.enable()
     for obj in list(bpy.data.objects):
@@ -167,6 +247,9 @@ def main():
     check("one read for the panel, its poll and History", len(reads) == n + 1, str(len(reads) - n))
     fc.review_event("INC-1", "HUMAN_APPROVED", "me")
     says("decided", "CHECK", "Nothing in this scene waits for your review")
+
+    many_selected(wm, registry)
+    unload_all()
 
     print("[ALL PASS]" if not FAILURES else f"[FAIL] {len(FAILURES)}: {FAILURES}")
     sys.exit(bool(FAILURES))
