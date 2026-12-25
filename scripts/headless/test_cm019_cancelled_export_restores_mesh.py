@@ -41,19 +41,21 @@ def main():
     before = state()
 
     for version in ("3.0", "2.0"):
-        for stop in (1, 2, 3, "error"):
+        for stop in (2, 3, 4, "error"):
             maps = []
 
             def steps(job):
                 out = os.path.join(job.temp_dir(), "o.gml")
                 with eg.new_ids() as ids:
-                    for n, step in enumerate(eg.write_gml_steps(job, eg.options(citygml_version=version), out, ids), 1):
+                    export, sent = eg.write_gml_steps(job, eg.options(citygml_version=version), out, ids), None
+                    for n in range(1, 99):
+                        step = export.send(sent)
                         maps.append(helpers.export_child_map)
-                        if n == 3 and stop == "error":
+                        if n == 4 and stop == "error":
                             raise ValueError("Refusing to export")
                         if n == stop:
                             job.cancel()
-                        yield step
+                        sent = yield step
             job = bj.Job("Export", steps, undo=False)
             try:
                 bj.run(job)

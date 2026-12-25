@@ -173,6 +173,7 @@ def geometry_check():
           and bpy.context.mode == 'EDIT_MESH' and bpy.context.view_layer.objects.active == wall, bpy.context.mode)
     with view():
         bpy.ops.object.mode_set(mode='OBJECT')
+        bpy.ops.object.select_all(action='DESELECT')   # else only this building is checked, before Esc comes
     button("cgml.check_geometry")
     yield 0.3
     folders = set(glob.glob(os.path.join(tempfile.gettempdir(), "cgml_validate_*")))

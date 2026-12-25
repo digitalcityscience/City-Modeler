@@ -51,6 +51,14 @@ def new_ids():
         raise
 
 
+def _writer(version):
+    if version == '2.0':
+        from ..io_v2.writer.exporter import export_steps
+    else:
+        from ..io.writer.exporter import export_steps
+    return export_steps
+
+
 def write_gml_steps(job, opt, out, ids, *, target="file", selected=None):
     """Write ``opt.scope`` of the scene to ``out`` (in the job's folder). Returns the export's record, not stored on the
     scene yet. ``ids``: from ``new_ids``. ``selected``: these objects with what belongs to them, instead of the scope.
@@ -60,10 +68,8 @@ def write_gml_steps(job, opt, out, ids, *, target="file", selected=None):
     ctx, scene = bpy.context, job.scene()
     if selected is None:
         selected = export_scope.scope_objects(ctx.view_layer, scene, opt.scope, opt.scope_gml_ids)
-    if opt.citygml_version == '2.0':
-        from ..io_v2.writer.exporter import export_steps
-    else:
-        from ..io.writer.exporter import export_steps
+    # the first import of a session takes almost a second
+    export_steps = yield background_job.in_thread(_writer, opt.citygml_version)
     print(f"[CityGML] exporter={export_steps.__module__}")
     skipped, more = [], {}
     if hasattr(opt, "unclassified_surface_type"):  # not an option of Export to 3DCityDB

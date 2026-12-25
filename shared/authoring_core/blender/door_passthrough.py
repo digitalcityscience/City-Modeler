@@ -153,11 +153,12 @@ def _is_eligible_door(obj) -> bool:
 
 
 def _polygons_from_door_mesh(obj, door_id: str, context) -> Tuple[ExportPolygon, ...]:
-    from ...facade_placement import flatten_synthetic_opening
     depsgraph = context.evaluated_depsgraph_get()
     obj_eval = obj.evaluated_get(depsgraph)
     mesh = obj_eval.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
-    flatten_synthetic_opening(obj, mesh)
+    if obj.get("cgml_synthetic_opening_depth"):   # facade_placement.SYNTHETIC_OPENING_DEPTH_KEY; the module needs the add-on
+        from ...facade_placement import flatten_synthetic_opening
+        flatten_synthetic_opening(obj, mesh)
     try:
         if not mesh or not mesh.polygons:
             return ()
