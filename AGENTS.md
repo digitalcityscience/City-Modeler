@@ -83,12 +83,12 @@ class CGML3_OT_example(background_job.JobOperator, bpy.types.Operator):   # no '
         path = self.filepath                 # the operator is gone while the job runs: copy what it needs
         def steps(job):                      # a generator, on the main thread
             doc = yield background_job.in_thread(read, path, free=True)   # no bpy in read(); free: the user may go on working
-            with removed_on_failure():       # Esc and errors close the generator: roll back here or in finally
+            with SceneBuild() as build:      # common/builder_support/scene_build.py; Esc and errors remove what it made
                 for i, part in enumerate(doc.parts, 1):
-                    build(part)
+                    make(part, build)        # build.add(new datablock), build.slots_of(mesh), build.link(), build.parent()
                     yield background_job.progress(i, len(doc.parts), "buildings")
                 yield background_job.last_step("adding to the scene")     # cannot be cancelled from here on
-                link_everything()
+                build.commit()               # links, parents, material slots and the World, all at once
             job.result('INFO', "Opened ...")
         return background_job.Job(f"Opening {os.path.basename(path)}", steps)
 ```

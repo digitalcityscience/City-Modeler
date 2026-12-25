@@ -40,7 +40,6 @@ from ..citydb import errors as db_errors
 from ..citydb.catalog import CatalogRow
 from ..citydb.connection import CityDBTarget
 from ..common import background_job
-from ..common.unified_builder import removed_on_failure
 from ..shared.browse.gml_index import FeatureIndexEntry
 from ..shared.browse.proxy_geometry import build_proxy_arrays
 from ..shared.browse.selection import DEFAULT_LOAD_LIMIT, format_levels, limit_message, lod_summary
@@ -53,7 +52,6 @@ from .browse_gml import (
     SOURCE_PATH_PROP,
     BrowseSession,
     _apply_origin,
-    _browse_import_filters,
     _ensure_proxy,
     _redraw_views,
     _remove_empty_collections,
@@ -448,18 +446,6 @@ def unload(session: DBBrowseSession, *, fids: Optional[Set[int]] = None, objecti
     return removed
 
 
-def _loaded_collection(context):
-    coll = bpy.data.collections.get(LOADED_COLLECTION)
-    if coll is None:
-        coll = bpy.data.collections.new(LOADED_COLLECTION)
-    if coll.name not in context.scene.collection.children:
-        try:
-            context.scene.collection.children.link(coll)
-        except RuntimeError:
-            pass
-    return coll
-
-
 def _remove_empty_loaded_children() -> None:
     coll = bpy.data.collections.get(LOADED_COLLECTION)
     if coll is None:
@@ -467,58 +453,6 @@ def _remove_empty_loaded_children() -> None:
     for child in list(coll.children):
         if not child.all_objects and not child.children:
             bpy.data.collections.remove(child)
-
-
-_NAME_SUFFIX = re.compile(r"\.\d{3}$")
-
-
-def _merge_into(dst, src) -> None:
-    """Move objects and child collections of ``src`` into ``dst``; same-named children merge."""
-    for o in list(src.objects):
-        if o.name not in dst.objects:
-            dst.objects.link(o)
-        src.objects.unlink(o)
-    for child in list(src.children):
-        base = _NAME_SUFFIX.sub("", child.name)
-        same = next((c for c in dst.children if _NAME_SUFFIX.sub("", c.name) == base), None)
-        src.children.unlink(child)
-        if same is not None:
-            _merge_into(same, child)
-            bpy.data.collections.remove(child)
-        else:
-            dst.children.link(child)
-
-
-def _merge_new_collections(context, colls_before: Set[int], name: str) -> None:
-    """One collection per load: the per-building imports each made their own."""
-    new = [c for c in context.scene.collection.children if c.as_pointer() not in colls_before
-           and c.name != LOADED_COLLECTION]
-    if not new:
-        return
-    first = new[0]
-    for other in new[1:]:
-        _merge_into(first, other)
-        context.scene.collection.children.unlink(other)
-        bpy.data.collections.remove(other)
-    first.name = name
-
-
-def _move_to_loaded(context, new_objects, colls_before: Set[int]) -> None:
-    """Collections the import created go under ``CityDB Loaded``; loose objects are linked there."""
-    target = _loaded_collection(context)
-    scene_coll = context.scene.collection
-    for coll in list(scene_coll.children):
-        if coll.as_pointer() in colls_before or coll == target:
-            continue
-        scene_coll.children.unlink(coll)
-        if coll.name not in target.children:
-            target.children.link(coll)
-    for o in new_objects:
-        if scene_coll in o.users_collection or not o.users_collection:
-            if o.name not in target.objects:
-                target.objects.link(o)
-            if o.name in scene_coll.objects:
-                scene_coll.objects.unlink(o)
 
 
 # --------------------------------------------------------------------------- load job
@@ -592,8 +526,7 @@ def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str =
                 job.result('WARNING', session.message)
                 return
             job.scene()
-            yield from _import_steps(job, ImportRun(bpy.context, session, out, rows, load_ids, missing, skipped, mode,
-                                                    result, t_start))
+            yield from _import_steps(job, ImportRun(session, out, rows, load_ids, missing, skipped, mode, result, t_start))
 
     return background_job.Job(f"Loading {len(load_ids)} building{'s' if len(load_ids) != 1 else ''} from "
                               f"{session.label}", steps, name=LOAD_JOB)
@@ -603,6 +536,7 @@ def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str =
 # lxml/numpy and took ~250 ms; done in the worker it never blocks the UI.
 # [1] is the heavy module whose presence means "already loaded" (existing_origin loads the small importer ones)
 _IMPORTER_MODULES = ("common.unified_builder", "common.builder_support.v3.materials",
+                     "common.builder_support.scene_build",
                      "common.builder_support.v3.importer", "common.builder_support.v2.materials",
                      "common.builder_support.semantic_explode")
 # Packages those modules come from; their .pyc are written by a separate process.
@@ -675,78 +609,74 @@ def _preload_importer() -> None:
 
 def _import_steps(job, run: "ImportRun"):
     """One building per step. Nothing can bring back the buildings this load replaces: then it is not cancelled."""
-    if run.start():
-        job.changed = True
-        yield background_job.last_step("replacing the loaded buildings")
-    with removed_on_failure():
-        n = len(run.queue)
-        for i in range(n):
-            run.step()
-            yield background_job.progress(i + 1, n, "buildings")
+    from ..common.unified_builder import SceneBuild, build_steps
+    if run.replaced():
+        yield from browse_gml.replacing(job, run.unload)
+    with SceneBuild() as build:
+        sources = yield background_job.in_thread(run.sources)
+        coll = build.collection("CityDB " + os.path.splitext(os.path.basename(run.path))[0])
+        for source in sources:
+            source.root = coll
+        yield from build_steps(job, build, sources, skip=Exception)   # one that fails does not stop the others
+        for source in sources:
+            if source.error is not None:
+                print(f"[CityDB Browse] import of {source.gml_id} failed: {source.error}")
         yield background_job.last_step("adding to the scene")
-        job.result(*run.finish())
+        if build.has_objects():
+            scene_coll = bpy.context.scene.collection
+            loaded = bpy.data.collections.get(LOADED_COLLECTION) or build.add(bpy.data.collections.new(LOADED_COLLECTION))
+            if loaded.name not in scene_coll.children:
+                build.link(scene_coll, loaded)
+            build.link(loaded, coll)
+        else:
+            build.roll_back()
+        build.commit()
+        yield background_job.progress(0, 0, "adding to the scene")
+        job.result(*run.finish(build))
 
 
 class ImportRun:
-    """Imports the citydb-tool export one building per ``step``.
+    """Imports the citydb-tool export building by building: each is one member cut out of the export (T08 fragment,
+    byte range from the index the worker built)."""
 
-    Each step cuts one member out of the export (T08 fragment, byte range from
-    the index the worker built) and hands it to the common importer.
-    """
-
-    def __init__(self, context, session: DBBrowseSession, path: str, rows: Dict[int, CatalogRow],
+    def __init__(self, session: DBBrowseSession, path: str, rows: Dict[int, CatalogRow],
                  load_ids: List[int], missing: List[int], skipped: List[int], mode: str, result, t_start: float):
         self.session, self.path, self.rows = session, path, rows
         self.load_ids, self.missing, self.skipped, self.mode = load_ids, missing, skipped, mode
         self.result, self.t_start = result, t_start
-        self.index = result.get("index")
-        self.queue = list(range(len(self.index.entries))) if self.index is not None else []
-        self.steps: List[float] = []
-        self.import_s = 0.0
         self.untranslated: Set[str] = set()
 
-    def start(self) -> int:
-        """The number of objects removed: the same features (or other versions of them) are replaced."""
-        objectids = {self.rows[f].objectid for f in self.load_ids if self.rows[f].objectid}
-        n = unload(self.session, fids=set(self.load_ids), objectids=objectids)
-        from ..common.import_landing import ImportSnapshot
-        self.colls_before = {c.as_pointer() for c in bpy.context.scene.collection.children}
-        self.snapshot = ImportSnapshot()
-        return n
+    def replaced(self) -> list:
+        """The same features (or other versions of them) in the scene."""
+        self.objectids = {self.rows[f].objectid for f in self.load_ids if self.rows[f].objectid}
+        return _feature_objects(self.session, set(self.load_ids), self.objectids)
 
-    def step(self) -> None:
-        """Import one building."""
-        from ..common import import_citygml_auto
+    def unload(self) -> None:
+        unload(self.session, fids=set(self.load_ids), objectids=self.objectids)
+
+    def sources(self) -> list:
+        """Worker thread: a builder source per building."""
+        from ..common.unified_builder import GmlSource
         from ..shared.browse.fragment import build_fragment
+        from ..shared.builder_payload import ImportFilters
 
-        fi = self.queue.pop(0)
-        t = time.perf_counter()
-        frag = build_fragment(self.index, [fi], origin=self.session.origin)
-        self.untranslated |= set(frag.untranslated_namespaces or ())
-        tmp = f"{os.path.splitext(self.path)[0]}_{fi}.gml"  # in the job's folder
-        try:
-            with open(tmp, "wb") as fh:
-                fh.write(frag.data)
-            context = bpy.context
-            with _browse_import_filters(context.scene, 2 if self.mode == 'LOD2' else None):
-                import_citygml_auto(tmp, context, import_appearance=True, data=frag.data)
-        except Exception as exc:
-            print(f"[CityDB Browse] import of {self.index.entries[fi].gml_id} failed: {exc}")
-        dt = time.perf_counter() - t
-        self.steps.append(dt)
-        self.import_s += dt
+        out, index = [], self.result.get("index")
+        for fi in range(len(index.entries) if index is not None else 0):
+            frag = build_fragment(index, [fi], origin=self.session.origin)
+            self.untranslated |= set(frag.untranslated_namespaces or ())
+            source = GmlSource(f"{os.path.splitext(self.path)[0]}_{fi}.gml", data=frag.data,
+                               filters=ImportFilters(lods={2} if self.mode == 'LOD2' else None))
+            source.gml_id = index.entries[fi].gml_id
+            out.append(source)
+        return out
 
-    def finish(self):
+    def finish(self, build):
         """``(level, message)``"""
         from ..common.import_landing import finish_import
 
         context = bpy.context
         session, rows = self.session, self.rows
-        t = time.perf_counter()
-        new_objects = self.snapshot.new_objects()
-        _merge_new_collections(context, self.colls_before,
-                               "CityDB " + os.path.splitext(os.path.basename(self.path))[0])
-        _move_to_loaded(context, new_objects, self.colls_before)
+        new_objects = build.new_objects()
         by_objectid: Dict[str, int] = {rows[f].objectid: f for f in self.load_ids}
         tagged: Set[int] = set()
         for o in new_objects:
@@ -779,22 +709,21 @@ class ImportRun:
             warnings.append("namespaces without mapping: " + ", ".join(sorted(self.untranslated)))
         _refresh_loaded(session)
         write_proxy_states(session)
-        level, message, _summary = finish_import(context, self.snapshot, frame=False, warnings=warnings)
+        level, message, _summary = finish_import(context, build, frame=False, warnings=warnings)
         # B84: what was loaded is the base of the pending changes (after the landing moved it)
         from . import commit_citydb
         loaded_roots = {o[OBJECTID_PROP]: (o, int(o[DB_FEATURE_ID_PROP])) for o in new_objects
                         if o.get(OBJECTID_PROP) in by_objectid and by_objectid[o[OBJECTID_PROP]] in tagged}
         commit_citydb.stamp(context.scene, session, loaded_roots)
-        self.steps.append(time.perf_counter() - t)
         session.last_load = {
             "features": len(tagged), "requested": len(self.load_ids), "members": self.result["members"],
-            "export_s": self.result["export_s"], "import_s": self.import_s, "objects": len(new_objects),
-            "max_step_s": max(self.steps), "steps": len(self.steps), "warnings": warnings, "message": message,
+            "export_s": self.result["export_s"], "import_s": build.seconds, "objects": len(new_objects),
+            "warnings": warnings, "message": message,
             "mode": self.mode, "ids": list(self.load_ids), "skipped": list(self.skipped),
             "missing": list(self.missing), "seconds": time.perf_counter() - self.t_start,
         }
         print(f"[CityDB Browse] {self.result['members']} feature(s) exported in {self.result['export_s']:.2f} s, "
-              f"imported in {self.import_s:.2f} s ({len(self.steps)} steps, longest {max(self.steps) * 1000:.0f} ms)")
+              f"imported in {build.seconds:.2f} s")
         session.message = f"DB: {message}"
         return level, session.message
 
@@ -1068,31 +997,29 @@ class CGML3_OT_db_browse_find(background_job.JobOperator, bpy.types.Operator):
             return _report_start_error(self, exc)
 
 
-class CGML3_OT_db_browse_unload(bpy.types.Operator):
+class CGML3_OT_db_browse_unload(background_job.JobOperator, bpy.types.Operator):
     """Remove the loaded buildings from the scene and show their outlines again. The database is not changed"""
     bl_idname = "cgml3.db_browse_unload"
     bl_label = "Unload"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'REGISTER'}
 
     all: BoolProperty(name="All", default=False, description="Unload every building loaded from this city model")
-
-    poll = background_job.poll_idle
 
     def invoke(self, context, event):
         return browse_gml.confirm_unshow(self, context, event)
 
-    def execute(self, context):
+    def build_job(self, context):
         s = active_session(context)
         if s is None:
             self.report({'ERROR'}, "No 3DCityDB buildings found yet (Find Buildings in View)")
-            return {'CANCELLED'}
+            return None
         targets = set(s.loaded) if self.all else (s.selected & s.loaded)
         if not targets:
             self.report({'WARNING'}, "No loaded building selected")
-            return {'CANCELLED'}
-        n = unload(s, fids={s.rows[i].id for i in targets})
-        self.report({'INFO'}, f"Unloaded {len(targets)} building(s), {n} objects removed")
-        return {'FINISHED'}
+            return None
+        fids = {s.rows[i].id for i in targets}
+        return browse_gml.unload_job(
+            len(targets), lambda: f"Unloaded {len(targets)} building(s), {unload(s, fids=fids)} objects removed")
 
 
 class CGML3_OT_db_browse_close(bpy.types.Operator):

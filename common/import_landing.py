@@ -2,35 +2,22 @@
 # Year: 2026
 # common/import_landing.py
 """
-Shared end of every import (file, streaming, DB): find what was added,
-land the view on it and build the one-line report.
+Shared end of every import (file, DB, 3D Tiles): land the view on what was added
+and build the one-line report.
 """
 
 from __future__ import annotations
 
-import time
 import traceback
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import bpy
 
 from ..shared.import_origin import FAR_FROM_ORIGIN_M, is_far_from_origin
 from ..shared.import_summary import ImportSummary, count_root_features, format_summary
 from ..shared.view_landing import land_on_objects
-
-
-class ImportSnapshot:
-    """Remembers which objects existed before an import."""
-
-    def __init__(self):
-        self.object_ptrs = {o.as_pointer() for o in bpy.data.objects}
-        self.t0 = time.perf_counter()
-
-    def new_objects(self):
-        return [o for o in bpy.data.objects if o.as_pointer() not in self.object_ptrs]
-
-    @property
-    def seconds(self) -> float:
-        return time.perf_counter() - self.t0
+from .background_job import JobFailed
 
 
 def _root_collection(scene, new_objects):
@@ -81,13 +68,13 @@ def _activate_first_feature(context, new_objects) -> None:
             continue
 
 
-def finish_import(context, snapshot: ImportSnapshot, *, frame: bool = True, warnings=(), not_loaded=()):
-    """Land on the imported objects and return ``(level, message, summary)``.
+def finish_import(context, build, *, frame: bool = True, warnings=(), not_loaded=()):
+    """Land on the objects of ``build`` (``SceneBuild``) and return ``(level, message, summary)``.
 
     ``level`` is ``'INFO'`` or ``'WARNING'`` (no features, or warnings).
     """
-    new_objects = snapshot.new_objects()
-    summary = ImportSummary(seconds=snapshot.seconds, warnings=list(warnings), not_loaded=list(not_loaded))
+    new_objects = build.new_objects()
+    summary = ImportSummary(seconds=build.seconds, warnings=list(warnings), not_loaded=list(not_loaded))
     summary.feature_counts = count_root_features(new_objects)
     summary.origin, summary.crs = _world_origin_and_crs(context.scene)
 
@@ -136,3 +123,16 @@ def report_import_error(operator, exc: BaseException, log_prefix: str = "citygml
     except Exception:
         pass
     operator.report({'ERROR'}, f"Import failed: {exc} (traceback in Text '{log_prefix}_*')")
+
+
+@contextmanager
+def reported(job, log_prefix: str = "citygml_import_error"):
+    """An error in the steps of an import ``job``: ``report_import_error`` words its result."""
+    try:
+        yield
+    except JobFailed:
+        raise
+    except Exception as exc:
+        report_import_error(SimpleNamespace(report=lambda level, text: job.result(next(iter(level)), text)), exc,
+                            log_prefix)
+        raise JobFailed(job.message) from exc

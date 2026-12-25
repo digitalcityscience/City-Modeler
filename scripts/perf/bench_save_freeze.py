@@ -396,8 +396,8 @@ def worker(src, result_path, sizes, steps, repeats):
         measure("Pick Buildings: index + preview (in one call)", index, profile=False, n=1)
         for s in sizes:
             n = min(s or 10 ** 9, len(session[0].entries))
-            measure(f"load picked buildings [{n}]", lambda: {"level": bg.load_features(
-                bpy.context, session[0], range(n), 'HIGHEST')[0]},
+            measure(f"load picked buildings [{n}]", lambda: {"level": mod("common.background_job").run(bg.load_job(
+                bpy.context, session[0], range(n), 'HIGHEST')).level},
                 before=lambda: bg.unload_features(session[0], list(session[0].loaded)), n=1 if n > 50 else repeats)
 
     # ---- repairs last: they change the scene (the file on disk is not touched)

@@ -63,7 +63,8 @@ SHAPES = {"SOLID", "MATERIAL", "RENDERED", "WIREFRAME"}
 TABS = ("OPEN", "EDIT", "CHECK", "SAVE")
 BEAT_S = 0.05
 JOB_LIMIT_S = 90          # a background job (index, download) is cancelled after this
-ASKING = {"cgml3.export_gml_file", "cgml3.export_cityjson_file", "cgml3.save_cityjson_source"}   # invoke opens a dialog
+ASKING = {"cgml3.export_gml_file", "cgml3.export_cityjson_file", "cgml3.save_cityjson_source",
+          "cgml3.browse_unload"}   # invoke opens a dialog
 HANG_S = 600              # headless: a single step may block this long, then the stack is dumped and Blender exits
 FREEZE_DUMP_S = 10        # interactive: the stack of a step that blocks this long goes to <out>.stacks.txt
 MAX_CHAOS_BUILDINGS = 12
@@ -926,6 +927,7 @@ def wrong_other_crs(c):
     try:
         c.op("cgml3.import_gml_file", load_mode='ALL',
              filepath=c.file("lod2_30" if lock and gr.same_crs(lock, "EPSG:28992") else "delft"))
+        yield from c.wait_job()
     finally:
         new = {o.name for o in bpy.data.objects} - before
         if lock and new:
@@ -936,6 +938,7 @@ def wrong_other_crs(c):
 def wrong_open_twice(c, key="lod2_30"):
     for _ in range(2):
         c.op("cgml3.import_gml_file", filepath=c.file(key), load_mode='ALL')
+        yield from c.wait_job()
     ids = [b.get("gml_id") for b in c.buildings()]
     c.detail["duplicate_gml_ids"] = len(ids) - len(set(ids))
 
@@ -944,6 +947,7 @@ def wrong_open_twice(c, key="lod2_30"):
 def wrong_load_twice(c):
     for _ in range(2):
         c.op("cgml3.browse_load", mode='HIGHEST')
+        yield from c.wait_job()
 
 
 @step("wrong.press_while_busy", lambda c: c.run.live and room(c), weight=2)

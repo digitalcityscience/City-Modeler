@@ -14,7 +14,6 @@ import traceback
 from pathlib import Path
 from types import SimpleNamespace
 from .ops.validate import validate_citygml3_xsd
-from .common import import_citygml_auto
 from .common.filter_utils import format_bbox_coords_string, parse_bbox_coords_string
 from .shared import georef as gr
 from .shared.load_limits import LOAD_ALL_MAX_FEATURES, LOAD_ALL_MAX_MB, ImportTooLarge
@@ -1076,10 +1075,53 @@ def _cityjson_lod_items(self, _context):
     return _CITYJSON_LOD_ITEMS[lods]
 
 
-class CGML3_OT_ImportGMLFile(Operator):
+def open_job(path, *, import_appearance=True, lod=None, undo=True):
+    """The job that opens a whole CityGML or CityJSON file (``lod``: which LoD of a CityJSON file)."""
+    summary = CGML3_OT_ImportGMLFile._sniff(path)
+    runtime = bpy.context.scene.cgml3
+    xsd, lenient = runtime.xsd_validate, runtime.xsd_lenient_validation
+    frame = _frame_view_after_import(bpy.context)
+
+    def check(job, folder):
+        """Worker thread: the file to read (CityGML 1.0 as a 2.0 copy) and what its validation says."""
+        source, warnings = path, []
+        if summary is not None and summary.version == '1.0':   # read as 2.0 after a namespace rewrite (T08)
+            from .shared.browse.fragment import write_translated_copy
+            source = os.path.join(folder, Path(path).stem + "_v2.gml")
+            missing_ns = write_translated_copy(path, source)
+            print("[CityGML Import] CityGML 1.0: namespaces rewritten to 2.0 in a temporary copy")
+            if missing_ns:
+                warnings.append("CityGML 1.0 namespaces without 2.0 mapping: " + ", ".join(missing_ns))
+        if xsd:
+            job.set_progress(0, 0, "XSD validation")
+        return source, warnings, _validate_citygml(source, True, lenient) if xsd else (None, None, None)
+
+    def steps(job):
+        from .common.import_landing import reported
+        from .common.unified_builder import CityJsonSource, GmlSource, open_steps
+        with reported(job):
+            if summary is not None and summary.format == "CityJSON":
+                yield from open_steps(job, CityJsonSource(path, lod=lod), frame=frame)
+                return
+            source, warnings, (problem, warning, xsd_log) = yield background_job.in_thread(check, job, job.temp_dir())
+            if xsd_log:
+                from .shared.export_helpers import log_text_to_blender
+                log_text_to_blender("citygml_xsd_check", xsd_log)
+            if problem:
+                raise background_job.JobFailed(problem)
+            if warning:
+                print(f"[CityGML Import] XSD warning (lenient): {warning}")
+                warnings.append(f"XSD (lenient): {warning[:200]}")
+            yield from open_steps(job, GmlSource(source, import_appearance=import_appearance), frame=frame,
+                                  warnings=warnings)
+
+    return background_job.Job(f"Opening {os.path.basename(path)}", steps, undo=undo)
+
+
+class CGML3_OT_ImportGMLFile(background_job.JobOperator, Operator):
     bl_idname = "cgml3.import_gml_file"
     bl_label = "Open Whole File"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'REGISTER'}
     bl_description = "Imports CityGML 2.0/3.0 or CityJSON 2.0/1.1, optionally with Appearance/Textures"
 
     filepath: StringProperty(name="CityGML", subtype='FILE_PATH')
@@ -1113,8 +1155,6 @@ class CGML3_OT_ImportGMLFile(Operator):
 
     _sniff_cache = {}
 
-    poll = background_job.poll_idle
-
     def invoke(self, ctx, evt):
         # Drag & drop (FileHandler) and scripted calls pass a path: no file browser.
         if self.filepath:
@@ -1128,10 +1168,6 @@ class CGML3_OT_ImportGMLFile(Operator):
         # Only static text. No access to props.filepath, no parser calls.
         return ("Load every building of a CityGML 2.0 / 3.0 or CityJSON file at once. For small files: a large one "
                 "asks first, and above 200 MB it is refused (use Pick Buildings from File)")
-
-    def _log_text(self, name_prefix, content):
-        from .shared.export_helpers import log_text_to_blender
-        log_text_to_blender(name_prefix, content)
 
     @classmethod
     def _sniff(cls, path):
@@ -1191,10 +1227,8 @@ class CGML3_OT_ImportGMLFile(Operator):
         return open_decision(summary, int(getattr(_get_citydb_prefs(ctx), "browse_threshold_features", 30)))
 
     def _open_cityjson(self, ctx, summary):
-        """CJ-02/CJ-05: CityJSON through cityjson_reader into the same builder. Above the Browse-first
-        threshold the GML question (Browse first / Load all); CityJSONSeq is always browsed."""
-        from .common.import_landing import ImportSnapshot, finish_import, report_import_error
-        from .common.unified_builder import import_cityjson_with_builder
+        """CJ-02/CJ-05: above the Browse-first threshold a CityJSON gets the GML question (Browse first / Load all);
+        CityJSONSeq is always browsed."""
         from .shared.cityjson_open import load_all_refusal
 
         kind, text = self._cityjson_decision(ctx, summary)
@@ -1208,19 +1242,7 @@ class CGML3_OT_ImportGMLFile(Operator):
             return self._browse()
         if self._undecided(ctx):
             return self._answer_missing(ctx, summary)
-        lod = self.cityjson_lod if self.cityjson_lod in summary.lods else None
-        snapshot = ImportSnapshot()
-        warnings = []
-        try:
-            notices, not_loaded = import_cityjson_with_builder(self.filepath, ctx, lod=lod)
-        except Exception as exc:
-            report_import_error(self, exc)
-            return {'CANCELLED'}
-        warnings.extend(notices)
-        level, message, _summary = finish_import(
-            ctx, snapshot, frame=_frame_view_after_import(ctx), warnings=warnings, not_loaded=not_loaded)
-        self.report({level}, message)
-        return {'FINISHED'}
+        return super().execute(ctx)
 
     def _browse(self):
         return bpy.ops.cgml3.browse_gml_file('INVOKE_DEFAULT' if self.options.is_invoke else 'EXEC_DEFAULT',
@@ -1255,7 +1277,7 @@ class CGML3_OT_ImportGMLFile(Operator):
             return
         col.prop_enum(self, "load_mode", 'ALL', text=f"Load All {n}", icon='IMPORT')
         if self.load_mode == 'ALL':
-            col.label(text="Slow, needs much memory; Blender does not react meanwhile", icon='INFO')
+            col.label(text="Slow, needs much memory", icon='INFO')
             if len(summary.lods) > 1 and summary.format == "CityJSON":
                 col.prop(self, "cityjson_lod")
 
@@ -1272,8 +1294,12 @@ class CGML3_OT_ImportGMLFile(Operator):
                                      "load_mode='ALL' to load everything")
         return {'CANCELLED'}
 
+    def build_job(self, ctx):
+        summary = self._sniff(self.filepath)
+        return open_job(self.filepath, import_appearance=self.import_appearance,
+                        lod=self.cityjson_lod if self.cityjson_lod in getattr(summary, "lods", ()) else None)
+
     def execute(self, ctx):
-        from .common.import_landing import ImportSnapshot
         from .shared.citygml_sniff import looks_like_citygml
 
         if not self.filepath:
@@ -1303,60 +1329,8 @@ class CGML3_OT_ImportGMLFile(Operator):
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
 
-        warnings = []
-        snapshot = ImportSnapshot()
+        return super().execute(ctx)
 
-        # CityGML 1.0 is read by the 2.0 importer after a namespace rewrite (T08).
-        source = self.filepath
-        translated = None
-        if summary is not None and summary.version == '1.0':
-            import tempfile
-            from .shared.browse.fragment import write_translated_copy
-            fd, translated = tempfile.mkstemp(prefix=Path(self.filepath).stem + "_v2_", suffix=".gml")
-            os.close(fd)
-            missing_ns = write_translated_copy(self.filepath, translated)
-            source = translated
-            print("[CityGML Import] CityGML 1.0: namespaces rewritten to 2.0 in a temporary copy")
-            if missing_ns:
-                warnings.append("CityGML 1.0 namespaces without 2.0 mapping: " + ", ".join(missing_ns))
-        try:
-            return self._import(ctx, source, snapshot, warnings)
-        finally:
-            if translated:
-                try:
-                    os.remove(translated)
-                except OSError:
-                    pass
-
-    def _import(self, ctx, source, snapshot, warnings):
-        from .common import import_citygml_auto
-        from .common.import_landing import finish_import, report_import_error
-
-        # Validation only if enabled
-        if ctx.scene.cgml3.xsd_validate:
-            problem, warning, xsd_log = _validate_citygml(source, True, ctx.scene.cgml3.xsd_lenient_validation)
-            if xsd_log:
-                self._log_text("citygml_xsd_check", xsd_log)
-            if problem:
-                self.report({'ERROR'}, problem)
-                return {'CANCELLED'}
-            if warning:
-                self.report({'WARNING'}, f"XSD warning (3DCityDB): {warning[:200]}... Import will continue.")
-                print(f"[CityGML Import] XSD warning (lenient): {warning}")
-                warnings.append("XSD (lenient)")
-
-        # the import itself (BBOX / gml:id filters are applied by the builder)
-        try:
-            warnings.extend(import_citygml_auto(source, ctx, import_appearance=self.import_appearance))
-        except Exception as exc:
-            report_import_error(self, exc)
-            return {'CANCELLED'}
-
-        level, message, _summary = finish_import(
-            ctx, snapshot, frame=_frame_view_after_import(ctx), warnings=warnings,
-        )
-        self.report({level}, message)
-        return {'FINISHED'}
 
 # ---------------- Operator: Datei-Export ----------------
 class CGML3_OT_ExportGMLFile(background_job.JobOperator, Operator):
@@ -1966,8 +1940,8 @@ class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
             return (ok, log) + _validate_citygml(out_gml, xsd, lenient)
 
         def steps(job):
-            from .common.import_landing import ImportSnapshot, finish_import, report_import_error
-            from .common.unified_builder import removed_on_failure
+            from .common.import_landing import reported
+            from .common.unified_builder import GmlSource, open_steps
 
             out_gml = os.path.join(job.temp_dir(), "export.gml")
             print("[CityGML DB-Import] Start DB export (3DCityDB v5)...")
@@ -1983,27 +1957,17 @@ class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
                 raise background_job.JobFailed(problem)
 
             job.scene()
-            yield background_job.last_step("building the scene")
-            context = bpy.context
-            snapshot = ImportSnapshot()
-            try:
-                with removed_on_failure():
-                    warnings = list(import_citygml_auto(out_gml, context) or ())
-            except ImportTooLarge as exc:
-                raise background_job.JobFailed(
-                    f"The export is too large to import at once (at most {LOAD_ALL_MAX_FEATURES:,} "
-                    f"features, {LOAD_ALL_MAX_MB:,.0f} MB) and nothing was imported: add a filter, or use 'Find Buildings "
-                    "in View' (Open > Database > Buildings) and load the buildings you need") from exc
-            except Exception as exc:
-                report_import_error(SimpleNamespace(report=lambda level, text: job.result(next(iter(level)), text)),
-                                    exc, "citydb_import_error")
-                raise background_job.JobFailed(job.message) from exc
+            with reported(job, "citydb_import_error"):
+                try:
+                    yield from open_steps(job, GmlSource(out_gml), frame=_frame_view_after_import(bpy.context),
+                                          warnings=[f"XSD warning (3DCityDB): {warning[:100]}"] if warning else ())
+                except ImportTooLarge as exc:
+                    raise background_job.JobFailed(
+                        f"The export is too large to import at once (at most {LOAD_ALL_MAX_FEATURES:,} "
+                        f"features, {LOAD_ALL_MAX_MB:,.0f} MB) and nothing was imported: add a filter, or use 'Find "
+                        "Buildings in View' (Open > Database > Buildings) and load the buildings you need") from exc
             print(f"[CityGML DB-Import] DB import completed ({time.time() - t0:.1f}s)")
-            if warning:
-                warnings.append(f"XSD warning (3DCityDB): {warning[:100]}")
-            level, message, _summary = finish_import(context, snapshot, frame=_frame_view_after_import(context),
-                                                     warnings=warnings)
-            job.result(level, f"DB: {message}")
+            job.result(job.level, f"DB: {job.message}")
 
         return background_job.Job("Loading from 3DCityDB", steps)
 

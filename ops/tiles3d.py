@@ -30,7 +30,7 @@ from bpy.types import Operator, PropertyGroup
 
 from ..citydb import credentials
 from ..common import background_job
-from ..common.unified_builder import next_uid, remove_since, removed_on_failure
+from ..common.builder_support.scene_build import SceneBuild
 from ..shared import georef as gr
 from ..shared.tiles3d import geo
 from ..shared.tiles3d import net
@@ -380,8 +380,9 @@ def existing_source_ids(scene) -> frozenset:
     return frozenset(ids)
 
 
-def _loaded_state(obj) -> str:
-    """Hash of what a load made and a user can edit: mesh, UVs, materials, transform, attributes."""
+def _loaded_state(obj, materials=None) -> str:
+    """Hash of what a load made and a user can edit: mesh, UVs, materials (``materials``: the slots it will have),
+    transform, attributes."""
     import numpy as np
     me, h = obj.data, hashlib.sha1()
     for blocks, attr, width, kind in ((me.vertices, "co", 3, np.float32), (me.loops, "vertex_index", 1, np.int32),
@@ -391,7 +392,7 @@ def _loaded_state(obj) -> str:
         a = np.empty(len(blocks) * width, dtype=kind)
         blocks.foreach_get(attr, a)
         h.update(a.tobytes())
-    h.update(repr(([m and m.name for m in me.materials], [tuple(row) for row in obj.matrix_basis],
+    h.update(repr(([m and m.name for m in (me.materials if materials is None else materials)], [tuple(row) for row in obj.matrix_basis],
                    len(obj.modifiers), obj.get("tiles3d_attributes_json"),
                    sorted((k, str(v)) for k, v in obj.items() if k.startswith(ATTR_PREFIX)))).encode())
     return h.hexdigest()
@@ -466,8 +467,8 @@ class CGML3_OT_Tiles3DLoad(background_job.JobOperator, Operator):
                 result = yield background_job.in_thread(worker, job, free=True)
             except Exception as exc:
                 raise background_job.JobFailed(strip_queries(net.redact(_error_text(exc), auth))) from None
-            with removed_on_failure():
-                run = LoadRun(job.scene(), result, req, options, job.temp_dir())
+            with SceneBuild() as build:
+                run = LoadRun(build, job.scene(), result, req, options, job.temp_dir())
                 for i, b in enumerate(result.buildings, 1):
                     run.build(b)
                     yield background_job.progress(i, len(result.buildings), "buildings")
@@ -525,37 +526,37 @@ _NOTE_TEXT = {
 class LoadRun:
     """Builds the loaded buildings; the old versions they replace go in ``finish``, so a cancel keeps them."""
 
-    def __init__(self, scene, result, req, options, temp_dir):
-        self.scene, self.result, self.req, self.options, self.temp_dir = scene, result, req, options, temp_dir
+    def __init__(self, build, scene, result, req, options, temp_dir):
+        self.into, self.scene, self.result, self.req = build, scene, result, req
+        self.options, self.temp_dir = options, temp_dir
         self.created, self.failed = [], {}
         self.materials = {}
         # again, not from the operator: the user may have edited a building during the download
         self.replace, self.kept = texture_changes(scene, req.with_textures)
         name = f"3D Tiles: {req.source.name}"
-        self.coll = bpy.data.collections.get(name) or bpy.data.collections.new(name)
+        self.coll = bpy.data.collections.get(name) or build.collection(name)
         if self.coll.name not in scene.collection.children:
-            scene.collection.children.link(self.coll)
+            build.link(scene.collection, self.coll)
 
     def build(self, b):
         if b.key in self.kept:
             self.result.skipped.add(b.key)
             return
-        start = next_uid()
+        mark = self.into.mark()
         try:
             self.created.append(build_object(self, b))
         except Exception as exc:
             print(f"[3D Tiles] building {b.key} failed: {exc}")
             self.failed[b.key] = str(exc) or type(exc).__name__
-            self.materials = {k: m for k, m in self.materials.items() if m.session_uid < start}
-            remove_since(start)
+            gone = self.into.roll_back(mark)
+            self.materials = {k: m for k, m in self.materials.items() if m not in gone}
 
     def finish(self):
         """``(level, message)``"""
         if self.options["set_world"] and self.result.buildings:
-            w = gr.georef_world(self.scene)
-            w[gr.CRS] = self.req.scene_crs
-            for key, v in zip((gr.X_ORIGIN, gr.Y_ORIGIN, gr.Z_ORIGIN), self.result.origin):
-                gr.set_world_float(w, key, v)
+            self.into.world = {gr.CRS: self.req.scene_crs, **{
+                key: float(v) for key, v in zip((gr.X_ORIGIN, gr.Y_ORIGIN, gr.Z_ORIGIN), self.result.origin)}}
+        self.into.commit()
         # only those built: a building that failed keeps its old version
         replaced = [o for o in self.created if o[SOURCE_ID] in self.replace]
         for o in replaced:
@@ -618,13 +619,13 @@ def _material_for(run, spec, with_texture: bool):
     if mat is not None:
         return mat
     if textured:
-        mat = bpy.data.materials.new(f"3D Tiles {spec.name}")
+        mat = run.into.add(bpy.data.materials.new(f"3D Tiles {spec.name}"))
         _principled(mat, spec.base_color, _image(run, spec))
     else:
         name = "3D Tiles %02X%02X%02X" % tuple(int(max(0.0, min(1.0, c)) * 255) for c in spec.base_color[:3])
         mat = bpy.data.materials.get(name)
         if mat is None or not mat.get("tiles3d_material"):
-            mat = bpy.data.materials.new(name)
+            mat = run.into.add(bpy.data.materials.new(name))
             _principled(mat, spec.base_color, None)
     mat["tiles3d_material"] = True
     mat.diffuse_color = spec.base_color
@@ -636,7 +637,7 @@ def _image(run, spec):
     fd, path = tempfile.mkstemp(suffix="." + spec.image_ext, prefix="cm3dt_", dir=run.temp_dir)
     with os.fdopen(fd, "wb") as fh:
         fh.write(spec.image)
-    img = bpy.data.images.load(path)
+    img = run.into.add(bpy.data.images.load(path))
     img.name = f"3D Tiles {os.path.basename(spec.image_key.split('#')[0])}"
     img.pack()   # the .blend keeps the texture; the file goes with the job's folder
     return img
@@ -689,7 +690,8 @@ def build_object(run, b):
     import numpy as np
     origin = np.asarray(run.result.origin, float)
     v = (b.vertices - origin)
-    me = bpy.data.meshes.new(b.key)
+    me = run.into.add(bpy.data.meshes.new(b.key))
+    materials = run.into.slots_of(me)
     me.from_pydata(v.tolist(), [], b.triangles.tolist())
     # per triangle: a part without UVs gets the plain material (fmt.join_uvs)
     textured = (~np.isnan(b.uvs[b.triangles]).any(axis=(1, 2)) if b.uvs is not None and run.req.with_textures
@@ -700,8 +702,8 @@ def build_object(run, b):
         spec = b.materials[mi] if mi < len(b.materials) else None
         if spec is None:
             continue
-        slot[mi, tex] = len(me.materials)
-        me.materials.append(_material_for(run, spec, tex))
+        slot[mi, tex] = len(materials)
+        materials.append(_material_for(run, spec, tex))
     if slot:
         me.polygons.foreach_set("material_index", [slot.get(k, 0) for k in tri_slot])
     if b.uvs is not None and run.req.with_textures:
@@ -711,8 +713,8 @@ def build_object(run, b):
         layer.data.foreach_set("uv", np.nan_to_num(uv).ravel().tolist())
     me.update()
     if run.options["weld"]:
-        _clean(me, run.options["planar"])
-    obj = bpy.data.objects.new(b.key, me)
+        _clean(me, run.options["planar"], materials)
+    obj = run.into.add(bpy.data.objects.new(b.key, me))
     obj[SOURCE_ID] = b.key
     obj[UUID_PROP] = str(uuid.uuid4())
     obj[SOURCE_KEY] = run.req.source.key
@@ -735,8 +737,8 @@ def build_object(run, b):
     if b.geometry_check is not None:
         obj[CHECK_PROP] = json.dumps({"codes": b.geometry_check["codes"], "closed": b.geometry_check["closed"]})
     obj[ASKED_PROP] = bool(run.req.with_textures)
-    obj[LOADED_PROP] = _loaded_state(obj)
-    run.coll.objects.link(obj)
+    obj[LOADED_PROP] = _loaded_state(obj, materials)
+    run.into.link(run.coll, obj)
     return obj
 
 
@@ -784,7 +786,7 @@ def _ring_touches_itself(pts, tol=SLIVER_M) -> bool:
     return bool((d < tol).any()) or ring_self_intersects([tuple(q) for q in p])
 
 
-def _clean(me, planar: bool) -> None:
+def _clean(me, planar: bool, materials) -> None:
     import bmesh
     import math
     bm = bmesh.new()
@@ -795,7 +797,7 @@ def _clean(me, planar: bool) -> None:
     _drop_slivers(bm, list(bm.faces))
     if planar:
         # a textured triangle must not merge with an untextured one beside it: that one has no UVs
-        part_plain = me.uv_layers and any(_image_of(m) is None for m in me.materials)
+        part_plain = me.uv_layers and any(_image_of(m) is None for m in materials)
         bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(PLANAR_ANGLE_DEG), verts=bm.verts, edges=bm.edges,
                                  delimit={'MATERIAL'} if part_plain else set())
     bm.to_mesh(me)
@@ -958,7 +960,7 @@ def prepare_adoption(context, identity: str) -> tuple:
             taken[sid] = o.name
         elif o.get("gml_id") == sid:
             del o["gml_id"]
-        _clean(o.data, planar=True)   # the context mesh stays as delivered; a city object must be exportable
+        _clean(o.data, True, o.data.materials)   # the context mesh stays as delivered; a city object must be exportable
         o[ADOPTION_PROP] = mode
         store_source_attributes(o)
         adopted.append(o)

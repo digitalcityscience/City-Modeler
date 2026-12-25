@@ -3,6 +3,7 @@
 # Year: 2026
 import bpy, bmesh
 from .appearance import _resolve_image_path
+from ..scene_build import MaterialIndex
 from .xml_utils import _norm_id
 from ....shared.materials_common import normalize_crs_to_epsg
 from ....shared.semantic_appearance import (
@@ -155,7 +156,7 @@ def _palette_semantic_type(surface_type: str, installation_semantic_type: str | 
     return surface_type
 
 
-def _probe_texture_image(texfile: str | None) -> tuple[bool, bool]:
+def _probe_texture_image(texfile: str | None, by_name) -> tuple[bool, bool]:
     """Check whether a resolved texture path exists on disk and whether
     Blender can actually load it - the two facts ``TextureDescriptor``
     needs beyond "something referenced this polygon". Uses
@@ -174,7 +175,7 @@ def _probe_texture_image(texfile: str | None) -> tuple[bool, bool]:
     if not exists:
         return False, False
     try:
-        img = bpy.data.images.load(abs_path, check_existing=True)
+        img = by_name.load_image(abs_path)
         loads = img is not None
     except Exception:
         loads = False
@@ -256,12 +257,7 @@ def _apply_x3d_optics(mat, color) -> None:
         pass
 
 
-def index_materials() -> dict:
-    """``{name: material}`` as ``bpy.data.materials[name]`` answers (a local one before a linked one)."""
-    return {m.name: m for m in reversed(bpy.data.materials[:])}
-
-
-def get_or_create_material_by_name(name: str, texfile: str | None, color, by_name: dict):
+def get_or_create_material_by_name(name: str, texfile: str | None, color, by_name: MaterialIndex):
     rgba = _normalize_rgba(color)
 
     # WICHTIG: Beim Import sollen unterschiedliche Surfaces (WallSurface, RoofSurface, ...)
@@ -270,7 +266,7 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color, by_nam
     # auf dasselbe Material deduplizieren. Daher: Wenn ein Name vergeben ist, den
     # Namen als Identität behandeln und Material eindeutig pro Name anlegen.
     if name and name in by_name:
-        mat = by_name[name]
+        mat = by_name.reuse(name)
         # Only set up nodes if texture or color is explicitly provided
         if texfile or color:
             try:
@@ -280,7 +276,7 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color, by_nam
         return mat
 
     mat = bpy.data.materials.new(name=name or "ring_unknown")
-    by_name[mat.name] = mat
+    by_name.add(mat)
 
     # PERFORMANCE: Only create full node tree when textures or custom colors are used.
     # For default-colored materials (no texture, no color), skip the expensive node tree
@@ -294,7 +290,7 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color, by_nam
         nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
         tex = nt.nodes.new("ShaderNodeTexImage"); tex.location = (-600, 0)
         try:
-            img = bpy.data.images.load(bpy.path.abspath(texfile), check_existing=True)
+            img = by_name.load_image(bpy.path.abspath(texfile))
             tex.image = img
         except Exception:
             pass
@@ -324,32 +320,31 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color, by_nam
         _apply_diffuse_color_fallback(mat, rgba)
     return mat
 
-def ensure_material_slot(obj, mat):
-    ms = obj.data.materials
+def ensure_material_slot(ms, mat):
     # Fast path: check if material is already the last appended one (common case)
     count = len(ms)
     if count > 0 and ms[count - 1] and ms[count - 1].name == mat.name:
         return count - 1
-    for i, slot in enumerate(obj.material_slots):
-        if slot.material == mat:
+    for i, m in enumerate(ms):
+        if m == mat:
             return i
-    obj.data.materials.append(mat)
-    return len(obj.material_slots) - 1
+    ms.append(mat)
+    return len(ms) - 1
 
 
 # OPTIMIZED: Cached Version von ensure_material_slot
 # Die Standard-Version macht O(n) linear scan pro Aufruf.
 # Bei 200+ Materialien wird das zu O(n²) Gesamtkomplexität.
 # _mat_slot_cache wird pro apply_materials_uvs()-Aufruf frisch angelegt.
-def _ensure_material_slot_cached(obj, mat, cache):
+def _ensure_material_slot_cached(slots, mat, cache):
     """O(1) material slot lookup mit Dict-Cache."""
     mat_name = mat.name
     idx = cache.get(mat_name)
     if idx is not None:
         return idx
     # Slot noch nicht vorhanden – hinzufügen
-    obj.data.materials.append(mat)
-    idx = len(obj.material_slots) - 1
+    slots.append(mat)
+    idx = len(slots) - 1
     cache[mat_name] = idx
     return idx
 
@@ -366,7 +361,7 @@ def _get_or_create_material_fast(name, texfile, color, by_name):
     loading quadratic in the number of surfaces."""
     # Prüfe ob Material mit diesem Namen bereits existiert
     if name and name in by_name:
-        mat = by_name[name]
+        mat = by_name.reuse(name)
         try:
             mat.use_nodes = True
         except Exception:
@@ -384,7 +379,7 @@ def _get_or_create_material_fast(name, texfile, color, by_name):
         template_mat = by_name[template_name]
         mat = template_mat.copy()
         mat.name = name or "ring_unknown"
-        by_name[mat.name] = mat
+        by_name.add(mat)
         # The copy shares the visual node tree only. Every custom property of the template is
         # that polygon's own data (ids, surface type, LoD ... and, B88, its generic attributes,
         # which leaked onto every later surface of the same colour): apply_materials_uvs() sets
@@ -395,7 +390,7 @@ def _get_or_create_material_fast(name, texfile, color, by_name):
 
     # Kein Template vorhanden – Material komplett neu erstellen
     mat = bpy.data.materials.new(name=name or "ring_unknown")
-    by_name[mat.name] = mat
+    by_name.add(mat)
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
@@ -408,7 +403,7 @@ def _get_or_create_material_fast(name, texfile, color, by_name):
         tex = nt.nodes.new("ShaderNodeTexImage")
         tex.location = (-600, 0)
         try:
-            img = bpy.data.images.load(bpy.path.abspath(texfile), check_existing=True)
+            img = by_name.load_image(bpy.path.abspath(texfile))
             tex.image = img
         except Exception:
             pass
@@ -494,6 +489,8 @@ def apply_materials_uvs(
     gtex_by_poly,
     poly_to_image,
     gml_path,
+    slots,  # list of the materials of the mesh, filled here; they go onto the mesh when the load is complete
+    materials_by_name: MaterialIndex,
     ptex_by_poly=None,
     surface_attrs_by_poly=None,
     surface_id_by_poly=None,
@@ -504,10 +501,7 @@ def apply_materials_uvs(
     installation_semantic_type=None,  # appearance ticket 04: resolved Balcony/Chimney/generic subtype for this object, if it is a BuildingInstallation
     installation_unknown_subtype=False,  # appearance ticket 04: True if the above subtype is an unresolved BuildingInstallation value (diagnostics only)
     import_appearance_enabled=True,  # appearance ticket 04: forces semantic fallback (diagnostics: fallback_reason="disabled") when False
-    materials_by_name=None,  # {name: material}, kept up to date here; the caller of many features builds it once
 ):
-    if materials_by_name is None:
-        materials_by_name = index_materials()
     ptex_by_poly = ptex_by_poly or {}
     surface_attrs_by_poly = surface_attrs_by_poly or {}
     surface_id_by_poly = surface_id_by_poly or {}
@@ -727,7 +721,7 @@ def apply_materials_uvs(
             ptex or ptex_by_poly.get(poly_id) or gtex or poly_to_image.get(poly_id)
         )
         if _texture_target_resolves and texfile:
-            _image_exists, _image_loads = _probe_texture_image(texfile)
+            _image_exists, _image_loads = _probe_texture_image(texfile, materials_by_name)
         else:
             _image_exists, _image_loads = False, False
         texture_descriptor = TextureDescriptor(
@@ -775,7 +769,7 @@ def apply_materials_uvs(
         # OPTIMIZED: Template-basierte Material-Erstellung + cached Slot-Lookup
         mat = _get_or_create_material_fast(mat_name, effective_texfile, effective_color, materials_by_name)
         _apply_x3d_optics(mat, effective_color)
-        f.material_index = _ensure_material_slot_cached(obj, mat, _slot_cache)
+        f.material_index = _ensure_material_slot_cached(slots, mat, _slot_cache)
 
         try:
             epsg = _normalize_epsg(srs_poly)
@@ -959,7 +953,7 @@ def apply_materials_uvs(
                     if tex_src:
                         texfile = _resolve_image_path(gml_path, tex_src)
                         mat = get_or_create_material_by_name(f"{poly_id}", texfile, color if not texfile else None, materials_by_name)
-                        f.material_index = ensure_material_slot(obj, mat)
+                        f.material_index = ensure_material_slot(slots, mat)
                 _register_interior_face(is_exterior, loops, uv_layer, mat)
                 continue
 
@@ -1021,7 +1015,7 @@ def apply_materials_uvs(
    # Interior-Flags und Exterior-Bezug an die Materialien schreiben
    # ACHTUNG: Interior-Ring-Materialien haben ExteriorPolyId bereits im Hauptloop
    # korrekt gesetzt — hier nur setzen wenn noch nicht vorhanden.
-    for mat in obj.data.materials:
+    for mat in slots:
         if not mat:
             continue
         name = mat.name
@@ -1036,7 +1030,7 @@ def apply_materials_uvs(
                 mat["Interior"] = True
 
     # Legacy fallback: keep per-material uv_start too (may be overwritten when a material spans multiple rings)
-    for mat in obj.data.materials:
+    for mat in slots:
         if not mat:
             continue
         try:

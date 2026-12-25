@@ -130,6 +130,7 @@ def fragment_material_surfaces(obj, angle_deg=DEFAULT_ANGLE_DEG):
 def fragment_surfaces(objs, angle_deg=DEFAULT_ANGLE_DEG):
     """Split each unfragmented surface object of ``objs`` (see module docstring).
     Returns ``[(original, [new objects])]``."""
+    from ..common.builder_support.scene_build import SceneBuild
     from ..common.builder_support.semantic_explode import _extract_face_subset
     from .authoring_core.domain.ids import mint_gml_id
     done = []
@@ -140,7 +141,9 @@ def fragment_surfaces(objs, angle_deg=DEFAULT_ANGLE_DEG):
         new_objs = []
         for faces in rest:
             gid = mint_gml_id()
-            new = _extract_face_subset(obj, faces, f"{obj.get('cgml3_feature', 'Surface')}_{gid}")
+            build = SceneBuild()
+            new = _extract_face_subset(obj, faces, f"{obj.get('cgml3_feature', 'Surface')}_{gid}", build)
+            build.commit()   # its material slots
             for k in obj.keys():  # surface attributes travel along, the identity is new
                 if k not in ("gml_id", "cgml_rings"):
                     new[k] = obj[k]

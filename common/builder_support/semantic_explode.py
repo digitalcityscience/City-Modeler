@@ -48,6 +48,7 @@ import bmesh
 
 from ...shared.semantic_tree import BOUNDARY_SURFACE_TYPES, OPENING_FEATURE_TYPES
 from ...shared.schema_version import is_citygml2_0
+from .scene_build import SceneBuild
 
 _MAX_NAME_LEN = 63  # Blender object/mesh datablock name limit
 
@@ -80,36 +81,25 @@ def _object_name(surface_type: str, gml_id: str, fallback_key: str) -> str:
     return name[:_MAX_NAME_LEN]
 
 
-def _compact_material_slots(mesh) -> None:
-    """Drop material slots unused by the (already face-filtered) mesh,
-    remapping ``polygon.material_index`` to the compacted list.
+def _compact_material_slots(mesh, slots) -> None:
+    """Drop the materials of ``slots`` unused by the (already face-filtered) mesh, remapping
+    ``polygon.material_index`` to the compacted list.
 
     Not purely cosmetic: ticket 07's export reads every per-polygon fact
     (``gml_polygon_id``, ``con_surface_id``, ring ids, ...) off the
     material a face's ``material_index`` points at, so a wrong index here
     silently collapses every face of an exploded object onto one
     material's identity.
-
-    ``mesh.materials.clear()`` resets every polygon's ``material_index``
-    to 0 as a side effect (an out-of-range index would otherwise dangle
-    once the list is cleared) - so the original, pre-clear indices must be
-    snapshotted into a plain list first and remapped from that snapshot,
-    not re-read from the (by-then-zeroed) polygons.
     """
-    original_indices = [p.material_index for p in mesh.polygons]
-    used = sorted(set(original_indices))
+    used = sorted({p.material_index for p in mesh.polygons})
     if not used:
         return
-    remap = {old: new for new, old in enumerate(used)}
-    kept = [mesh.materials[i] for i in used]
-    mesh.materials.clear()
-    for m in kept:
-        mesh.materials.append(m)
-    for p, orig_idx in zip(mesh.polygons, original_indices):
-        p.material_index = remap[orig_idx]
+    slots[:] = [slots[i] for i in used]
+    for p in mesh.polygons:
+        p.material_index = used.index(p.material_index)
 
 
-def _extract_face_subset(source_obj, face_indices, name):
+def _extract_face_subset(source_obj, face_indices, name, build):
     """Return a new, not-yet-linked object holding only ``face_indices`` of
     ``source_obj``'s mesh (by position, matching ``mesh.polygons`` order).
 
@@ -122,7 +112,8 @@ def _extract_face_subset(source_obj, face_indices, name):
     file, which made loading many buildings quadratic.
     """
     source = source_obj.data
-    new_mesh = bpy.data.meshes.new(name)
+    new_mesh = build.add(bpy.data.meshes.new(name))
+    slots = build.slots_of(source)
     for key in source.keys():
         new_mesh[key] = source[key]
 
@@ -133,23 +124,22 @@ def _extract_face_subset(source_obj, face_indices, name):
     to_delete = [f for i, f in enumerate(faces) if i not in keep]
     bmesh.ops.delete(bm, geom=to_delete, context='FACES')
     used = sorted({f.material_index for f in bm.faces})
-    if source.materials:
+    if slots:
         for f in bm.faces:
             f.material_index = used.index(f.material_index)
-        for i in used:
-            new_mesh.materials.append(source.materials[i])
+        build.slots[new_mesh] = [slots[i] for i in used]
     bm.to_mesh(new_mesh)
     bm.free()
     if new_mesh.polygons:   # BMesh leaves an all-zero material_index out; the attribute must exist
         new_mesh.polygons[0].material_index = new_mesh.polygons[0].material_index
     new_mesh.update()
 
-    new_obj = bpy.data.objects.new(name, new_mesh)
+    new_obj = build.add(bpy.data.objects.new(name, new_mesh))
     new_obj.matrix_world = source_obj.matrix_world.copy()
     return new_obj
 
 
-def explode_building_into_semantic_objects(obj, collection, schema_version: str = "3.0") -> list:
+def explode_building_into_semantic_objects(obj, collection, schema_version: str = "3.0", build=None) -> list:
     """Split ``obj``'s flat mesh into boundary-surface/opening child objects.
 
     ``obj`` must be a flat (non-hierarchical, non-mesh-instance) Building or
@@ -160,7 +150,9 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
     to stamp the new objects' ``cgml_schema_version``/``cgml_source_element``
     (ticket 10) - the grouping logic itself is schema-neutral, keyed purely
     off material custom properties already written identically by both
-    readers' ``apply_materials_uvs``.
+    readers' ``apply_materials_uvs``. ``build``: the load this is part of,
+    which attaches the new objects when it is complete; without one they are
+    in the scene on return.
 
     Returns the new objects and marks ``obj["cgml_hierarchy_model"] =
     "semantic_objects"``; returns ``[]`` (mesh left untouched) if there was
@@ -178,7 +170,9 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
     if mesh is None or not mesh.polygons:
         return []
 
-    materials = mesh.materials
+    own = SceneBuild() if build is None else None
+    build = build or own
+    materials = build.slots_of(mesh)
 
     groups: dict[str, _SurfaceGroup] = {}
     for poly in mesh.polygons:
@@ -239,13 +233,13 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
 
     for key, grp in surface_groups:
         name = _object_name(grp.surface_type, grp.gml_id, key)
-        new_obj = _extract_face_subset(obj, grp.faces, name)
+        new_obj = _extract_face_subset(obj, grp.faces, name, build)
         new_obj["cgml3_feature"] = grp.surface_type
         new_obj["gml_id"] = grp.gml_id or key
         new_obj["cgml_schema_version"] = schema_version
         new_obj["cgml_source_element"] = source_elements["boundary"].format(type=grp.surface_type)
-        collection.objects.link(new_obj)
-        new_obj.parent = obj
+        build.link(collection, new_obj)
+        build.parent(new_obj, obj)
         # B76: the faces are in obj's local space; a copied world matrix applied obj's transform twice
         new_obj.matrix_basis.identity()
         new_objs.append(new_obj)
@@ -254,7 +248,7 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
 
     for key, grp in opening_groups:
         name = _object_name(grp.surface_type, grp.gml_id, key)
-        new_obj = _extract_face_subset(obj, grp.faces, name)
+        new_obj = _extract_face_subset(obj, grp.faces, name, build)
         new_obj["cgml3_feature"] = grp.surface_type
         new_obj["gml_id"] = grp.gml_id or key
         new_obj["structure_part"] = "opening"
@@ -263,9 +257,9 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
         if grp.filling_parent:
             new_obj["filling_parent_surface_id"] = grp.filling_parent
             new_obj["opening_surface_id"] = grp.filling_parent
-        collection.objects.link(new_obj)
+        build.link(collection, new_obj)
         parent_obj = surface_objs_by_gml_id.get(grp.filling_parent)
-        new_obj.parent = parent_obj if parent_obj is not None else obj
+        build.parent(new_obj, parent_obj if parent_obj is not None else obj)
         new_obj.matrix_basis.identity()  # B76: parents sit at obj's frame, the faces are obj-local
         new_objs.append(new_obj)
 
@@ -281,7 +275,9 @@ def explode_building_into_semantic_objects(obj, collection, schema_version: str 
     bm.to_mesh(mesh)
     bm.free()
     mesh.update()
-    _compact_material_slots(mesh)
+    _compact_material_slots(mesh, materials)
 
     obj["cgml_hierarchy_model"] = "semantic_objects"
+    if own is not None:
+        own.commit()
     return new_objs

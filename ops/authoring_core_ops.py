@@ -57,6 +57,18 @@ def _is_window_object(obj):
     )
 
 
+def _delete_selected(context, use_global):
+    """Blender's own delete takes a minute and a half for the 4200 objects of 300 buildings, ``batch_remove`` 1.4 s. The
+    result is the same only for local objects that nothing but collections of this scene uses; all else goes Blender's way."""
+    objects, scene = context.selected_objects, context.scene
+    mine = {scene.collection, *scene.collection.children_recursive}
+    if use_global or any(o.library or o.override_library or o.users != len(o.users_collection)
+                         or not mine.issuperset(o.users_collection) for o in objects):
+        return bpy.ops.object.delete(use_global=use_global)
+    bpy.data.batch_remove(objects)
+    return {'FINISHED'}
+
+
 def _is_roof_object(obj):
     return (
         obj is not None
@@ -247,7 +259,9 @@ class CGML_OT_guarded_delete(Operator):
         if 'FINISHED' in done:
             left = [ob for ob in map(bpy.data.objects.get, kids) if ob is not None]
             if left:
-                _remove_objects(left, "Deleting", with_data=False)  # meshes stay in the file, as after Blender's own delete
+                from ..shared.busy import busy
+                with busy("Deleting"):   # thousands of surfaces take Blender seconds
+                    _remove_objects(left, with_data=False)  # meshes stay in the file, as after Blender's own delete
         return done
 
     def _delete(self, context):
@@ -256,7 +270,7 @@ class CGML_OT_guarded_delete(Operator):
             return {'CANCELLED'}
         if not flag.is_enabled():
             self._close_openings(objects)
-            return bpy.ops.object.delete(use_global=self.use_global)
+            return _delete_selected(context, self.use_global)
 
         # RoofSurface has its own, simpler delete use case (CAC-P6.4: no
         # host/ring relation - see roof_usecases.delete_roof) - partitioned
@@ -313,7 +327,7 @@ class CGML_OT_guarded_delete(Operator):
             for o in legacy:
                 o.select_set(True)
             context.view_layer.objects.active = legacy[0]
-            bpy.ops.object.delete(use_global=self.use_global)
+            _delete_selected(context, self.use_global)
 
         return {'FINISHED'}
 

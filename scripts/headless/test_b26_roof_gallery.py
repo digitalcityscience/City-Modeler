@@ -9,7 +9,7 @@
 - the gallery says F9 adjusts pitch / ridge
 - an imported building with its LoD2 roof gets no gallery (B15 rule)
 - importing a file after New Building works (CRS without origin, fixed in
-  unified_builder._prepare_world)
+  unified_builder._plan_world)
 
 Usage (isolated profile, see tickets/README.md):
   BLENDER_USER_SCRIPTS=%TEMP%\\cgml-b01\\bscripts blender -b --factory-startup --python-use-system-env \\

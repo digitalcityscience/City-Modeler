@@ -5,7 +5,7 @@
 
 Background job: bbox query -> CityJSONFeature pages -> one CityJSON document, written as
 ``<cache>/cityjson_url/<source>_<bbox>.city.json``; then the main thread opens that file like any
-CityJSON file (``import_cityjson_with_builder``): real city objects with surfaces and attributes, not
+CityJSON file (``unified_builder.CityJsonSource``): real city objects with surfaces and attributes, not
 plain meshes. The area (Selection / 3D Cursor / Lon-Lat, buffer) is the 3D Tiles panel's.
 """
 from __future__ import annotations
@@ -145,30 +145,19 @@ class CGML3_OT_CityJSONURLLoad(background_job.JobOperator, Operator):
             return stats
 
         def steps(job):
+            from ..common.unified_builder import CityJsonSource, open_steps
             try:
                 stats = yield background_job.in_thread(worker, job, free=True)
             except Exception as exc:
                 raise background_job.JobFailed(tiles3d.strip_queries(str(exc))) from None
             job.scene()
-            yield background_job.last_step("building the scene")
-            job.result(*_open(path, lod, stats))
+            try:   # the file is built like Open does it
+                yield from open_steps(job, CityJsonSource(path, lod=lod), frame=not bpy.app.background)
+            except Exception as exc:   # CRS conflict, unreadable document, ...
+                raise background_job.JobFailed(str(exc)) from exc
+            job.result(job.level, f"{job.message} ({stats['buildings']} from the service, {stats['pages']} page(s))")
 
         return background_job.Job(f"Loading {src.label if src else 'CityJSON'}", steps, name="cityjson_url")
-
-
-def _open(path, lod, stats):
-    """Build the downloaded file like Open does; ``(level, message)``."""
-    from ..common.import_landing import ImportSnapshot, finish_import
-    from ..common.unified_builder import import_cityjson_with_builder, removed_on_failure
-    snapshot = ImportSnapshot()
-    try:
-        with removed_on_failure():
-            notices, not_loaded = import_cityjson_with_builder(path, bpy.context, lod=lod)
-    except Exception as exc:   # CRS conflict, unreadable document, ...
-        raise background_job.JobFailed(str(exc)) from exc
-    level, message, _summary = finish_import(bpy.context, snapshot, frame=not bpy.app.background, warnings=notices,
-                                             not_loaded=not_loaded)
-    return level, f"{message} ({stats['buildings']} from the service, {stats['pages']} page(s))"
 
 
 classes = (CGML3_CityJSONURLProps, CGML3_OT_CityJSONURLLoad)
