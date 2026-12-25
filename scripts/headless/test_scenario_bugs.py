@@ -170,10 +170,10 @@ def tile_textures(tmp):
     p.aoi_mode, p.lon, p.lat = 'COORDINATE', lon, lat
     real = t3._loaded_state
 
-    def breaks(o):
+    def breaks(o, *materials):
         if o.name == "BLDG_TEX":
             raise ValueError("made up")
-        return real(o)
+        return real(o, *materials)
     t3._loaded_state = breaks
     try:
         ours, _new, _rec = load(True)

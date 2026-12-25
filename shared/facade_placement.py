@@ -1524,25 +1524,26 @@ _AUTHORED_WINDOW_GLASS_IOR = 1.45
 _AUTHORED_WINDOW_GLASS_EMISSION = 0.08
 
 
-def _assign_authored_window_glass(fill) -> None:
+def _assign_authored_window_glass(fill, materials=None) -> None:
     """Give one newly-authored Window a dedicated readable viewport glass.
 
     The source slot supplies CityGML polygon/surface identifiers only.  The
     actual Blender material is new and untextured, so a wall texture or its
     opaque shader cannot leak into the Window.  The low emission lift and
     disabled back-face culling keep the thin prism legible in Material Preview
-    from frontal and oblique views.  Nothing imported calls this function.
+    from frontal and oblique views.  ``materials``: see
+    ``apply_synthetic_opening_depth``.
     """
-    mesh = fill.data
-    source = mesh.materials[0] if mesh.materials else None
+    materials = fill.data.materials if materials is None else materials
+    source = materials[0] if materials else None
     glass = bpy.data.materials.new("CGML_Authored_Window_Glass")
     if source is not None:
         for key in source.keys():
             glass[key] = source[key]
-    if mesh.materials:
-        mesh.materials[0] = glass
+    if materials:
+        materials[0] = glass
     else:
-        mesh.materials.append(glass)
+        materials.append(glass)
 
     rgba = _AUTHORED_WINDOW_GLASS_RGBA
     glass.diffuse_color = rgba
@@ -1626,7 +1627,7 @@ def _set_principled_input(node, names, value) -> None:
             return
 
 
-def _make_centered_prism(fill, world_normal, depth: float) -> None:
+def _make_centered_prism(fill, world_normal, depth: float, materials=None) -> None:
     """Replace a newly extracted opening face with a centred closed prism.
 
     ``create_joined_surfaces`` owns the planar wall-ring construction.  It is
@@ -1698,7 +1699,8 @@ def _make_centered_prism(fill, world_normal, depth: float) -> None:
     # ``gml_polygon_id``.  A prism's six faces must consequently have distinct
     # polygon identities while retaining the same Window surface identity and
     # appearance.  This affects only this freshly authored mesh.
-    base_material = mesh.materials[0] if mesh.materials else None
+    materials = mesh.materials if materials is None else materials
+    base_material = materials[0] if materials else None
     for index, poly in enumerate(mesh.polygons):
         if index == 0 or base_material is None:
             poly.material_index = 0
@@ -1706,8 +1708,8 @@ def _make_centered_prism(fill, world_normal, depth: float) -> None:
         material = base_material.copy()
         material.name = f"{base_material.name}_Prism_{index}"
         material["gml_polygon_id"] = f"ID_{uuid.uuid4().hex}"
-        mesh.materials.append(material)
-        poly.material_index = len(mesh.materials) - 1
+        materials.append(material)
+        poly.material_index = len(materials) - 1
     mesh.update()
 
 
@@ -1718,7 +1720,7 @@ def _make_centered_prism(fill, world_normal, depth: float) -> None:
 SYNTHETIC_OPENING_DEPTH_KEY = "cgml_synthetic_opening_depth"
 
 
-def apply_synthetic_opening_depth(fill, world_normal, semantic_type: str) -> bool:
+def apply_synthetic_opening_depth(fill, world_normal, semantic_type: str, materials=None) -> bool:
     """Give one imported, still-flat Window/Door opening the same 4 cm
     centred-prism depth authored openings get (window-door-upload ticket 02).
 
@@ -1729,6 +1731,8 @@ def apply_synthetic_opening_depth(fill, world_normal, semantic_type: str) -> boo
     interior/frame ring) is left untouched - reusing ``_make_centered_prism``
     on it would silently discard those extra faces, which is not "flat" in
     the sense this function assumes. Returns whether the depth was applied.
+    ``materials``: the list that becomes the slots of ``fill`` when its load is
+    complete (``SceneBuild``); default: its slots themselves.
     """
     mesh = fill.data
     if mesh is None or len(mesh.polygons) != 1:
@@ -1739,10 +1743,10 @@ def apply_synthetic_opening_depth(fill, world_normal, semantic_type: str) -> boo
     # is what makes every face of the solid come out amber instead of just
     # the original face, leaving the other 5 the old source colour.
     if semantic_type.strip().lower() in ("window", "windowsurface"):
-        _assign_authored_window_glass(fill)
-    _make_centered_prism(fill, world_normal, DEFAULT_WINDOW_DEPTH)
+        _assign_authored_window_glass(fill, materials)
+    _make_centered_prism(fill, world_normal, DEFAULT_WINDOW_DEPTH, materials)
     fill[SYNTHETIC_OPENING_DEPTH_KEY] = True
-    _mark_prism_as_multisurface(mesh)
+    _mark_prism_as_multisurface(mesh.materials if materials is None else materials)
     return True
 
 
@@ -1854,7 +1858,7 @@ def flat_synthetic_openings(objects):
             bpy.data.meshes.remove(flat)
 
 
-def _mark_prism_as_multisurface(mesh) -> None:
+def _mark_prism_as_multisurface(materials) -> None:
     """A freshly prism-ified opening (``_make_centered_prism``) always ends up
     with more than one face sharing one ``con_surface_id``. The exporter
     (``io/writer/exporter.py``) only groups such faces into a single
@@ -1872,13 +1876,13 @@ def _mark_prism_as_multisurface(mesh) -> None:
     polygons makes the exporter's own dedup guard discard and regenerate
     every one of them, which breaks id-preservation on round-trip.
     """
-    if not mesh.materials:
+    if not materials:
         return
-    ms_id = mesh.materials[0].get("gml_multisurface_id") or f"ID_{uuid.uuid4().hex}"
-    for mat in mesh.materials:
+    ms_id = materials[0].get("gml_multisurface_id") or f"ID_{uuid.uuid4().hex}"
+    for mat in materials:
         mat["gml_multisurface_id"] = ms_id
         mat["is_multisurface_member"] = True
-    for mat in mesh.materials[1:]:
+    for mat in materials[1:]:
         mat["gml_ring_id"] = f"{mat.get('gml_polygon_id')}_0_"
 
 

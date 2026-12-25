@@ -15,19 +15,24 @@ This is the only importer. Content outside the add-on's scope (interior spaces, 
 WaterBody, Relief, ... see ``builder_payload.skipped_features``) is skipped and reported with
 ``builder_payload.scope_notice``; a file above ``LOAD_ALL_MAX_MB`` is not imported at all (Browse
 first, or 3DCityDB v5, does that job).
+
+A load is ``build_steps`` of a job inside ``with SceneBuild() as build:``, then ``build.commit()``: the XML work runs in a
+thread, each building is a step, and the scene does not change before the commit.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
 import traceback
-from contextlib import contextmanager
 from pathlib import Path
 
 import bpy
 
 from ..shared import builder_payload as bp
 from ..shared import georef as gr
+from .background_job import Job, in_thread, last_step, progress, run
+from .builder_support.scene_build import SceneBuild
 from .builder_support.v3.importer import _safe_store_json_chunks
 from ..shared.citygml_reader import read_document
 from ..shared.load_limits import (  # noqa: F401  (re-exported for callers)
@@ -41,10 +46,6 @@ from ..shared.semantic_appearance import (
 
 # The builder reads a feature the way the IR holds it, like Bonsai reads an IFC entity:
 # a feature's own values only, an LoD filter that really filters, the 2.0 address read.
-
-
-def _scene_options(context):
-    return context.scene.cgml3 if not isinstance(context, dict) else bpy.context.scene.cgml3
 
 
 def import_filters(v, opts) -> bp.ImportFilters:
@@ -97,99 +98,65 @@ class _Versioned:
         self.apply_materials_uvs = apply_materials_uvs
 
 
-def _prepare_world(v: _Versioned, context, root):
-    """World CRS/origin as the importer sets them; returns (ref_origin, default_srs)."""
-    imp = v.imp
-    default_srs = root.get("srsName")
-    env_srs, _lower = imp._get_envelope_srs_and_corners(root)
-    try:
-        z_epsg = imp._extract_vertical_epsg(env_srs or default_srs or "")
-    except Exception:
-        z_epsg = ""
-    file_origin, file_crs = imp._determine_file_origin_and_crs(root)
-    return _set_world(context, file_origin, file_crs, z_epsg), default_srs
-
-
-def _set_world(context, file_origin, file_crs: str, z_epsg: str = ""):
-    """Write the file CRS/origin into our World keys unless the scene already has them (T01, B31/B32);
-    returns the reference origin the geometry is placed against."""
-    sc = context.scene if not isinstance(context, dict) else bpy.context.scene
-    is_local = bool(getattr(sc.cgml3, "import_local", False))
-    if not is_local and z_epsg:
-        gr.georef_world()[gr.Z_EPSG] = z_epsg
+def _plan_world(build: SceneBuild, file_origin, file_crs: str, z_epsg: str = ""):
+    """The file CRS/origin for our World keys unless the scene already has them (T01, B31/B32); the commit writes
+    them. Returns the reference origin the geometry is placed against."""
     # the georeference lives only in bpy.data.worlds["World"] (every reader uses it), never in the
     # scene's own world or in other add-ons' scene keys; a world-less scene gets "World"
-    world = gr.georef_world(sc)
-    if not is_local:
-        # a CRS without an origin: a building drawn in an empty scene (_ensure_crs) sets only the CRS
-        if (not gr.georef_in_use(world) or (gr.CRS not in world.keys()) or world[gr.CRS] == "Unknown CRS"
-                or not gr.same_crs(world[gr.CRS], file_crs)
-                or gr.X_ORIGIN not in world.keys() or gr.Y_ORIGIN not in world.keys()):
-            world[gr.CRS] = file_crs
-            gr.set_world_float(world, gr.X_ORIGIN, file_origin[0])
-            gr.set_world_float(world, gr.Y_ORIGIN, file_origin[1])
-            gr.set_world_float(world, gr.Z_ORIGIN, file_origin[2])
-        if gr.Z_ORIGIN not in world.keys():
-            gr.set_world_float(world, gr.Z_ORIGIN, file_origin[2])
-    if is_local:
+    new = build.world = build.world or {}
+    if getattr(bpy.context.scene.cgml3, "import_local", False):
         return tuple(float(c) for c in file_origin)
-    return (float(world[gr.X_ORIGIN]), float(world[gr.Y_ORIGIN]),
-            float(world.get(gr.Z_ORIGIN, file_origin[2])))
+    if z_epsg:
+        new[gr.Z_EPSG] = z_epsg
+    world = gr.world()
+    keys = {**(dict(world.items()) if world is not None else {}), **new}
+    # a CRS without an origin: a building drawn in an empty scene (_ensure_crs) sets only the CRS
+    if (not (gr.georef_in_use(world) or build.has_objects()) or keys.get(gr.CRS, "Unknown CRS") == "Unknown CRS"
+            or not gr.same_crs(keys[gr.CRS], file_crs)
+            or gr.X_ORIGIN not in keys or gr.Y_ORIGIN not in keys):
+        new[gr.CRS] = file_crs
+        new[gr.X_ORIGIN], new[gr.Y_ORIGIN], new[gr.Z_ORIGIN] = (float(c) for c in file_origin)
+    elif gr.Z_ORIGIN not in keys:
+        new[gr.Z_ORIGIN] = float(file_origin[2])
+    keys.update(new)
+    return tuple(float(keys[k]) for k in (gr.X_ORIGIN, gr.Y_ORIGIN, gr.Z_ORIGIN))
 
 
-class _Collections:
-    def __init__(self, imp, context, name):
-        self.imp = imp
-        self.root = imp.ensure_collection(context, name)
-        self._by_type = {}
-
-    def of(self, feature_type: str):
-        name = feature_type or "UnknownType"
-        sub = self._by_type.get(name)
-        if sub is None:
-            sub = next((c for c in self.root.children if c.name == name), None)
-            if sub is None:
-                sub = bpy.data.collections.new(name)
-                self.root.children.link(sub)
-            self._by_type[name] = sub
-        return sub
-
-
-def build_feature(payload: bp.FeaturePayload, ctx: "_BuildContext"):
-    """One city object -> one mesh object (plus the surface objects of a Building)."""
+def build_feature(payload: bp.FeaturePayload, ctx: "GmlSource"):
+    """One city object -> one mesh object (plus the surface objects of a Building), not in the scene yet."""
     geom = payload.geometry
     if not geom.faces:
         if (payload.feature_type in ("Building", *bp.TRANSPORT_TOP_TYPES)
-                and payload.gml_id in getattr(ctx, "part_owners", ())):
+                and payload.gml_id in ctx.part_owners):
             return _build_part_container(payload, ctx)
         return None
-    v = ctx.v
+    v, build = ctx.v, ctx.build
     feat_id = payload.gml_id
 
     implicit = payload.implicit
     geom_hash = None
     if ctx.geometry_cache and geom.verts and geom.faces and implicit is None:
         geom_hash = v.imp._compute_geometry_hash(geom.verts, geom.faces)
-    target = ctx.collections.of(payload.feature_type)
+    target = build.sub_collection(ctx.root, payload.feature_type or "UnknownType")
     if implicit is not None and implicit.fingerprint in ctx.implicit_meshes:
         mesh = ctx.implicit_meshes[implicit.fingerprint]
-        obj = bpy.data.objects.new(feat_id, mesh)
+        obj = build.add(bpy.data.objects.new(feat_id, mesh))
         is_mesh_instance = True
     elif geom_hash and geom_hash in ctx.geometry_cache:
         mesh = ctx.geometry_cache[geom_hash]
-        obj = bpy.data.objects.new(feat_id, mesh)
+        obj = build.add(bpy.data.objects.new(feat_id, mesh))
         is_mesh_instance = True
     else:
-        mesh = bpy.data.meshes.new(feat_id)
+        mesh = build.add(bpy.data.meshes.new(feat_id))
         mesh.from_pydata(geom.verts, [], geom.faces)
-        obj = bpy.data.objects.new(mesh.name, mesh)
+        obj = build.add(bpy.data.objects.new(mesh.name, mesh))
         is_mesh_instance = False
         if geom_hash and len(geom.faces) > 5:
             ctx.geometry_cache[geom_hash] = mesh
         if implicit is not None:
             ctx.implicit_meshes[implicit.fingerprint] = mesh
             mesh["ImplicitGeometry"] = True
-    target.objects.link(obj)
+    build.link(target, obj)
     ctx.id_to_obj[feat_id] = obj
 
     crs = ctx.feature_crs(feat_id)
@@ -209,14 +176,14 @@ def build_feature(payload: bp.FeaturePayload, ctx: "_BuildContext"):
                          filling_parent_surface_id_by_poly=geom.filling_parent_surface_id_by_poly)
         counters, warnings = v.apply_materials_uvs(
             obj, mesh, geom.surf_labels, ctx.matcolor_by_surface_id, ctx.ptex_by_ring,
-            ctx.gtex_by_poly, ctx.poly_to_image, ctx.path, ptex_by_poly=ctx.ptex_by_poly,
+            ctx.gtex_by_poly, ctx.poly_to_image, ctx.path, build.slots_of(mesh), build.materials,
+            ptex_by_poly=ctx.ptex_by_poly,
             surface_attrs_by_poly=geom.surf_attrs_by_poly, surface_id_by_poly=geom.surface_id_by_poly,
             multisurface_id_by_poly=geom.multisurface_id_by_poly,
             compositesurface_id_by_poly=geom.compositesurface_id_by_poly,
             installation_semantic_type=payload.installation_type,
             installation_unknown_subtype=payload.installation_unknown_subtype,
-            import_appearance_enabled=bool(ctx.import_appearance),
-            materials_by_name=ctx.materials_by_name, **extra,
+            import_appearance_enabled=bool(ctx.import_appearance), **extra,
         )
         ctx.diag_totals.merge(counters)
         for w in warnings:
@@ -234,10 +201,9 @@ def build_feature(payload: bp.FeaturePayload, ctx: "_BuildContext"):
     if payload.feature_type in ("Building", "BuildingPart") and not is_mesh_instance:
         if bool(getattr(ctx.options, "use_semantic_objects", False)):
             from .builder_support.semantic_explode import explode_building_into_semantic_objects
-            if v.schema == "2.0":
-                explode_building_into_semantic_objects(obj, target, schema_version="2.0")
-            else:
-                _give_openings_depth(explode_building_into_semantic_objects(obj, target))
+            surfaces = explode_building_into_semantic_objects(obj, target, schema_version=v.schema, build=build)
+            if v.schema == "3.0":
+                _give_openings_depth(surfaces, build)
 
     _apply_payload_attributes(obj, payload)
 
@@ -268,8 +234,9 @@ def _build_part_container(payload, ctx):
     Square whose geometry is all in its children: an empty object that keeps its id and attributes
     and becomes the children's parent."""
     feat_id = payload.gml_id
-    obj = bpy.data.objects.new(feat_id, bpy.data.meshes.new(feat_id))
-    ctx.collections.of(payload.feature_type).objects.link(obj)
+    build = ctx.build
+    obj = build.add(bpy.data.objects.new(feat_id, build.add(bpy.data.meshes.new(feat_id))))
+    build.link(build.sub_collection(ctx.root, payload.feature_type), obj)
     ctx.id_to_obj[feat_id] = obj
     crs = ctx.feature_crs(feat_id)
     if crs and crs != "Unknown CRS":
@@ -278,10 +245,6 @@ def _build_part_container(payload, ctx):
     obj["gml_id"] = feat_id
     _apply_payload_attributes(obj, payload)
     return obj
-
-
-class _BuildContext:
-    pass
 
 
 def _place_implicit(obj, implicit: bp.ImplicitPlacement, ctx):
@@ -294,16 +257,15 @@ def _place_implicit(obj, implicit: bp.ImplicitPlacement, ctx):
     obj["cgml3_implicit_template_id"] = implicit.template_id
 
 
-def _parent_keep_world(child_obj, parent_obj):
+def _parent_keep_world(build, child_obj, parent_obj):
     """``child.parent = parent`` keeps the child's local matrix, so a child placed with ``matrix_world``
     (an implicit instance) would move if the parent has a matrix of its own."""
-    child_obj.parent = parent_obj
     parent_world = parent_obj.matrix_world
-    if parent_world != parent_world.Identity(4):
-        child_obj.matrix_parent_inverse = parent_world.inverted_safe()
+    build.parent(child_obj, parent_obj,
+                 parent_world.inverted_safe() if parent_world != parent_world.Identity(4) else None)
 
 
-def _give_openings_depth(surface_objs):
+def _give_openings_depth(surface_objs, build):
     """CityGML 3 importer: every flat opening the semantic split produced gets a 4 cm depth."""
     from ..shared.facade_placement import apply_synthetic_opening_depth
     for opening in surface_objs:   # not children_recursive: it walks every object of the file
@@ -313,310 +275,342 @@ def _give_openings_depth(surface_objs):
         if mesh is None or not mesh.polygons:
             continue
         normal = (opening.matrix_world.to_3x3() @ mesh.polygons[0].normal).normalized()
-        apply_synthetic_opening_depth(opening, normal, str(opening.get("cgml3_feature") or ""))
+        slots = build.slots_of(mesh)
+        before = set(slots)
+        try:
+            apply_synthetic_opening_depth(opening, normal, str(opening.get("cgml3_feature") or ""), slots)
+        finally:   # it refuses a degenerate opening after the first new material
+            build.created += [m for m in slots if m not in before]
 
 
-def import_with_builder(filepath: str, context, *, schema: str, import_appearance: bool = True,
-                        max_mb: float | None = None, max_features: int | None = None,
-                        data: bytes | None = None) -> list:
-    """Build ``filepath`` from the IR. Returns the notices for the user (large file, skipped content).
-    ``data``: the content of ``filepath`` when the caller already holds it; the file is not opened then.
-    Raises ``ImportTooLarge`` (too many MB: nothing is read; too many features: nothing is built) or
-    ``ImportNotSupported`` (nothing is built)."""
-    try:
+class GmlSource:
+    """One CityGML document of a load and what ``build_feature`` looks up while its features are built.
+    ``data``: the content of ``path`` when the caller already holds it (a Browse fragment); the file is not opened then.
+    ``root``: the collection the features go into, default one named after ``path``. ``schema``: default from the file."""
+
+    def __init__(self, path: str, *, data: bytes | None = None, schema: str = "", import_appearance: bool = True,
+                 filters: bp.ImportFilters | None = None, root=None, max_mb: float | None = None,
+                 max_features: int | None = None):
+        self.path, self.data, self.schema, self.import_appearance = path, data, schema, import_appearance
+        self.filters, self.root = filters, root
+        self.max_mb = LOAD_ALL_MAX_MB if max_mb is None else max_mb
+        self.max_features = LOAD_ALL_MAX_FEATURES if max_features is None else max_features
+        self.notices, self.groups, self.error = [], [], None
+        self.geometry_cache, self.implicit_meshes, self.id_to_obj = {}, {}, {}
+        self.matcolor_by_surface_id, self.ptex_by_ring, self.poly_to_image = {}, {}, {}
+        self.ptex_by_poly, self.uv_start_by_ring, self.gtex_by_poly = {}, {}, {}
+        self.diag_totals, self.diag_warnings = AppearanceDiagnosticsCounters(), DeduplicatedWarnings()
+        self.unknown_subtypes = new_unknown_subtype_summary()
+
+    # --- the four parts of build_steps: main thread, worker thread, main thread, worker thread
+    def start(self, build: SceneBuild) -> None:
+        self.build, self.options = build, bpy.context.scene.cgml3
+        self.v = _Versioned(self.schema or _schema_of(self.path, self.data))
+        if self.filters is None:
+            self.filters = import_filters(self.v, self.options)
+        size = len(self.data) if self.data is not None else os.path.getsize(self.path)
+        text = size_notice(size / (1024 * 1024), float(self.options.import_streaming_threshold_mb), self.max_mb)
+        if text:
+            print("[CityGML Builder] " + text)
+            self.notices.append(text)
+
+    def read(self) -> None:
+        self.read_roots()
+        self.skip, self.reasons = bp.skipped_features(self.roots, self.v.schema, self.filters)
+        # a child kept below a filtered-out root is not counted
+        check_feature_count(sum(1 for r in self.roots if id(r) not in self.skip and self.filters.passes(r)),
+                            self.max_features)
+        if self.reasons:
+            self.notices.append(bp.scope_notice(self.reasons))
+            print("[CityGML Builder] " + self.notices[-1])
+
+    def read_roots(self) -> None:
         from lxml import etree as ET
-    except Exception:
-        import xml.etree.ElementTree as ET
-
-    v = _Versioned(schema)
-    opts = _scene_options(context)
-
-    # the 2.0 importer reads no filters when it is called with an options dict
-    filters = bp.ImportFilters() if (schema == "2.0" and isinstance(context, dict)) else import_filters(v, opts)
-    try:
-        threshold = float(opts.import_streaming_threshold_mb)
-    except Exception:
-        threshold = 30.0
-    notices = []
-    size = len(data) if data is not None else os.path.getsize(filepath)
-    size_text = size_notice(size / (1024 * 1024), threshold,
-                            LOAD_ALL_MAX_MB if max_mb is None else max_mb)
-    if size_text:
-        print("[CityGML Builder] " + size_text)
-        notices.append(size_text)
-
-    try:
         parser = ET.XMLParser(huge_tree=True, remove_blank_text=False)
-        root = (ET.fromstring(data, parser=parser) if data is not None
-                else ET.parse(filepath, parser=parser).getroot())
-    except TypeError:
-        root = ET.fromstring(data) if data is not None else ET.parse(filepath).getroot()
+        self.xml = (ET.fromstring(self.data, parser=parser) if self.data is not None
+                    else ET.parse(self.path, parser=parser).getroot())
+        self.data = None
+        self.roots = read_document(self.xml, warnings=[], report=[], upgrade=False, envelopes=bool(self.filters.bbox))
+        imp = self.v.imp
+        self.default_srs = self.xml.get("srsName") or ""
+        envelope_srs, _lower = imp._get_envelope_srs_and_corners(self.xml)
+        self.z_epsg = _vertical_epsg(imp, envelope_srs or self.default_srs)
+        self.origin, self.crs = imp._determine_file_origin_and_crs(self.xml)
+        self.shell_ids = shell_polygon_ids(self.xml) if self.v.schema == "3.0" else None
+        if self.import_appearance:
+            self._read_appearance(self.v.app)
 
-    warnings, report = [], []
-    roots = read_document(root, warnings=warnings, report=report, upgrade=False,
-                          envelopes=bool(filters.bbox))
+    def _read_appearance(self, app) -> None:
+        if any(isinstance(el.tag, str) and el.tag.endswith("Appearance") for el in self.xml.iter()):
+            self.matcolor_by_surface_id = app.parse_x3d_materials(self.xml)
+            textures = app.parse_parameterized_textures(self.xml, self.path)
+            self.ptex_by_ring, self.poly_to_image, self.ptex_by_poly = textures[:3]
+            self.uv_start_by_ring = textures[3] if len(textures) > 3 else {}
+            self.gtex_by_poly = app.parse_georeferenced_textures(self.xml, self.path)
+        try:
+            (Path(self.path).parent / "Appearance").mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
 
-    def set_appearance(ctx):
-        app = v.app
-        has_appearance = False
-        if import_appearance:
-            has_appearance = any(isinstance(el.tag, str) and el.tag.endswith("Appearance")
-                                 for el in root.iter())
-        if import_appearance and has_appearance:
-            ctx.matcolor_by_surface_id = app.parse_x3d_materials(root)
-            textures = app.parse_parameterized_textures(root, filepath)
-            ctx.ptex_by_ring, ctx.poly_to_image, ctx.ptex_by_poly = textures[:3]
-            ctx.uv_start_by_ring = textures[3] if len(textures) > 3 else {}
-            ctx.gtex_by_poly = app.parse_georeferenced_textures(root, filepath)
-        if import_appearance:
+    def place(self) -> None:
+        if not getattr(self.options, "import_local", False):
+            gr.check_crs(self.crs)
+        self.ref_origin = _plan_world(self.build, self.origin, self.crs, self.z_epsg)
+
+    def plan(self) -> None:
+        plan = bp.plan_document(self.roots, self.ref_origin, self.default_srs, schema=self.v.schema,
+                                filters=self.filters, shell_ids=self.shell_ids, skip=self.skip)
+        self.edges, self.total, self.planned = plan.edges, plan.total, len(plan.features)
+        types = {p.gml_id: p.feature_type for p in plan.features}
+        # an empty owner object keeps the id of a Building made of parts and of a Road (Railway, ...) whose
+        # geometry is all in its TrafficAreas / Sections (CityGML 2.0, CityJSON)
+        self.part_owners = {parent for parent, child, _kind in plan.edges
+                            if types.get(child) == "BuildingPart" or types.get(parent) in bp.TRANSPORT_TOP_TYPES}
+        self.owner_of = {child_id: parent_id for parent_id, child_id, _kind in plan.edges}
+        self.crs_by_id = self.feature_crs_ids([p.gml_id for p in plan.features])
+        self.groups = [(top, list(group)) for top, group in
+                       itertools.groupby(plan.features, key=lambda p: self.top_of(p.gml_id))]
+
+    def feature_crs_ids(self, ids) -> dict:
+        from ..shared.citygml_reader import document_ids
+        elements, out = document_ids(self.xml), {}
+        for feat_id in ids:
             try:
-                (Path(filepath).parent / "Appearance").mkdir(parents=True, exist_ok=True)
+                out[feat_id] = self.v.imp._infer_feature_crs(elements[feat_id])
             except Exception:
                 pass
+        return out
 
-    def feature_crs_factory():
-        from ..shared.citygml_reader import document_ids
-        elements = document_ids(root)
+    def feature_crs(self, feat_id: str) -> str:
+        return self.crs_by_id.get(feat_id, "Unknown CRS")
 
-        def feature_crs(feat_id):
-            el = elements.get(feat_id)
-            if el is None:
-                return "Unknown CRS"
-            try:
-                return v.imp._infer_feature_crs(el)
-            except Exception:
-                return "Unknown CRS"
-        return feature_crs
-
-    return _build_roots(
-        roots, filepath, context, v, opts, filters, notices, import_appearance=import_appearance,
-        max_features=max_features,
-        file_crs=lambda: v.imp._determine_file_origin_and_crs(root)[1],
-        set_appearance=set_appearance,
-        prepare_world=lambda: _prepare_world(v, context, root),
-        feature_crs_factory=feature_crs_factory,
-        shell_ids=lambda: shell_polygon_ids(root) if schema == "3.0" else None)
-
-
-def next_uid() -> int:
-    """The ``session_uid`` the next data-block gets at least (they only rise); see ``remove_since``."""
-    mark = bpy.data.meshes.new("cgml_mark")
-    uid = mark.session_uid
-    bpy.data.meshes.remove(mark)
-    return uid
-
-
-def remove_since(start: int) -> None:
-    """Remove every object, mesh, material and image created since ``start = next_uid()``."""
-    bpy.data.batch_remove([b for blocks in (bpy.data.objects, bpy.data.meshes, bpy.data.materials, bpy.data.images)
-                           for b in blocks if b.session_uid >= start])
-
-
-@contextmanager
-def removed_on_failure():
-    """A load that fails or is cancelled leaves nothing: what was created since goes, collections too."""
-    start = next_uid()
-    try:
-        yield
-    except BaseException:  # GeneratorExit: a cancelled job
-        remove_since(start)
-        bpy.data.batch_remove([c for c in bpy.data.collections if c.session_uid >= start])
-        raise
-
-
-def _roll_back(ctx, start: int) -> None:
-    """``remove_since``, and out of the lookups later features use."""
-    for cache in ("id_to_obj", "geometry_cache", "implicit_meshes", "materials_by_name"):
-        setattr(ctx, cache, {k: b for k, b in getattr(ctx, cache).items() if b.session_uid < start})
-    remove_since(start)
-
-
-def _build_roots(roots, filepath, context, v, opts, filters, notices, *, import_appearance, max_features,
-                 file_crs, set_appearance, prepare_world, feature_crs_factory, shell_ids) -> list:
-    """The scene from IR ``roots``, whatever reader made them (CityGML or CityJSON, CJ-02). The
-    callables give what only the source knows; they run in the order the GML builder always used."""
-    schema = v.schema
-    skip, reasons = bp.skipped_features(roots, schema, filters)
-    # before the scene changes (world, collections); a child kept below a filtered-out root is not counted
-    check_feature_count(sum(1 for r in roots if id(r) not in skip and filters.passes(r)),
-                        LOAD_ALL_MAX_FEATURES if max_features is None else max_features)
-    if reasons:
-        notice = bp.scope_notice(reasons)
-        print("[CityGML Builder] " + notice)
-        notices.append(notice)
-    sc = context.scene if not isinstance(context, dict) else bpy.context.scene
-    if not getattr(sc.cgml3, "import_local", False):
-        gr.check_crs(file_crs())
-
-    ctx = _BuildContext()
-    ctx.v, ctx.context, ctx.options, ctx.path = v, context, opts, filepath
-    ctx.import_appearance = import_appearance
-    from .builder_support.v3.materials import index_materials
-    ctx.materials_by_name = index_materials()
-    ctx.geometry_cache, ctx.id_to_obj = {}, {}
-    ctx.implicit_meshes = {}
-    ctx.diag_totals = AppearanceDiagnosticsCounters()
-    ctx.diag_warnings = DeduplicatedWarnings()
-    ctx.unknown_subtypes = new_unknown_subtype_summary()
-    ctx.matcolor_by_surface_id, ctx.ptex_by_ring, ctx.poly_to_image = {}, {}, {}
-    ctx.ptex_by_poly, ctx.uv_start_by_ring, ctx.gtex_by_poly = {}, {}, {}
-    set_appearance(ctx)
-
-    ctx.collections = _Collections(v.imp, context, f"{v.collection_prefix}:{Path(filepath).stem}")
-    ref_origin, default_srs = prepare_world()
-    ctx.feature_crs = feature_crs_factory()
-
-    plan = bp.plan_document(roots, ref_origin, default_srs or "", schema=schema,
-                            filters=filters, shell_ids=shell_ids(), skip=skip)
-    types = {p.gml_id: p.feature_type for p in plan.features}
-    # an empty owner object keeps the id of a Building made of parts and of a Road (Railway, ...) whose
-    # geometry is all in its TrafficAreas / Sections (CityGML 2.0, CityJSON)
-    ctx.part_owners = {parent for parent, child, _kind in plan.edges
-                       if types.get(child) == "BuildingPart" or types.get(parent) in bp.TRANSPORT_TOP_TYPES}
-    owner_of = {child_id: parent_id for parent_id, child_id, _kind in plan.edges}
-
-    def top_of(feat_id):
+    def top_of(self, feat_id: str) -> str:
         seen = set()
-        while feat_id in owner_of and feat_id not in seen:   # a file with repeated ids can hold a loop
+        while feat_id in self.owner_of and feat_id not in seen:   # a file with repeated ids can hold a loop
             seen.add(feat_id)
-            feat_id = owner_of[feat_id]
+            feat_id = self.owner_of[feat_id]
         return feat_id
 
-    # a feature that fails goes with its whole building: a half-built one would be exported as if complete
-    built, top, before, start, failed = 0, None, 0, 0, {}
-    for payload in plan.features:
-        if top_of(payload.gml_id) != top:
-            top, before, start = top_of(payload.gml_id), built, next_uid()
-        if top in failed:
-            continue
+    # --- main thread, one step per top-level feature
+    def features(self):
+        """Build the features; yields after each top-level one."""
+        if self.root is None:
+            name = f"{self.v.collection_prefix}:{Path(self.path).stem}"
+            self.root = (bpy.data.collections.get(name)
+                         or self.build.collection(name, bpy.context.scene.collection))
+        # a feature that fails goes with its whole building: a half-built one would be exported as if complete
+        built, failed = 0, {}
+        for top, payloads in self.groups:
+            mark, n = self.build.mark(), 0
+            if top not in failed:
+                try:
+                    for payload in payloads:
+                        n += build_feature(payload, self) is not None
+                    built += n
+                except Exception as exc:
+                    if not failed:
+                        traceback.print_exc()
+                    failed[top] = str(exc) or type(exc).__name__
+                    gone = self.build.roll_back(mark)
+                    for name in ("id_to_obj", "geometry_cache", "implicit_meshes"):   # what later features look up
+                        setattr(self, name, {k: b for k, b in getattr(self, name).items() if b not in gone})
+            yield
+        if failed:
+            self.notices.append(f"{len(failed)} feature(s) could not be built and were removed again, with their parts: "
+                                + "; ".join(f"{gid} ({why})" for gid, why in list(failed.items())[:5])
+                                + (" ..." if len(failed) > 5 else ""))
+            if not built:
+                raise ImportNotSupported(self.notices.pop())
+        if not built and self.skip:
+            raise ImportNotSupported(bp.scope_notice(self.reasons))
+
+        # a feature without geometry (a Section, a TrafficSpace) builds no object: its children hang below
+        # the nearest ancestor that has one (the old importer leaves them unparented)
+        for parent_id, child_id, _kind in self.edges:
+            if self.top_of(parent_id) in failed:
+                continue
+            while parent_id not in self.id_to_obj and parent_id in self.owner_of:
+                parent_id = self.owner_of[parent_id]
+            parent_obj, child_obj = self.id_to_obj.get(parent_id), self.id_to_obj.get(child_id)
+            if parent_obj is None or child_obj is None or parent_obj is child_obj:
+                continue
+            _parent_keep_world(self.build, child_obj, parent_obj)
+            child_obj["cgml_parent_id"] = parent_id
+        self.build.at_commit.append(lambda: self._committed(built))
+        self.v.imp._finalize_appearance_diagnostics(
+            self.diag_totals, self.diag_warnings, self.unknown_subtypes, label=f"CityGML{self.v.schema[0]}")
+        print(f"[CityGML Builder] built {built} feature(s) from the IR")
+
+    def _committed(self, built: int) -> None:
+        self.v.imp._disable_inline_subfeature_collections(self.root)
+        scene = bpy.context.scene.cgml3
+        scene.last_import_total = self.total
+        scene.last_import_imported = built
+        scene.last_import_filtered = self.total - self.planned
+
+    def landed(self):
+        """Steps after the commit; returns the texts of what was not loaded (``ImportSummary.not_loaded``)."""
+        return ()
+        yield
+
+
+def _vertical_epsg(imp, srs) -> str:
+    try:
+        return imp._extract_vertical_epsg(srs or "")
+    except Exception:
+        return ""
+
+
+def _schema_of(path: str, data: bytes | None) -> str:
+    """The builder schema of a CityGML file (a 1.0 file is read like 2.0)."""
+    from ..ops.validate_auto import detect_version_from_file
+    from ..shared.citygml_sniff import HEADER_BYTES, version_from_bytes
+    if data is None:
+        version, text = detect_version_from_file(path)
+    else:
+        version, text = version_from_bytes(data[:HEADER_BYTES]), "CityGML-Version konnte nicht erkannt werden"
+    schema = {'2.0': '2.0', '3.0': '3.0', '1.0': '2.0'}.get(version)
+    if schema is None:
+        raise ImportNotSupported(f"Not a CityGML 2.0 or 3.0 file ({text})")
+    print(f"[CityGML Import] CityGML {version} - shared builder, schema {schema}")
+    return schema
+
+
+class CityJsonSource(GmlSource):
+    """A CityJSON 2.0/1.1 file (CJ-02): ``cityjson_reader`` -> IR (a CityGML 3.0 document) -> the same builder as GML.
+    ``lod``: the LoD text to load ("2.2"); a building without it is left out and counted. ``doc`` (CJ-05, Browse first):
+    the document to build, already in memory; ``path`` then only names the collection. ``origin``: the session origin
+    of the whole file instead of one computed from ``doc``."""
+
+    def __init__(self, path: str, *, lod: str | None = None, doc: dict | None = None, origin=None, **kw):
+        super().__init__(path, schema="3.0", import_appearance=False, data=None if doc is None else b"", **kw)
+        self.lod, self.doc, self.fixed_origin = lod, doc, origin
+        self.browsed = doc is not None   # Browse first hands over the picked part of the file
+
+    def read_roots(self) -> None:
+        import json
+        from ..shared import cityjson_open as co
+        from ..shared import cityjson_reader as cj
         try:
-            if build_feature(payload, ctx) is not None:
-                built += 1
-        except Exception as exc:
-            if not failed:
-                traceback.print_exc()
-            failed[top] = str(exc) or type(exc).__name__
-            built = before
-            _roll_back(ctx, start)
-    if failed:
-        notices.append(f"{len(failed)} feature(s) could not be built and were removed again, with their parts: "
-                       + "; ".join(f"{gid} ({why})" for gid, why in list(failed.items())[:5])
-                       + (" ..." if len(failed) > 5 else ""))
-        if not built:
-            for coll in [*ctx.collections.root.children, ctx.collections.root]:
-                if not coll.all_objects:
-                    bpy.data.collections.remove(coll)
-            raise ImportNotSupported(notices[-1])
+            if self.doc is None:
+                self.doc = cj.load(self.path)
+            warnings, skipped = [], []
+            roots = cj.read_document(self.doc, warnings, skipped, lod=self.lod)
+        except (UnicodeDecodeError, json.JSONDecodeError, cj.CityJSONError) as exc:
+            raise ImportNotSupported(f"Not a readable CityJSON file: {exc}") from exc
+        for w in warnings:
+            print("[CityJSON Reader] " + w)
+        self.roots, self.missing = co.with_geometry(roots)
+        if self.missing:
+            self.notices.append(co.missing_lod_notice(self.lod, self.missing))
+        self.counts = co.skipped_counts(skipped)
+        if self.counts:
+            self.notices.append(bp.scope_notice([f"{n} {kind}" for kind, n in self.counts.items()]))
+        reference_system, origin = co.georeference(self.doc)
+        self.origin = origin if self.fixed_origin is None else tuple(float(c) for c in self.fixed_origin)
+        self.crs = self.v.imp._normalize_epsg(reference_system) if reference_system else "Unknown CRS"
+        self.z_epsg = _vertical_epsg(self.v.imp, reference_system)
+        self.default_srs, self.shell_ids = "", None
 
-    # a feature without geometry (a Section, a TrafficSpace) builds no object: its children hang below
-    # the nearest ancestor that has one (the old importer leaves them unparented)
-    for parent_id, child_id, _kind in plan.edges:
-        if top_of(parent_id) in failed:
+    def feature_crs_ids(self, ids) -> dict:
+        return {}   # CityJSON has no per-feature CRS: the World holds it (a GML feature without srsName gets none either)
+
+    def landed(self):
+        """Tag the top-level buildings with their source file and fingerprint (CJ-06: save into the source finds the
+        changed ones); buildings only: roads and furniture, CJ-07, are not merged into the source file."""
+        from ..ops.commit_citydb import cityjson_fingerprint
+        from ..shared import cityjson_open as co
+        from ..shared import cityjson_reader as cj
+        from ..shared.cityjson_merge import file_stat
+        from ..shared.export_scope import top_level_feature_objects
+        world = gr.georef_world()
+        world[co.SOURCE_FORMAT_KEY] = "CityJSON"
+        ids = {r.gml_id: str(r.extra.get("cgml3_cityjson_id") or r.gml_id) for r in self.roots
+               if r.feature_type in cj.BUILDING_TYPES}
+        path, mine, loaded = os.path.abspath(self.path), set(self.build.created), {}
+        bpy.context.view_layer.update()   # matrix_world of the new objects
+        for gid, obj in top_level_feature_objects(bpy.context.scene).items():
+            if gid in ids and obj in mine:
+                obj[co.SOURCE_PROP] = path
+                obj[co.FINGERPRINT_PROP] = cityjson_fingerprint(obj)
+                loaded[gid] = ids[gid]
+                yield progress(len(loaded), len(ids), "buildings checked in")
+        unloaded = co.unloaded_lods(self.doc, self.lod)
+        # CJ-03: a CityJSON export never overwrites its source; it notes when only part of it was loaded
+        co.remember_source(world, self.path, partial=self.browsed or bool(unloaded or self.missing or self.counts),
+                           loaded=loaded, stat=file_stat(self.path))
+        return co.not_loaded_items(self.counts, unloaded, self.lod, self.missing)
+
+
+def build_steps(job, build: SceneBuild, sources, skip=()):
+    """The steps of ``job`` that build ``sources`` into ``build``; the caller commits. A source that fails with one of
+    the exception types ``skip`` is left out and keeps it in ``error``; any other failure ends the load. Raises
+    ``ImportTooLarge`` (too many MB: nothing is read; too many features: nothing is built) or ``ImportNotSupported``."""
+    def each(method, *args):
+        for source in sources:
+            if source.error is None and not job.cancelled():
+                try:
+                    getattr(source, method)(*args)
+                except skip as exc:
+                    source.error = exc
+
+    job.set_progress(0, 0, "reading the file")
+    each("start", build)
+    yield in_thread(each, "read")
+    each("place")
+    yield in_thread(each, "plan")
+    groups = [g for s in sources for g in s.groups]
+    noun = "buildings" if all(g[1][0].feature_type == "Building" for g in groups) else "city objects"
+    done = 0
+    for source in sources:
+        if source.error is not None:
             continue
-        while parent_id not in ctx.id_to_obj and parent_id in owner_of:
-            parent_id = owner_of[parent_id]
-        parent_obj, child_obj = ctx.id_to_obj.get(parent_id), ctx.id_to_obj.get(child_id)
-        if parent_obj is None or child_obj is None or parent_obj is child_obj:
-            continue
-        _parent_keep_world(child_obj, parent_obj)
-        child_obj["cgml_parent_id"] = parent_id
-    v.imp._disable_inline_subfeature_collections(ctx.collections.root)
-
-    if not isinstance(context, dict) and hasattr(context.scene, "cgml3"):
-        context.scene.cgml3.last_import_total = plan.total
-        context.scene.cgml3.last_import_imported = built
-        context.scene.cgml3.last_import_filtered = plan.total - len(plan.features)
-    v.imp._finalize_appearance_diagnostics(
-        ctx.diag_totals, ctx.diag_warnings, ctx.unknown_subtypes, label=f"CityGML{schema[0]}")
-    print(f"[CityGML Builder] built {built} feature(s) from the IR")
-    if not built and skip:
-        raise ImportNotSupported(bp.scope_notice(reasons))
-    return notices
+        mark, before = build.mark(), done
+        try:
+            for _ in source.features():
+                done += 1
+                yield progress(done, len(groups), noun)
+        except skip as exc:
+            source.error = exc
+            build.roll_back(mark)
+            done = before + len(source.groups)
 
 
-def import_cityjson_with_builder(filepath: str, context, *, lod: str | None = None,
-                                 max_mb: float | None = None, max_features: int | None = None,
-                                 doc: dict | None = None, origin=None):
-    """Build a CityJSON 2.0/1.1 file (CJ-02): ``cityjson_reader`` -> IR (a CityGML 3.0 document) ->
-    the same builder as GML. ``lod``: the LoD text to load ("2.2"); a building without it is left out
-    and counted. ``doc`` (CJ-05, Browse first): the document to build, already in memory; ``filepath``
-    then only names the collection. ``origin``: the session origin of the whole file instead of one
-    computed from ``doc``. Returns ``(notices, not_loaded)`` (``ImportSummary.not_loaded`` texts);
-    raises like ``import_with_builder``."""
-    import json
-    from ..shared import cityjson_open as co
-    from ..shared import cityjson_reader as cj
-
-    browsed = doc is not None   # Browse first hands over the picked part of the file
-    v = _Versioned("3.0")
-    opts = _scene_options(context)
-    filters = import_filters(v, opts)
-    try:
-        threshold = float(opts.import_streaming_threshold_mb)
-    except Exception:
-        threshold = 30.0
-    notices = []
-    size_text = "" if doc is not None else size_notice(
-        os.path.getsize(filepath) / (1024 * 1024), threshold, LOAD_ALL_MAX_MB if max_mb is None else max_mb)
-    if size_text:
-        notices.append(size_text)
-    try:
-        if doc is None:
-            doc = cj.load(filepath)
-        warnings, skipped = [], []
-        roots = cj.read_document(doc, warnings, skipped, lod=lod)
-    except (UnicodeDecodeError, json.JSONDecodeError, cj.CityJSONError) as exc:
-        raise ImportNotSupported(f"Not a readable CityJSON file: {exc}") from exc
-    for w in warnings:
-        print("[CityJSON Reader] " + w)
-    roots, missing = co.with_geometry(roots)
-    if missing:
-        notices.append(co.missing_lod_notice(lod, missing))
-    counts = co.skipped_counts(skipped)
-    if counts:
-        notices.append(bp.scope_notice([f"{n} {kind}" for kind, n in counts.items()]))
-
-    reference_system, doc_origin = co.georeference(doc)
-    origin = doc_origin if origin is None else tuple(float(c) for c in origin)
-    crs = v.imp._normalize_epsg(reference_system) if reference_system else "Unknown CRS"
-    try:
-        z_epsg = v.imp._extract_vertical_epsg(reference_system)
-    except Exception:
-        z_epsg = ""
-
-    before = {o.as_pointer() for o in context.scene.objects}
-    notices = _build_roots(
-        roots, filepath, context, v, opts, filters, notices, import_appearance=False,
-        max_features=max_features, file_crs=lambda: crs, set_appearance=lambda _ctx: None,
-        prepare_world=lambda: (_set_world(context, origin, crs, z_epsg), ""),
-        # CityJSON has no per-feature CRS: the World holds it (a GML feature without srsName gets none either)
-        feature_crs_factory=lambda: (lambda _feat_id: "Unknown CRS"), shell_ids=lambda: None)
-    world = gr.georef_world()
-    world[co.SOURCE_FORMAT_KEY] = "CityJSON"
-    unloaded = co.unloaded_lods(doc, lod)
-    # CJ-06: which buildings came from this file, as built (save into the source finds the changed ones)
-    from ..shared.cityjson_merge import file_stat
-    # (buildings only: roads and furniture, CJ-07, are not merged into the source file)
-    loaded = _stamp_cityjson_roots(context, os.path.abspath(filepath), before,
-                                   {r.gml_id: str(r.extra.get("cgml3_cityjson_id") or r.gml_id) for r in roots
-                                    if r.feature_type in cj.BUILDING_TYPES})
-    # CJ-03: a CityJSON export never overwrites its source; it notes when only part of it was loaded
-    co.remember_source(world, filepath, partial=browsed or bool(unloaded or missing or counts),
-                       loaded=loaded, stat=file_stat(filepath))
-    return notices, co.not_loaded_items(counts, unloaded, lod, missing)
+def open_steps(job, source, *, frame: bool, warnings=()):
+    """The steps of ``job`` that open one whole file and tell its result."""
+    from .import_landing import finish_import
+    with SceneBuild() as build:
+        yield from build_steps(job, build, [source])
+        yield last_step("adding to the scene")
+        build.commit()
+        yield progress(0, 0, "adding to the scene")
+        not_loaded = yield from source.landed()
+        level, message, _summary = finish_import(bpy.context, build, frame=frame,
+                                                 warnings=[*warnings, *source.notices], not_loaded=not_loaded)
+    job.result(level, message)
 
 
-def _stamp_cityjson_roots(context, filepath: str, before: set, ids: dict) -> dict:
-    """Tag the top-level buildings built now (``ids``: gml_id -> CityJSON id) with their source file and
-    fingerprint (CJ-06); returns the tagged ``{gml_id: CityJSON id}``."""
-    from ..ops.commit_citydb import cityjson_fingerprint
-    from ..shared import cityjson_open as co
-    from ..shared.export_scope import top_level_feature_objects
-    context.view_layer.update()   # matrix_world of the new objects
-    out = {}
-    for gid, obj in top_level_feature_objects(context.scene).items():
-        if gid in ids and obj.as_pointer() not in before:
-            obj[co.SOURCE_PROP] = filepath
-            obj[co.FINGERPRINT_PROP] = cityjson_fingerprint(obj)
-            out[gid] = ids[gid]
-    return out
+def _build_now(source):
+    """``source`` in the scene when this returns, without the landing of ``open_steps`` (tests, benchmarks)."""
+    left = []
+
+    def steps(job):
+        with SceneBuild() as build:
+            yield from build_steps(job, build, [source])
+            build.commit()
+            left.extend((yield from source.landed()))
+    run(Job(f"Opening {Path(source.path).name}", steps, undo=False))
+    return left
+
+
+def import_with_builder(filepath: str, _context=None, **kw) -> list:
+    """Build a CityGML file now (``GmlSource`` takes ``kw``); returns the notices for the user."""
+    source = GmlSource(filepath, **kw)
+    _build_now(source)
+    return source.notices
+
+
+def import_cityjson_with_builder(filepath: str, _context=None, **kw):
+    """Build a CityJSON file now (``CityJsonSource`` takes ``kw``): ``(notices, not_loaded)``."""
+    source = CityJsonSource(filepath, **kw)
+    return source.notices, _build_now(source)

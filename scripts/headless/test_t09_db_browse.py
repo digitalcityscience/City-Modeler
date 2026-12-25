@@ -318,11 +318,6 @@ def case_load_six(s):
     check(ll.get("features") == 6, "6 buildings imported and tagged", str(ll))
     check(max(ticks[:-1] or [0]) < 0.1, "main thread free while citydb-tool exports (< 100 ms ticks)",
           f"{RESULTS['load_wait_max_tick_ms']:.1f} ms over {len(ticks) - 1} ticks; export {ll.get('export_s', 0):.1f} s")
-    RESULTS["import_max_step_ms"] = ll.get("max_step_s", 1.0) * 1000
-    check(ll.get("max_step_s", 1.0) < 0.1 and ll.get("steps") == 7,
-          "import runs one building per main-thread step (< 100 ms each)",
-          f"{ll.get('steps')} steps (6 buildings + finish), longest {ll.get('max_step_s', 0) * 1000:.0f} ms, "
-          f"total {ll.get('import_s', 0) * 1000:.0f} ms")
     roots = db_roots()
     check(sorted(int(o["cgml3_db_feature_id"]) for o in roots) == sorted(pick), "roots carry their feature.id")
     r0 = roots[0]

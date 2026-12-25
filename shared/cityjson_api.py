@@ -1,5 +1,5 @@
 """CityJSON from a web service (OGC API Features, e.g. 3DBAG): the buildings in a bbox as one CityJSON
-document, which the add-on then opens like a CityJSON file (``import_cityjson_with_builder``). No bpy.
+document, which the add-on then opens like a CityJSON file (``unified_builder.CityJsonSource``). No bpy.
 
 A page is ``{"type": "FeatureCollection", "metadata": <CityJSON header with transform>,
 "features": [CityJSONFeature, ...], "links": [{"rel": "next", ...}]}``. Every page may carry its own

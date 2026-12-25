@@ -3,6 +3,7 @@
 # Year: 2026
 import bpy, bmesh
 from .appearance import _resolve_image_path
+from ..scene_build import MaterialIndex
 from ..v3.xml_utils import _norm_id
 from ....shared.semantic_appearance import (
     AppearanceDiagnosticsCounters,
@@ -15,7 +16,7 @@ from ....shared.semantic_appearance import (
 )
 import os
 import re
-from ..v3.materials import (_apply_diffuse_color_fallback, _apply_surface_semantics, _apply_x3d_optics, _compact_material_id, _interior_material_prefix, _normalize_epsg, _normalize_rgba, _probe_texture_image, index_materials)  # identical to the 2.0 copy
+from ..v3.materials import (_apply_diffuse_color_fallback, _apply_surface_semantics, _apply_x3d_optics, _compact_material_id, _interior_material_prefix, _normalize_epsg, _normalize_rgba, _probe_texture_image)  # identical to the 2.0 copy
 
 # materials.py
 
@@ -152,12 +153,12 @@ def _palette_semantic_type(surface_type: str, installation_semantic_type: str | 
 
 
 
-def get_or_create_material_by_name(name: str, texfile: str | None, color, by_name: dict):
+def get_or_create_material_by_name(name: str, texfile: str | None, color, by_name: MaterialIndex):
     rgba = _normalize_rgba(color)
 
     # Bei Import: Name ist Identität (keine Property-Deduplizierung).
     if name and name in by_name:   # not bpy.data.materials: its lookup walks the whole list
-        mat = by_name[name]
+        mat = by_name.reuse(name)
         # Only set up nodes if texture or color is explicitly provided
         if texfile or color:
             try:
@@ -167,7 +168,7 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color, by_nam
         return mat
 
     mat = bpy.data.materials.new(name=name or "ring_unknown")
-    by_name[mat.name] = mat
+    by_name.add(mat)
 
     # PERFORMANCE: Only create full node tree when textures or custom colors are used.
     # For default-colored materials (no texture, no color), skip the expensive node tree
@@ -182,7 +183,7 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color, by_nam
         nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
         tex = nt.nodes.new("ShaderNodeTexImage"); tex.location = (-600,0)
         try:
-            img = bpy.data.images.load(bpy.path.abspath(texfile), check_existing=True)
+            img = by_name.load_image(bpy.path.abspath(texfile))
             tex.image = img
         except Exception:
             pass
@@ -222,8 +223,7 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color, by_nam
 
     return mat
 
-def ensure_material_slot(obj, mat):
-    ms = obj.data.materials
+def ensure_material_slot(ms, mat):
     # Fast path: check if material is already the last appended one (common case)
     count = len(ms)
     if count > 0 and ms[count - 1] and ms[count - 1].name == mat.name:
@@ -289,6 +289,8 @@ def apply_materials_uvs(
     gtex_by_poly,
     poly_to_image,
     gml_path,
+    slots,  # list of the materials of the mesh, filled here; they go onto the mesh when the load is complete
+    materials_by_name: MaterialIndex,
     ptex_by_poly=None,
     surface_attrs_by_poly=None,
     surface_id_by_poly=None,
@@ -297,10 +299,7 @@ def apply_materials_uvs(
     installation_semantic_type=None,  # appearance ticket 06: resolved Balcony/Chimney/generic subtype for this object, if it is a Building/IntBuildingInstallation
     installation_unknown_subtype=False,  # appearance ticket 06: True if the above subtype is an unresolved installation value (diagnostics only)
     import_appearance_enabled=True,  # appearance ticket 06: forces semantic fallback (diagnostics: fallback_reason="disabled") when False
-    materials_by_name=None,  # {name: material}, kept up to date here; the caller of many features builds it once
 ):
-    if materials_by_name is None:
-        materials_by_name = index_materials()
     ptex_by_poly = ptex_by_poly or {}
     surface_attrs_by_poly = surface_attrs_by_poly or {}
     surface_id_by_poly = surface_id_by_poly or {}
@@ -528,7 +527,7 @@ def apply_materials_uvs(
             ptex or ptex_by_poly.get(poly_id) or gtex or poly_to_image.get(poly_id)
         )
         if _texture_target_resolves and texfile:
-            _image_exists, _image_loads = _probe_texture_image(texfile)
+            _image_exists, _image_loads = _probe_texture_image(texfile, materials_by_name)
         else:
             _image_exists, _image_loads = False, False
         texture_descriptor = TextureDescriptor(
@@ -576,7 +575,7 @@ def apply_materials_uvs(
 
         mat = get_or_create_material_by_name(mat_name, effective_texfile, effective_color, materials_by_name)
         _apply_x3d_optics(mat, effective_color)
-        f.material_index = ensure_material_slot(obj, mat)
+        f.material_index = ensure_material_slot(slots, mat)
 
         # Surface-Typ (normalisiert) IMMER setzen (nicht im try-Block verstecken),
         # damit er nicht "verschwindet", falls später etwas fehlschlägt.
@@ -739,7 +738,7 @@ def apply_materials_uvs(
                     if tex_src:
                         texfile = _resolve_image_path(gml_path, tex_src)
                         mat = get_or_create_material_by_name(f"{poly_id}", texfile, color if not texfile else None, materials_by_name)
-                        f.material_index = ensure_material_slot(obj, mat)
+                        f.material_index = ensure_material_slot(slots, mat)
                 # Nur thematische Interior-Surfaces kennzeichnen, nicht gml:interior (Hole-Ringe).
                 _register_interior_face(is_exterior, loops, uv_layer, mat)
                 continue
@@ -800,7 +799,7 @@ def apply_materials_uvs(
    # gml:interior-Ringe haben Interior/ExteriorPolyId bereits im Hauptloop gesetzt.
    # polys_with_gml_interior_rings NICHT verwenden — das würde das Exterior-Material
    # fälschlich als Interior markieren.
-    for mat in obj.data.materials:
+    for mat in slots:
         if not mat:
             continue
         name = mat.name
@@ -816,7 +815,7 @@ def apply_materials_uvs(
                 mat["Interior"] = True
 
     # Persist ring start UV on material for exporter (ring id is stored per material already)
-    for mat in obj.data.materials:
+    for mat in slots:
         if not mat:
             continue
         try:

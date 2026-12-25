@@ -203,7 +203,9 @@ def parent_checks():
     check(shifted > 1.0, "the plain assignment shifts a child below a transformed parent (the risk is real)")
     parent, child, wanted = world_of_children()
     builder = importlib.import_module(ensure_addon_enabled()[1] + ".common.unified_builder")
-    builder._parent_keep_world(child, parent)
+    build = builder.SceneBuild()
+    builder._parent_keep_world(build, child, parent)
+    build.commit()
     bpy.context.view_layer.update()
     shifted = (child.matrix_world.translation - wanted.translation).length
     check(shifted < 1e-6, f"_parent_keep_world keeps the child's world position (shift {shifted:.2e})")

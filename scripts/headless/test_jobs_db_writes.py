@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_b24_header_tool_strip import check, FAILURES  # noqa: E402
 from addon_test_utils import ensure_addon_enabled, footprint  # noqa: E402
 
+tempfile.tempdir = tempfile.mkdtemp()   # run_regression.sh runs other jobs beside this one
 DB, CALLS = {}, []   # objectid -> [feature id, ...]; the calls of citydb-tool that write
 HOOK = {}
 

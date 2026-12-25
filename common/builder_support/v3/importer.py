@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 
-import bpy
 import hashlib
 import struct
 from .namespaces import NS
@@ -147,14 +146,6 @@ def _infer_feature_crs(feat_el) -> str:
     except Exception:
         pass
     return "Unknown CRS"
-
-
-def ensure_collection(context, name):
-    coll = bpy.data.collections.get(name)
-    if not coll:
-        coll = bpy.data.collections.new(name)
-        context.scene.collection.children.link(coll)
-    return coll
 
 
 _INLINE_SUBFEATURE_COLLECTION_NAMES = {

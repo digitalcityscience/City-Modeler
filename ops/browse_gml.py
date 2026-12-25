@@ -11,7 +11,7 @@
 2. ``cgml3.browse_pick`` (modal) selects features by clicking a box or by
    dragging a rectangle; ``cgml3.browse_select`` does the same from scripts.
 3. ``cgml3.browse_load`` cuts the selected members out of the file by byte
-   range into a small temporary GML and hands it to the normal importer; the
+   range into a small GML in memory and hands it to the normal importer; the
    loaded feature's box is hidden. ``cgml3.browse_unload`` deletes the
    detail objects and shows the box again.
 
@@ -30,6 +30,7 @@ import os
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from typing import Dict, Iterable, List, Optional, Set
 
@@ -63,7 +64,6 @@ from ..shared.browse.selection import (
     lod_summary,
     plan_load,
 )
-from ..shared.busy import busy
 from ..shared.citygml_sniff import sniff_file
 from ..shared.object_helpers import children_map
 
@@ -79,6 +79,7 @@ HIDDEN_ATTR = "cgml3_hidden"
 PROXY_MATERIAL = "CityGML Index"
 PROXY_WRITE_INTERVAL_S = 1.0
 JOB_NAME = "browse-index"
+LOAD_JOB = "browse-load"
 
 # B12: boxes are a see-through tint, so they never pass for real buildings
 PROXY_TINT = (0.2, 0.5, 1.0, 0.18)
@@ -823,27 +824,6 @@ def features_in_region_rect(session: BrowseSession, region, rv3d, rect) -> List[
 
 
 # --------------------------------------------------------------------------- load / unload
-@contextmanager
-def _browse_import_filters(scene, level: Optional[int]):
-    """Only LoD ``level``; no bbox / id / type filter (the fragment is the filter)."""
-    props = scene.cgml3
-    names = ("use_lod_filter", "lod_0", "lod_1", "lod_2", "lod_3", "lod_4",
-             "use_bbox_filter", "use_gmlid_filter", "use_feature_type_filter")
-    saved = {n: getattr(props, n) for n in names if hasattr(props, n)}
-    try:
-        props.use_bbox_filter = False
-        props.use_gmlid_filter = False
-        props.use_feature_type_filter = False
-        props.use_lod_filter = level is not None
-        if level is not None:
-            for k in range(5):
-                setattr(props, f"lod_{k}", k == level)
-        yield
-    finally:
-        for n, v in saved.items():
-            setattr(props, n, v)
-
-
 def _file_of(o):
     """The browsed file of a root. A commit to 3DCityDB re-tags the root "citydb" (B84); a CityJSON
     root still names its source file (CJ-04)."""
@@ -896,7 +876,7 @@ def shown_targets(context, session: BrowseSession) -> Set[int]:
     return out & session.loaded
 
 
-def _remove_objects(roots, text="Unloading", with_data=True) -> int:
+def _remove_objects(roots, with_data=True) -> int:
     """Delete ``roots`` with everything below them, then (``with_data``) the meshes, curves and materials nothing uses
     any more.
     One ``batch_remove`` per kind: removing them one by one walks the whole file each time."""
@@ -908,14 +888,13 @@ def _remove_objects(roots, text="Unloading", with_data=True) -> int:
         objs.update(dict.fromkeys(new))
         queue += new
     datas = {o.data for o in objs if isinstance(o.data, (bpy.types.Mesh, bpy.types.Curve))}
-    with busy(text):  # thousands of objects take Blender seconds even so
-        bpy.data.batch_remove(list(objs))
-        if not with_data:
-            return len(objs)
-        datas = [d for d in datas if d.users == 0]
-        mats = {m for d in datas for m in d.materials if m is not None}
-        bpy.data.batch_remove(datas)
-        bpy.data.batch_remove([m for m in mats if m.users == 0])
+    bpy.data.batch_remove(list(objs))
+    if not with_data:
+        return len(objs)
+    datas = [d for d in datas if d.users == 0]
+    mats = {m for d in datas for m in d.materials if m is not None}
+    bpy.data.batch_remove(datas)
+    bpy.data.batch_remove([m for m in mats if m.users == 0])
     return len(objs)
 
 
@@ -943,27 +922,23 @@ def unload_features(session: BrowseSession, indices: Iterable[int]) -> int:
     return removed
 
 
-def _temp_fragment_path(session: BrowseSession) -> str:
-    folder = os.path.join(tempfile.gettempdir(), "cgml3_browse")
-    os.makedirs(folder, exist_ok=True)
-    fd, path = tempfile.mkstemp(prefix=f"{session.stem}_", suffix=".gml", dir=folder)
-    os.close(fd)
-    return path
+def replacing(job, removed) -> Iterable:
+    """The loaded buildings a load replaces go first (their names are free again); nothing can bring them back, so
+    what follows cannot be cancelled. ``removed()`` does it."""
+    job.changed = True
+    yield background_job.last_step("replacing the loaded buildings")
+    removed()
 
 
-def load_features(context, session: BrowseSession, indices: Iterable[int], mode: str = 'LOD2', lod: str = ""):
-    """Import ``indices`` from their byte ranges; returns ``(level, message)``.
+def load_job(context, session: BrowseSession, indices: Iterable[int], mode: str = 'LOD2', lod: str = ""):
+    """The job that imports ``indices`` from their byte ranges; raises ``RuntimeError`` when there is nothing to load.
 
     CityJSON (CJ-05): ``lod`` is the LoD text to load ("2.2"; empty: the default among the LoDs of the
     picked buildings, ``cityjson_open.lod_choices``) and ``mode`` is not used. A building without that
     LoD is left out and counted, never loaded in another LoD."""
-    from ..common import import_citygml_auto
-    from ..common.import_landing import ImportSnapshot, finish_import
-    from ..shared.load_limits import ImportNotSupported
-
     indices = sorted({i for i in indices if 0 <= i < len(session.entries)})
     if not session.complete:
-        return 'ERROR', "Wait until the index is complete"
+        raise RuntimeError("Wait until the index is complete")
     if session.cityjson:
         lod = lod or (co.lod_choices(cji.lod_texts(session.entries[i] for i in indices)) or [""])[0]
         loading = [i for i in indices if lod in session.entries[i].lod_texts]
@@ -974,88 +949,103 @@ def load_features(context, session: BrowseSession, indices: Iterable[int], mode:
         loading = [i for g in groups.values() for i in g]
         what = 'LoD2' if mode == 'LOD2' else 'geometry'
     if not loading:
-        return 'ERROR', f"None of the {len(indices)} selected features has {what}"
-    replaced = [i for i in indices if i in session.loaded]
-    if replaced:
-        unload_features(session, replaced)
-    warnings: List[str] = []
-    left_out: List[str] = []    # import summary "not loaded" texts (CityJSON)
-    t0 = time.perf_counter()
-    snapshot = ImportSnapshot()
-    bytes_read = 0
-    if session.cityjson:
-        from ..common.unified_builder import import_cityjson_with_builder
-        doc, bytes_read = cji.selection_document(session.index, loading)
-        with _browse_import_filters(context.scene, None):
-            try:
-                notices, left_out = import_cityjson_with_builder(
-                    session.path, context, lod=lod, doc=doc, origin=session.origin)
-                warnings.extend(notices)
-            except ImportNotSupported as exc:
-                warnings.append(str(exc))
-    for level, fis in sorted(groups.items()):
-        frag = build_fragment(session.index, fis, origin=session.origin)
-        bytes_read += frag.bytes_read
-        if frag.untranslated_namespaces:
-            warnings.append("CityGML 1.0 namespaces without 2.0 mapping: " + ", ".join(frag.untranslated_namespaces)
-                            + " (consider 'citygml-tools upgrade')")
-        tmp = _temp_fragment_path(session)
-        try:
-            with open(tmp, "wb") as fh:
-                fh.write(frag.data)
-            with _browse_import_filters(context.scene, level):
-                try:
-                    warnings.extend(import_citygml_auto(tmp, context, import_appearance=True, data=frag.data))
-                except ImportNotSupported as exc:
-                    warnings.append(str(exc))
-        finally:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-    # tag the roots of the loaded features
-    wanted = {session.entries[i].gml_id: i for i in loading}
-    tagged: Set[int] = set()
-    for o in snapshot.new_objects():
-        p, root = o, None
-        while p is not None:
-            if p.get("gml_id") in wanted:
-                root = p
-            p = p.parent
-        if root is not None and root.get(FEATURE_ID_PROP) is None:
-            root[SOURCE_KIND_PROP] = "file"
-            root[SOURCE_PATH_PROP] = session.path
-            root[FEATURE_ID_PROP] = root["gml_id"]
-            tagged.add(wanted[root["gml_id"]])
-    not_loaded = [i for i in loading if i not in tagged]
-    session.failed = (session.failed - set(tagged)) | set(not_loaded)
-    if not_loaded:
-        warnings.append(f"not imported: {len(not_loaded)}")
-    if missing:
-        warnings.append(f"no {what}: {len(missing)}")
+        raise RuntimeError(f"None of the {len(indices)} selected features has {what}")
+
+    def cut():
+        """Worker thread: ``(sources, warnings, bytes read)``."""
+        from ..common.unified_builder import CityJsonSource, GmlSource
+        from ..shared.builder_payload import ImportFilters
         if session.cityjson:
-            left_out.append(warnings[-1])
-    ext = sum(1 for i in loading if session.entries[i].external_xlink)
-    if ext:
-        warnings.append(f"geometry referenced outside the feature: {ext}")
-    imp = sum(1 for i in loading if session.entries[i].implicit_geometry)
-    if imp:
-        warnings.append(f"implicit geometry: {imp}")
-    _refresh_loaded(session)
-    write_proxy_states(session)
-    level, message, summary = finish_import(context, snapshot, frame=False, warnings=warnings,
-                                            not_loaded=left_out)
-    seconds = time.perf_counter() - t0
-    session.last_load = {
-        "features": len(tagged), "requested": len(indices), "bytes_read": bytes_read,
-        "seconds": seconds, "objects": len(snapshot.new_objects()), "warnings": list(warnings),
-        "message": message, "mode": mode, "lod": lod, "not_loaded": list(left_out),
-    }
-    print(f"[CityGML Browse] read {bytes_read:,} bytes for {len(loading)} features in {seconds:.2f} s")
-    if warnings:
-        print("[CityGML Browse] " + "; ".join(warnings))
-    _redraw_views()
-    return level, f"{message} · {bytes_read / 1024:.0f} KB read" if bytes_read else message
+            doc, bytes_read = cji.selection_document(session.index, loading)
+            return [CityJsonSource(session.path, lod=lod, doc=doc, origin=session.origin,
+                                   filters=ImportFilters())], [], bytes_read
+        sources, warnings, bytes_read = [], [], 0
+        for level, fis in sorted(groups.items()):
+            frag = build_fragment(session.index, fis, origin=session.origin)
+            bytes_read += frag.bytes_read
+            if frag.untranslated_namespaces:
+                warnings.append("CityGML 1.0 namespaces without 2.0 mapping: "
+                                + ", ".join(frag.untranslated_namespaces) + " (consider 'citygml-tools upgrade')")
+            name = f"{session.stem}_{uuid.uuid4().hex[:8]}.gml"   # nothing is written: it names the collection
+            # the fragment is the filter: no bbox, id or type filter of the scene
+            sources.append(GmlSource(os.path.join(tempfile.gettempdir(), "cgml3_browse", name), data=frag.data,
+                                     filters=ImportFilters(lods=None if level is None else {level})))
+        return sources, warnings, bytes_read
+
+    def steps(job):
+        from ..common.import_landing import reported
+        from ..common.unified_builder import SceneBuild, build_steps
+        from ..shared.load_limits import ImportNotSupported
+        try:
+            with reported(job, "citygml_browse_error"):
+                replaced = [i for i in indices if i in session.loaded]
+                if replaced:
+                    yield from replacing(job, lambda: unload_features(session, replaced))
+                with SceneBuild() as build:
+                    sources, warnings, bytes_read = yield background_job.in_thread(cut)
+                    yield from build_steps(job, build, sources, skip=ImportNotSupported)
+                    yield background_job.last_step("adding to the scene")
+                    build.commit()
+                    yield background_job.progress(0, 0, "adding to the scene")
+                    left_out = []    # import summary "not loaded" texts (CityJSON)
+                    for source in sources:
+                        if source.error is None:
+                            left_out += yield from source.landed()
+                        warnings += source.notices + ([str(source.error)] if source.error is not None else [])
+                    job.result(*landed(build, warnings, left_out, bytes_read))
+        except Exception:
+            session.failed |= set(indices)
+            write_proxy_states(session)
+            raise
+
+    def landed(build, warnings, left_out, bytes_read):
+        """Tag the roots of the loaded features, land on them; ``(level, message)``."""
+        from ..common.import_landing import finish_import
+        wanted = {session.entries[i].gml_id: i for i in loading}
+        tagged: Set[int] = set()
+        new_objects = build.new_objects()
+        for o in new_objects:
+            p, root = o, None
+            while p is not None:
+                if p.get("gml_id") in wanted:
+                    root = p
+                p = p.parent
+            if root is not None and root.get(FEATURE_ID_PROP) is None:
+                root[SOURCE_KIND_PROP] = "file"
+                root[SOURCE_PATH_PROP] = session.path
+                root[FEATURE_ID_PROP] = root["gml_id"]
+                tagged.add(wanted[root["gml_id"]])
+        not_loaded = [i for i in loading if i not in tagged]
+        session.failed = (session.failed - set(tagged)) | set(not_loaded)
+        if not_loaded:
+            warnings.append(f"not imported: {len(not_loaded)}")
+        if missing:
+            warnings.append(f"no {what}: {len(missing)}")
+            if session.cityjson:
+                left_out.append(warnings[-1])
+        ext = sum(1 for i in loading if session.entries[i].external_xlink)
+        if ext:
+            warnings.append(f"geometry referenced outside the feature: {ext}")
+        imp = sum(1 for i in loading if session.entries[i].implicit_geometry)
+        if imp:
+            warnings.append(f"implicit geometry: {imp}")
+        _refresh_loaded(session)
+        write_proxy_states(session)
+        level, message, _summary = finish_import(bpy.context, build, frame=False, warnings=warnings,
+                                                 not_loaded=left_out)
+        session.last_load = {
+            "features": len(tagged), "requested": len(indices), "bytes_read": bytes_read,
+            "seconds": build.seconds, "objects": len(new_objects), "warnings": list(warnings),
+            "message": message, "mode": mode, "lod": lod, "not_loaded": list(left_out),
+        }
+        print(f"[CityGML Browse] read {bytes_read:,} bytes for {len(loading)} features in {build.seconds:.2f} s")
+        if warnings:
+            print("[CityGML Browse] " + "; ".join(warnings))
+        _redraw_views()
+        return level, f"{message} · {bytes_read / 1024:.0f} KB read" if bytes_read else message
+
+    return background_job.Job(f"Loading {len(loading)} building{'s' if len(loading) != 1 else ''} from "
+                              f"{os.path.basename(session.path)}", steps, name=LOAD_JOB)
 
 
 # --------------------------------------------------------------------------- load / unload from the viewport
@@ -1085,9 +1075,8 @@ def run_show(show: bool = True, mode: str = 'HIGHEST'):
         return {'CANCELLED'}
     cat, name = ids[0 if show else 1].split(".")
     op = getattr(getattr(bpy.ops, cat), name)
-    if show:
-        return op(mode=mode)
-    return op() if bpy.app.background else op('INVOKE_DEFAULT')  # interactive: confirm first
+    how = 'EXEC_DEFAULT' if bpy.app.background else 'INVOKE_DEFAULT'   # a person: load in the background, confirm unload
+    return op(how, mode=mode) if show else op(how)
 
 
 def confirm_unshow(op, context, event):
@@ -1230,11 +1219,11 @@ class CGML3_OT_browse_select(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class CGML3_OT_browse_load(bpy.types.Operator):
+class CGML3_OT_browse_load(background_job.JobOperator, bpy.types.Operator):
     """Load the real geometry of the picked outlines (only their bytes are read from the file)"""
     bl_idname = "cgml3.browse_load"
     bl_label = "Load Picked"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'REGISTER'}
 
     mode: EnumProperty(name="LoD", items=[
         ('LOD2', "LoD2", "Load the LoD2 geometry of the selected buildings"),
@@ -1253,52 +1242,52 @@ class CGML3_OT_browse_load(bpy.types.Operator):
             return "Load the picked buildings in their highest LoD (only their bytes are read)"
         return "Load the picked buildings in LoD2 (only their bytes are read)"
 
-    poll = background_job.poll_idle
-
-    def execute(self, context):
+    def build_job(self, context):
         s = _session_or_report(self, context)
         if s is None:
-            return {'CANCELLED'}
+            return None
         msg = limit_message(len(s.selected), load_limit(context))
         if msg:
             self.report({'ERROR'}, msg)
-            return {'CANCELLED'}
+            return None
         try:
-            level, message = load_features(context, s, s.selected, self.mode, self.lod)
-        except Exception as exc:
-            from ..common.import_landing import report_import_error
-            report_import_error(self, exc, log_prefix="citygml_browse_error")
-            s.failed |= set(s.selected)
-            write_proxy_states(s)
-            return {'CANCELLED'}
-        self.report({level}, message)
-        return {'FINISHED'} if level != 'ERROR' else {'CANCELLED'}
+            return load_job(context, s, s.selected, self.mode, self.lod)
+        except RuntimeError as exc:
+            self.report({'ERROR'}, str(exc))
+            return None
 
 
-class CGML3_OT_browse_unload(bpy.types.Operator):
+def unload_job(n: int, unload):
+    """Removing is one block (nothing to show in between, and half of it could not be brought back)."""
+    title = f"Removing {n} building{'s' if n != 1 else ''}"
+
+    def steps(job):
+        yield background_job.last_step()
+        job.result('INFO', unload())
+    return background_job.Job(title, steps)
+
+
+class CGML3_OT_browse_unload(background_job.JobOperator, bpy.types.Operator):
     """Unload: delete the real geometry of the picked (or selected) buildings and show their outlines again"""
     bl_idname = "cgml3.browse_unload"
     bl_label = "Unload"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'REGISTER'}
 
     all: BoolProperty(name="All", description="Unload every loaded building of this file", default=False)
-
-    poll = background_job.poll_idle
 
     def invoke(self, context, event):
         return confirm_unshow(self, context, event)
 
-    def execute(self, context):
+    def build_job(self, context):
         s = _session_or_report(self, context)
         if s is None:
-            return {'CANCELLED'}
+            return None
         targets = set(s.loaded) if self.all else shown_targets(context, s)
         if not targets:
             self.report({'WARNING'}, "Select a loaded building (or pick its outline) to unload it")
-            return {'CANCELLED'}
-        n = unload_features(s, targets)
-        self.report({'INFO'}, f"Unloaded {len(targets)} building(s), {n} objects removed; outlines are back")
-        return {'FINISHED'}
+            return None
+        return unload_job(len(targets), lambda: f"Unloaded {len(targets)} building(s), {unload_features(s, targets)} "
+                                                "objects removed; outlines are back")
 
 
 class CGML3_OT_browse_close(bpy.types.Operator):
