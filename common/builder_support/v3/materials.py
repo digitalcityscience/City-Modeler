@@ -5,7 +5,7 @@ import bpy, bmesh
 from .appearance import _resolve_image_path
 from ..scene_build import MaterialIndex
 from .xml_utils import _norm_id
-from ....shared.materials_common import normalize_crs_to_epsg
+from ....shared.materials_common import normalize_crs_to_epsg, own_principled, plain_surface, surface_shader
 from ....shared.semantic_appearance import (
     AppearanceDiagnosticsCounters,
     KIND_FALLBACK,
@@ -226,12 +226,43 @@ def _normalize_rgba(color) -> tuple[float, float, float, float]:
     return (0.8, 0.8, 0.8, 1.0)
 
 
-def _apply_diffuse_color_fallback(mat, rgba: tuple[float, float, float, float]) -> None:
-    """Set Material.diffuse_color so Solid shading matches Material Preview/
-    Rendered (appearance ticket 04) - the Principled BSDF Base Color alone
-    only affects the latter two."""
+def _is_plain(texfile, color) -> bool:
+    """Colour, transparency and shininess: all that ``plain_surface`` has. ``color[5:8]`` is the X3D emission."""
+    return not texfile and not any((color or ())[5:8])
 
-    mat.diffuse_color = rgba
+
+def _set_look(mat, texfile, color, by_name) -> None:
+    """The shader of a new material: shared for a plain one, a tree of its own for a texture or emission."""
+    rgba = _normalize_rgba(color)
+    if _is_plain(texfile, color):
+        plain_surface(mat, rgba, made=by_name.made)
+    else:
+        mat.diffuse_color = rgba  # Solid shading shows this one, not the Principled colour
+        nt = mat.node_tree
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        out.location = (0, 0)
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        bsdf.location = (-200, 0)
+        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+        if texfile:
+            tex = nt.nodes.new("ShaderNodeTexImage")
+            tex.location = (-600, 0)
+            try:
+                tex.image = by_name.load_image(bpy.path.abspath(texfile))
+            except Exception:
+                pass
+            nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+        else:
+            bsdf.inputs["Base Color"].default_value = rgba
+            bsdf.inputs["Alpha"].default_value = rgba[3]
+    if not texfile and rgba[3] < 0.999:
+        if hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = 'DITHERED'
+        elif hasattr(mat, "blend_method"):
+            mat.blend_method = 'BLEND'
+            if hasattr(mat, "shadow_method"):
+                mat.shadow_method = 'HASHED'
 
 
 def _apply_x3d_optics(mat, color) -> None:
@@ -240,7 +271,7 @@ def _apply_x3d_optics(mat, color) -> None:
     if not color or len(color) < 8 or not getattr(mat, "node_tree", None):
         return
     try:
-        bsdf = next((node for node in mat.node_tree.nodes if node.type == 'BSDF_PRINCIPLED'), None)
+        bsdf = surface_shader(mat) if _is_plain(None, color) else own_principled(mat)
         if not bsdf:
             return
         bsdf.inputs["Roughness"].default_value = float(color[4])
@@ -258,8 +289,6 @@ def _apply_x3d_optics(mat, color) -> None:
 
 
 def get_or_create_material_by_name(name: str, texfile: str | None, color, by_name: MaterialIndex):
-    rgba = _normalize_rgba(color)
-
     # WICHTIG: Beim Import sollen unterschiedliche Surfaces (WallSurface, RoofSurface, ...)
     # eigene Materialien erhalten, auch wenn Farbe/Textur identisch sind.
     # Ein property-basierter Material-Cache würde verschiedene Surfaces fälschlich
@@ -278,46 +307,7 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color, by_nam
     mat = bpy.data.materials.new(name=name or "ring_unknown")
     by_name.add(mat)
 
-    # PERFORMANCE: Only create full node tree when textures or custom colors are used.
-    # For default-colored materials (no texture, no color), skip the expensive node tree
-    # setup. Custom properties (gml_polygon_id, SurfaceTyp, etc.) work independently of nodes.
-    if texfile:
-        mat.use_nodes = True
-        nt = mat.node_tree
-        nt.nodes.clear()
-        out = nt.nodes.new("ShaderNodeOutputMaterial"); out.location = (0, 0)
-        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.location = (-200, 0)
-        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
-        tex = nt.nodes.new("ShaderNodeTexImage"); tex.location = (-600, 0)
-        try:
-            img = by_name.load_image(bpy.path.abspath(texfile))
-            tex.image = img
-        except Exception:
-            pass
-        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-    elif color:
-        mat.use_nodes = True
-        nt = mat.node_tree
-        nt.nodes.clear()
-        out = nt.nodes.new("ShaderNodeOutputMaterial"); out.location = (0, 0)
-        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.location = (-200, 0)
-        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
-        try:
-            bsdf.inputs["Base Color"].default_value = rgba
-            bsdf.inputs["Alpha"].default_value = rgba[3]
-        except Exception:
-            pass
-        _apply_diffuse_color_fallback(mat, rgba)
-        if rgba[3] < 0.999:
-            if hasattr(mat, "surface_render_method"):
-                mat.surface_render_method = 'DITHERED'
-            elif hasattr(mat, "blend_method"):
-                mat.blend_method = 'BLEND'
-                if hasattr(mat, "shadow_method"):
-                    mat.shadow_method = 'HASHED'
-    else:
-        # Fast path: no texture, no custom color → lightweight material (no node tree)
-        _apply_diffuse_color_fallback(mat, rgba)
+    _set_look(mat, texfile, color, by_name)
     return mat
 
 def ensure_material_slot(ms, mat):
@@ -352,7 +342,7 @@ def _ensure_material_slot_cached(slots, mat, cache):
 # OPTIMIZED: Template-basierte Material-Erstellung
 # Materialien mit gleichen visuellen Eigenschaften (Textur + Farbe) teilen sich
 # das gleiche Shader-Setup. Nur Metadaten (gml:id etc.) unterscheiden sich.
-_node_tree_template_cache = {}  # (texfile, color_tuple) -> material_name (als Template)
+_node_tree_template_cache = {}  # (texfile, color_tuple, plain) -> material_name (als Template)
 
 def _get_or_create_material_fast(name, texfile, color, by_name):
     """Erstellt Material mit Node-Tree-Reuse für gleiche visuelle Eigenschaften.
@@ -370,8 +360,8 @@ def _get_or_create_material_fast(name, texfile, color, by_name):
 
     rgba = _normalize_rgba(color)
 
-    # Visueller Schlüssel: (Textur, Farbe)
-    visual_key = (texfile or "", rgba)
+    # Visueller Schlüssel: (Textur, Farbe, geteilter Shader)
+    visual_key = (texfile or "", rgba, _is_plain(texfile, color))
     template_name = _node_tree_template_cache.get(visual_key)
 
     if template_name and template_name in by_name:
@@ -391,39 +381,7 @@ def _get_or_create_material_fast(name, texfile, color, by_name):
     # Kein Template vorhanden – Material komplett neu erstellen
     mat = bpy.data.materials.new(name=name or "ring_unknown")
     by_name.add(mat)
-    mat.use_nodes = True
-    nt = mat.node_tree
-    nt.nodes.clear()
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    out.location = (0, 0)
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (-200, 0)
-    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
-    if texfile:
-        tex = nt.nodes.new("ShaderNodeTexImage")
-        tex.location = (-600, 0)
-        try:
-            img = by_name.load_image(bpy.path.abspath(texfile))
-            tex.image = img
-        except Exception:
-            pass
-        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-    else:
-        try:
-            bsdf.inputs["Base Color"].default_value = rgba
-            bsdf.inputs["Alpha"].default_value = rgba[3]
-        except Exception:
-            pass
-    # Harmless no-op for the texture branch (stays at rgba's (0.8, 0.8, 0.8)
-    # default there, same as before this ticket).
-    _apply_diffuse_color_fallback(mat, rgba)
-    if not texfile and rgba[3] < 0.999:
-        if hasattr(mat, "surface_render_method"):
-            mat.surface_render_method = 'DITHERED'
-        elif hasattr(mat, "blend_method"):
-            mat.blend_method = 'BLEND'
-            if hasattr(mat, "shadow_method"):
-                mat.shadow_method = 'HASHED'
+    _set_look(mat, texfile, color, by_name)
 
     # Als Template registrieren für spätere Materialien mit gleichen visuellen Eigenschaften
     _node_tree_template_cache[visual_key] = mat.name

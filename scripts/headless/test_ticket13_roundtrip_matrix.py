@@ -328,6 +328,7 @@ def run_installations(version, gml, out_dir):
 # ---------------------------------------------------------------------------
 
 def run_appearance(version, gml, out_dir):
+    from city_modeler.shared.materials_common import surface_shader
     fresh_import(gml, version, import_appearance=True)
     by_feature = objects_by_feature()
     win_key = "WindowSurface" if version == "3.0" else "Window"
@@ -341,7 +342,7 @@ def run_appearance(version, gml, out_dir):
             if not mat:
                 continue
             if mat.use_nodes and mat.node_tree:
-                bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+                bsdf = surface_shader(mat)
                 if bsdf is not None:
                     col = bsdf.inputs["Base Color"].default_value
                     rgb = (col[0], col[1], col[2])

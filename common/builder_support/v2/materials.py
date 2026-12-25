@@ -16,7 +16,7 @@ from ....shared.semantic_appearance import (
 )
 import os
 import re
-from ..v3.materials import (_apply_diffuse_color_fallback, _apply_surface_semantics, _apply_x3d_optics, _compact_material_id, _interior_material_prefix, _normalize_epsg, _normalize_rgba, _probe_texture_image)  # identical to the 2.0 copy
+from ..v3.materials import (_apply_surface_semantics, _apply_x3d_optics, _compact_material_id, _interior_material_prefix, _normalize_epsg, _probe_texture_image, _set_look)  # identical to the 2.0 copy
 
 # materials.py
 
@@ -154,8 +154,6 @@ def _palette_semantic_type(surface_type: str, installation_semantic_type: str | 
 
 
 def get_or_create_material_by_name(name: str, texfile: str | None, color, by_name: MaterialIndex):
-    rgba = _normalize_rgba(color)
-
     # Bei Import: Name ist Identität (keine Property-Deduplizierung).
     if name and name in by_name:   # not bpy.data.materials: its lookup walks the whole list
         mat = by_name.reuse(name)
@@ -170,47 +168,7 @@ def get_or_create_material_by_name(name: str, texfile: str | None, color, by_nam
     mat = bpy.data.materials.new(name=name or "ring_unknown")
     by_name.add(mat)
 
-    # PERFORMANCE: Only create full node tree when textures or custom colors are used.
-    # For default-colored materials (no texture, no color), skip the expensive node tree
-    # setup. This reduces material creation from ~50ms to ~1ms per material.
-    # Custom properties (gml_polygon_id, SurfaceTyp, etc.) work independently of nodes.
-    if texfile:
-        mat.use_nodes = True
-        nt = mat.node_tree
-        nt.nodes.clear()
-        out = nt.nodes.new("ShaderNodeOutputMaterial"); out.location = (0,0)
-        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.location = (-200,0)
-        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
-        tex = nt.nodes.new("ShaderNodeTexImage"); tex.location = (-600,0)
-        try:
-            img = by_name.load_image(bpy.path.abspath(texfile))
-            tex.image = img
-        except Exception:
-            pass
-        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-    elif color:
-        mat.use_nodes = True
-        nt = mat.node_tree
-        nt.nodes.clear()
-        out = nt.nodes.new("ShaderNodeOutputMaterial"); out.location = (0,0)
-        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); bsdf.location = (-200,0)
-        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
-        try:
-            bsdf.inputs["Base Color"].default_value = rgba
-            bsdf.inputs["Alpha"].default_value = rgba[3]
-        except Exception:
-            pass
-        _apply_diffuse_color_fallback(mat, rgba)
-        if rgba[3] < 0.999:
-            if hasattr(mat, "surface_render_method"):
-                mat.surface_render_method = 'DITHERED'
-            elif hasattr(mat, "blend_method"):
-                mat.blend_method = 'BLEND'
-                if hasattr(mat, "shadow_method"):
-                    mat.shadow_method = 'HASHED'
-    else:
-        # Fast path: no texture, no custom color → lightweight material (no node tree)
-        _apply_diffuse_color_fallback(mat, rgba)
+    _set_look(mat, texfile, color, by_name)
 
     # WICHTIG: Speichere Original-X3D-Farbe als Custom Properties für Export-Roundtrip
     if color:

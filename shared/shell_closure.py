@@ -24,6 +24,7 @@ import bpy
 from mathutils import Vector
 
 from . import geometry_checks as gc
+from .materials_common import plain_surface
 from .object_helpers import descendants_of, hierarchy_changed
 
 MIN_AREA_M2 = 2e-6        # the exporter refuses polygons of 1e-6 m2 or less (CM-004); a smaller gap stays open and is reported
@@ -287,6 +288,7 @@ def add_closure_objects(root, polygons, note="closure of an open shell (shell_cl
         for k, pts in enumerate(plist):
             pid, rid = mint_gml_id(), mint_gml_id()
             mat = bpy.data.materials.new(f"{pid}")
+            plain_surface(mat, tuple(mat.diffuse_color))
             mat["SurfaceTyp"] = mat["surface_type"] = mat["Typ"] = stype
             mat["lod"] = str(tpl.get("lod", 3))
             mat["gml_polygon_id"] = pid
