@@ -42,7 +42,9 @@ from ..common import background_job
 from ..shared.browse.gml_index import FeatureIndexEntry
 from ..shared.browse.proxy_geometry import build_proxy_arrays
 from ..shared.browse.selection import DEFAULT_LOAD_LIMIT, format_levels, limit_message, lod_summary
+from ..shared.object_helpers import children_map
 from ..shared.browse.view_extent import area_km2, ground_extent, ground_level, regrounded_extent, to_crs
+from ..shared import georef as gr
 from ..shared.import_origin import center_origin
 from ..shared.georef import CrsMismatch, crs_conflict, scene_crs_lock
 from . import browse_gml
@@ -110,6 +112,17 @@ def scene_target(context):
     target, _password, _info = dbc.resolve_target(
         sc.db_host, sc.db_port, sc.db_name, sc.db_user, sc.db_schema, sc.db_sslmode, verify=False)
     return target, sc.db_profile, (sc.db_target_label or target.schema), int(sc.db_target_srid or 0)
+
+
+def world_crs() -> str:
+    world = gr.world()
+    return str(world.get(gr.CRS) or "") if world is not None else ""
+
+
+def check_same_crs(crs: str, srid) -> None:
+    """``JobFailed`` when what is written is in another CRS than the city model: citydb-tool does not reproject."""
+    if srid and crs and not gr.same_crs(crs, f"EPSG:{int(srid)}"):
+        raise background_job.JobFailed(f"The scene is in {crs}, the city model in EPSG:{int(srid)}. Nothing written")
 
 
 def _password(target: CityDBTarget):
@@ -363,8 +376,14 @@ def query_job(context, *, local_extent=None, crs_extent=None, classname: str = "
         session.message = query_message(result, session)
         _redraw_views()
         job.result('WARNING' if result["count"] > result["rows"] and result["more"] else 'INFO', session.message)
+        yield from _ask_interrupted(job, target, password)
 
     return session, background_job.Job("Loading outlines from the database", steps, name=QUERY_JOB, on_panel=True)
+
+
+def _ask_interrupted(job, target, password):
+    from .interrupted_citydb import ask_steps
+    return ask_steps(job, target, password, writing=False)
 
 
 @contextmanager
@@ -395,7 +414,7 @@ def query_message(result, session: DBBrowseSession) -> str:
 
 
 def _error_text(error) -> str:
-    if isinstance(error, CrsMismatch):
+    if isinstance(error, (CrsMismatch, background_job.JobFailed)):   # says why itself
         return str(error)
     if isinstance(error, db_errors.CityDBError):
         from .citydb_connection import describe_error
@@ -455,6 +474,21 @@ def _remove_empty_loaded_children() -> None:
 
 
 # --------------------------------------------------------------------------- load job
+def _refuse_unsaved(session: DBBrowseSession, fids: Set[int], objectids: Set[str]):
+    """A load replaces what is in the scene: not a building with edits that are nowhere else."""
+    from . import commit_citydb
+    roots, kids = _feature_objects(session, fids, objectids), children_map()
+    edited = []
+    for n, root in enumerate(roots):
+        yield background_job.progress(n, len(roots), "loaded buildings compared")
+        if root.get(commit_citydb.FINGERPRINT_PROP) != commit_citydb.fingerprint(root, kids=kids):
+            edited.append(root.name)
+    if edited:
+        who = edited[0] if len(edited) == 1 else f"{edited[0]} and {len(edited) - 1} more"
+        raise background_job.JobFailed(f"{who} {'has' if len(edited) == 1 else 'have'} changes that are not saved to the "
+                                       f"database. Commit or Unload {'it' if len(edited) == 1 else 'them'} first")
+
+
 def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str = 'LOD2'):
     """The job that exports ``fids`` with one citydb-tool call and imports the file building by building.
 
@@ -471,6 +505,7 @@ def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str =
     prefs = _tool_prefs(context)
     sslmode = target.server.sslmode
     loading = {session.fid_to_index[f] for f in load_ids}
+    objectids = {rows[f].objectid for f in load_ids if rows[f].objectid}
     print(f"[CityDB Browse] export {len(load_ids)} feature(s): {catalog.sql_filter(load_ids)}"
           f" (as --filter \"{options['cql2_filter']}\"), --lod {','.join(options['lod'])} --lod-mode maximum")
 
@@ -505,6 +540,7 @@ def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str =
         session.failed -= loading
         out = os.path.join(job.temp_dir(), "sel.gml")
         with _told(session):
+            yield from _refuse_unsaved(session, set(load_ids), objectids)
             try:
                 result = yield background_job.in_thread(worker, job, out, free=True)
                 if not result["ok"]:
@@ -524,6 +560,7 @@ def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str =
                 job.result('WARNING', session.message)
                 return
             job.scene()
+            yield from _refuse_unsaved(session, set(load_ids), objectids)   # the wait was free: edited meanwhile?
             yield from _import_steps(job, ImportRun(session, out, rows, load_ids, missing, skipped, mode, result, t_start))
 
     return background_job.Job(f"Loading {len(load_ids)} building{'s' if len(load_ids) != 1 else ''} from "
@@ -759,6 +796,7 @@ def find_job(context, text: str, mode: str = 'HIGHEST'):
         with _told(session):
             result = yield background_job.in_thread(worker, job, free=True)
             show(job, result)
+        yield from _ask_interrupted(job, target, password)
 
     def show(job, result):
         rows = result["rows"]

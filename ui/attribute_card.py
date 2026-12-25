@@ -24,12 +24,14 @@ Window); with an element clicked its building's fields fold away; an installatio
 surfaces (railing, floor ...) with one material each.
 """
 
+import json
+
 import bpy
 from bpy.props import EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy.types import Operator, Panel
 
 from ..shared import codelists
-from ..shared.attribute_utils import CODE_SPACE_PREFIX
+from ..shared.attribute_utils import CODE_SPACE_PREFIX, DATE, TEXT_ATTRIBUTES, text_attributes
 from ..shared.authoring_core.blender.registry import REGISTRY, scene_fact
 from .header_panel import hidden_key
 
@@ -679,7 +681,7 @@ def generics(t):
     """``{name: value}`` of ``t``'s generic attributes (the 3.0 store, else flat props)."""
     store = t.get(GENERIC_STORE)
     if store is not None:
-        return {k: store[k] for k in store.keys()}
+        return {k: store[k] for k in store.keys() if k != TEXT_ATTRIBUTES}
     return {k: t[k] for k in t.keys()
             if ":" not in k and k not in _NOT_GENERIC and not k.startswith(("cgml", "apt_", "_", "x3d_"))
             and isinstance(t[k], (str, int, float))}
@@ -754,6 +756,11 @@ class CGML_OT_attr_generic_set(Operator):
         ts = targets(context)
         for t in ts:
             set_generic(t, name, value)
+            texts = [n for n in text_attributes(t) if n != name]   # "Text" stays text, also when it looks like a date
+            if self.kind == 'STRING' and DATE.match(str(value)):
+                texts.append(name)
+            if texts or TEXT_ATTRIBUTES in t:
+                set_generic(t, TEXT_ATTRIBUTES, json.dumps(texts, ensure_ascii=False))
         self.report({'INFO'}, f"{name} = {value} on {len(ts)} feature(s)")
         return {'FINISHED'}
 

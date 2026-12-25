@@ -372,6 +372,14 @@ class CGML3_OT_DBDiscover(background_job.JobOperator, Operator):
             _apply_discovery(wm, prof, bpy.context.scene, result, error)
             refresh_password_state()
             job.result('ERROR' if error else 'INFO', wm.cgml3_db_message)
+            if error is None:
+                from . import browse_citydb, interrupted_citydb
+                try:
+                    target, name, *_ = browse_citydb.scene_target(bpy.context)
+                except Exception:   # no city model picked yet: picking one and finding its buildings asks
+                    return
+                if name == prof.name:
+                    yield from interrupted_citydb.ask_steps(job, target, password, writing=False)
 
         return background_job.Job(f"Connecting to {server.host}", steps, undo=False)
 

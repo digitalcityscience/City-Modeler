@@ -107,7 +107,7 @@ def test_a_broken_write_leaves_no_row_in_any_table(server, connect, gml, shared)
 
     def broken(table, when, before):
         refuse(connect, table, when)
-        problem, log = write()
+        problem, log, _n = write()
         accept(connect)
         assert problem, (table, log[-500:])
         now = tables(connect)
@@ -117,7 +117,8 @@ def test_a_broken_write_leaves_no_row_in_any_table(server, connect, gml, shared)
     # the template is written once and shared by later versions: its roll-back shows in an empty schema only
     broken("feature", f"NEW.objectid = 'F_{N - 2}'", empty)
     broken("feature", f"NEW.objectid = 'B{N - 1}_BUILDING_V3'", empty)
-    problem, log = write()
+    problem, log, done = write()
+    assert done == {"written": 2 * N, "ended": 0}
     assert not problem, log[-800:]
     full = tables(connect)
     filled = {n for n in full if full[n] != empty[n]}
@@ -130,7 +131,7 @@ def test_a_broken_write_leaves_no_row_in_any_table(server, connect, gml, shared)
         broken(table, when, full)
 
     # the swap: every old row ended, or gone with all it had
-    assert write()[0] == ""
+    assert write()[::2] == ("", {"written": 2 * N, "ended": 2 * N})
     with connect() as conn:
         assert conn.execute(f"SELECT count(*), count(DISTINCT f.objectid) FROM {SCHEMA}.feature f JOIN {SCHEMA}.objectclass c "
                             "ON c.id = f.objectclass_id AND c.is_toplevel = 1 WHERE termination_date IS NULL").fetchone() == (2 * N, 2 * N)

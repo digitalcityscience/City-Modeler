@@ -357,7 +357,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--pre-delete-mode",
         choices=("delete", "terminate"),
-        default="delete",
+        default="terminate",
         help="What happens to the versions that are replaced.",
     )
     parser.add_argument("--import-threads", type=int, default=0)

@@ -3,6 +3,7 @@ import importlib
 import os
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -125,7 +126,7 @@ def test_run_passes_env_to_child_and_redacts_output(cli):
 
 
 @pytest.mark.parametrize("cancelled, stopped", [(lambda: False, True), (None, False)])
-def test_quit_stops_what_esc_may_stop_but_never_a_database_write(cli, cancelled, stopped):
+def test_quit_stops_what_may_be_stopped(cli, cancelled, stopped):
     tool = cli.CityDBTool(_prefs())
     code = "import time; print('up', flush=True); time.sleep(3); print('finished')"
     result = []
@@ -139,6 +140,17 @@ def test_quit_stops_what_esc_may_stop_but_never_a_database_write(cli, cancelled,
     ok, out = result[0]
     assert ok is not stopped and ("finished" in out) is not stopped
     assert not cli._cancellable
+
+
+@pytest.mark.skipif(os.name != "nt", reason="java.exe that starts java.exe")
+def test_stopping_a_program_stops_what_it_started(cli, tmp_path):
+    alive = tmp_path / "alive"
+    inner = f"import time; print('up', flush=True); time.sleep(2); open({str(alive)!r}, 'w').close()"
+    code = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {inner!r}])"
+    up = threading.Event()
+    ok, _out = cli.CityDBTool(_prefs())._run([sys.executable, "-c", code], on_output=lambda _line: up.set(), cancelled=up.is_set)
+    time.sleep(3)
+    assert not ok and not alive.exists()
 
 
 def test_run_does_not_leak_parent_citydb_variables(cli, monkeypatch):

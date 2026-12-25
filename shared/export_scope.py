@@ -79,10 +79,8 @@ def top_level_feature_objects(scene) -> dict:
     return out
 
 
-def identity_conflicts(scene) -> dict[str, list[str]]:
-    """3DT-1: ``{gml_id: [object names]}`` of top-level features sharing a gml:id where one of them
-    was adopted from 3D Tiles. Such a file would hold two features with one id; nothing is written.
-    (Older duplicate cases without a 3D Tiles object are left to the writers as before.)"""
+def same_ids(scene) -> dict[str, list]:
+    """``{gml_id: [objects]}`` of top-level features sharing a gml:id (Shift+D makes one)."""
     from .export_helpers import is_export_helper
 
     groups: dict = {}
@@ -95,8 +93,21 @@ def identity_conflicts(scene) -> dict[str, list[str]]:
             parent = parent.parent
         if parent is None:
             groups.setdefault(gid, []).append(obj)
-    return {gid: [o.name for o in objs] for gid, objs in groups.items()
-            if len(objs) > 1 and any(o.get("tiles3d_source_id") for o in objs)}
+    return {gid: objs for gid, objs in groups.items() if len(objs) > 1}
+
+
+def identity_conflicts(scene) -> dict[str, list[str]]:
+    """3DT-1: ``{gml_id: [object names]}`` of ``same_ids`` where one of them was adopted from 3D Tiles. Such a file
+    would hold two features with one id; nothing is written.
+    (Older duplicate cases without a 3D Tiles object are left to the writers as before.)"""
+    return {gid: [o.name for o in objs] for gid, objs in same_ids(scene).items()
+            if any(o.get("tiles3d_source_id") for o in objs)}
+
+
+def same_id_text(gid: str, objs) -> str:
+    names = [o.name for o in objs]
+    return (f"{'Two' if len(names) == 2 else len(names)} buildings share the id {gid}: {', '.join(names[:-1])} and "
+            f"{names[-1]}. Delete the copy, or give it another gml_id (Object Properties > Custom Properties)")
 
 
 def top_level_features(scene) -> dict[str, str]:
@@ -224,11 +235,25 @@ def skipped_text(skipped) -> str:
             "there is no surface to write)")
 
 
-def summary(rec: dict) -> str:
-    """One line for the operator report."""
-    text = (f"{rec['written_count']} feature(s) written"
-            + (f", {rec['skipped_count']} skipped" if rec["skipped_count"] else "")
-            + f" ({'whole scene' if rec['scope'] == 'SCENE' else 'selected'})")
+def upload_summary(rec: dict, done: dict, end: str) -> str:
+    """``summary`` of an upload: ``done`` is what the database counted, a filter may have left out some of the file."""
+    n, of = done["written"], rec["written_count"]
+    text = f"{n} building{'s' if n != 1 else ''} written" if set(rec["written_by_type"]) <= {"Building"} else \
+        f"{n} city object{'s' if n != 1 else ''} written"
+    if end:
+        old = done["ended"]
+        text += (f", {old} old version{'s' if old != 1 else ''} "
+                 + ("ended (kept as history)" if end == "terminate" else "deleted"))
+    if n < of:
+        text += f"; the area and other filters left out {of - n} of {of}"
+    return summary(rec, text)
+
+
+def summary(rec: dict, text: str = "") -> str:
+    """One line for the operator report. ``text``: how it begins, instead of with the features of the file."""
+    text = text or (f"{rec['written_count']} feature(s) written"
+                    + (f", {rec['skipped_count']} skipped" if rec["skipped_count"] else "")
+                    + f" ({'whole scene' if rec['scope'] == 'SCENE' else 'selected'})")
     if rec["skipped"]:
         text += ": skipped " + ", ".join(rec["skipped"][:5]) + (" ..." if len(rec["skipped"]) > 5 else "")
     plain = rec.get("not_citygml") or []

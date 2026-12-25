@@ -246,7 +246,8 @@ def case_dry_run_and_refusals(uc, bc, s):
     before = checksum()
     activate(root)
     res = call(bpy.ops.cgml3.db_update_feature, dry_run=True, mode='TERMINATE')
-    check(res == {'FINISHED'} and s.message == f"Preview: would replace {B1}. Nothing written.",
+    check(res == {'FINISHED'} and s.message == f"Preview: would replace {B1}. Nothing written. · not kept "
+          "from the old version: 2 external references, terrain line",
           "dry run reports the rows it would replace", s.message)
     check(s.update_plan.get("ids") == [fid], "dry run lists the active row", str(s.update_plan.get("ids")))
     check(checksum() == before, "dry run: database unchanged (count + md5)")
@@ -258,7 +259,7 @@ def case_dry_run_and_refusals(uc, bc, s):
         check(res != {'FINISHED'}, f"{mode.lower()} confirmed but without rows refused", str(res).strip()[:90])
     res = call(bpy.ops.cgml3.db_update_feature, dry_run=False, mode='TERMINATE', confirmed=True,
                expected_ids=str(fid + 100000))
-    check("database changed" in s.message, "confirmation for other rows: refused after preview", s.message[:120])
+    check("somebody else changed it" in s.message, "confirmation for other rows: refused after preview", s.message[:120])
     check(checksum() == before, "refusals: database unchanged")
 
 
@@ -333,10 +334,16 @@ def case_two_versions(uc, bc, s, buildings_dir, compose_dir):
     active = [r[0] for r in rows(B1)]
     check(len(active) == 2, "B1 has 2 active rows", str(active))
     activate(root)
-    uc_rows = uc.known_versions(s, root)
-    check(sorted(r.id for r in uc_rows) == active, "dialog lists both rows", str([r.id for r in uc_rows]))
-    lines = mod("citydb.update").confirm_lines('TERMINATE', B1, uc_rows, "x")
-    check("2 current versions" in " ".join(lines) and "ALL of them" in " ".join(lines), "dialog warns: all are replaced")
+    before = checksum()
+    res = call(bpy.ops.cgml3.db_update_feature, dry_run=False, mode='TERMINATE', confirmed=True,
+               expected_ids=",".join(map(str, active)))
+    check(res != {'FINISHED'} and checksum() == before and list(s.last_update.get("conflicts", ())) == [B1],
+          "a version that was not loaded is a conflict, as in a commit", str(res)[:160])
+    call(bpy.ops.cgml3.db_resolve, objectid=B1)
+    ids = uc.known_versions(s, root)
+    check(sorted(ids) == active, "Keep My Version: the dialog knows both rows", str(ids))
+    lines = mod("citydb.update").confirm_lines('TERMINATE', B1, len(ids), "x")
+    check("All 2 current versions" in " ".join(lines), "dialog warns: all are replaced")
     res = call(bpy.ops.cgml3.db_update_feature, dry_run=True)
     check("All 2 versions in the database would be replaced" in s.message, "dry run warns", s.message)
     before = checksum()

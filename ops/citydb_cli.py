@@ -30,14 +30,47 @@ from ..common.os_utils import _is_windows, _is_linux, _is_macos, _os_label
 _CITYDB_MAIN_MODULE = "org.citydb.cli/org.citydb.cli.Launcher"
 # Characters cmd.exe interprets even inside quotes; a .bat cannot take them safely.
 _CMD_METACHARACTERS = set('&|<>^%!"\r\n')
-# Running citydb-tool processes that Esc may stop. A write to the database is not in here: it is never cut half way.
+# Running citydb-tool processes that may be stopped: Esc for what only reads, the end of Blender for a write.
 _cancellable: set = set()
 
 
 def stop_running() -> None:
     """Quit / Reload: stop what Esc would stop, instead of leaving it running without Blender."""
-    for proc in list(_cancellable):
-        proc.kill()
+    for tree in list(_cancellable):
+        tree.kill()
+
+
+class _Tree:
+    """A program and all it starts, so that ``kill`` ends citydb-tool itself: Oracle's java.exe on the PATH only starts
+    another java.exe and waits for it. On Windows a job object, elsewhere the process alone (java replaces the shell).
+    When Blender is killed the program goes on."""
+
+    def __init__(self, args, **kw):
+        self.job = None
+        if os.name != "nt":
+            self.proc = subprocess.Popen(args, **kw)
+            return
+        import ctypes
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel.CreateJobObjectW.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p
+        # suspended until it is in the job: what it starts is in it too then
+        self.proc = subprocess.Popen(args, creationflags=0x4, **kw)
+        own = handle(int(self.proc._handle))
+        job = handle(self.kernel.CreateJobObjectW(None, None))
+        if job and self.kernel.AssignProcessToJobObject(job, own):
+            self.job = job
+        ctypes.WinDLL("ntdll").NtResumeProcess(own)
+
+    def kill(self) -> None:
+        if self.job:
+            self.kernel.TerminateJobObject(self.job, 1)
+        self.proc.kill()
+
+    def close(self) -> None:
+        if self.job:
+            self.kernel.CloseHandle(self.job)
+            self.job = None
 
 
 def _quote_cql_literal(value: str) -> str:
@@ -110,6 +143,7 @@ class CityDBTool:
         env: Optional[Dict[str, str]]=None,
         on_output: Optional[Callable[[str], None]]=None,
         cancelled: Optional[Callable[[], bool]]=None,
+        stdin=None,
     ) -> Tuple[bool, str]:
         """Run citydb-tool without a shell.
 
@@ -117,6 +151,7 @@ class CityDBTool:
         process. Command and output are redacted before they reach any log.
         With ``on_output`` every (redacted) output line is handed over as it
         arrives and ``cancelled()`` stops the process (T09 background jobs).
+        ``stdin``: a file the process holds open as long as it runs (``citydb.interrupted``).
         """
         secrets = [env.get("CITYDB_PASSWORD")] if env else []
         self.log_info(f"Backend: {self.backend_label()}")
@@ -139,7 +174,7 @@ class CityDBTool:
             child_env.update({k: v for k, v in env.items() if v is not None})
         if on_output is not None:
             try:
-                return self._run_streaming(args, cwd, child_env, timeout, secrets, on_output, cancelled)
+                return self._run_streaming(args, cwd, child_env, timeout, secrets, on_output, cancelled, stdin)
             except FileNotFoundError as e:
                 return False, f"citydb-tool not found: {e}"
             except Exception as e:
@@ -177,14 +212,15 @@ class CityDBTool:
             return False, redact(f"Exec-Error: {e}", secrets)
 
     @staticmethod
-    def _run_streaming(args, cwd, child_env, timeout, secrets, on_output, cancelled) -> Tuple[bool, str]:
+    def _run_streaming(args, cwd, child_env, timeout, secrets, on_output, cancelled, stdin=None) -> Tuple[bool, str]:
         """``_run`` with line-by-line output and cancellation (worker threads only)."""
-        proc = subprocess.Popen(
+        tree = _Tree(
             args, cwd=cwd, env=child_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            shell=False, bufsize=1, encoding="utf-8", errors="replace",
+            shell=False, bufsize=1, encoding="utf-8", errors="replace", stdin=stdin,
         )
+        proc = tree.proc
         if cancelled is not None:
-            _cancellable.add(proc)
+            _cancellable.add(tree)
         lines: List[str] = []
 
         def _read():
@@ -206,12 +242,13 @@ class CityDBTool:
             elif timeout and timeout > 0 and time.monotonic() - t0 > timeout:
                 stopped = f"Timeout after {timeout} s"
             if stopped:
-                proc.kill()
+                tree.kill()
                 break
             time.sleep(0.05)
         proc.wait()
-        _cancellable.discard(proc)
+        _cancellable.discard(tree)
         reader.join(timeout=5)
+        tree.close()
         if stopped:
             lines.append(stopped)
             return False, "\n".join(lines)
@@ -358,6 +395,7 @@ class CityDBTool:
         sslmode: Optional[str]=None,
         on_output: Optional[Callable[[str], None]]=None,
         cancelled: Optional[Callable[[], bool]]=None,
+        stdin=None,
     ) -> Tuple[bool, str]:
         """
         citydb import citygml [OPTIONS] <file>
@@ -458,7 +496,7 @@ class CityDBTool:
             cmd += ["--log-file", log_file]
 
         conn_args, env = self._conn(host, port, db, user, password, db_schema=db_schema, sslmode=sslmode)
-        stream = {"on_output": on_output, "cancelled": cancelled} if on_output is not None else {}
+        stream = {"on_output": on_output, "cancelled": cancelled, "stdin": stdin} if on_output is not None else {}
         return self._run(base + cmd + conn_args, cwd=in_dir, env=env, **stream)
 
     def export_db_to_citygml(

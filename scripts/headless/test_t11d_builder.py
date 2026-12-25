@@ -189,6 +189,8 @@ def check(ok, message):
 def scene_equals_golden(key, path, props=None):
     """Builder scene against the golden scene."""
     notices, new, calls = g.import_new(path, props)
+    for d in new.values():   # newer than the golden scenes; test_text_attributes.py checks it
+        d["props"].pop("cgml3_text_attributes", None)
     check(not isinstance(notices, Exception), f"{key}: import finished ({notices if isinstance(notices, Exception) else 'ok'})")
     check(bool(calls) or not new, f"{key}: built {len(calls)} feature(s) from the IR")
     if g.refreshing():

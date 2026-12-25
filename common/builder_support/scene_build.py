@@ -9,6 +9,8 @@ notes the rest here and does it in one ``commit``. Until then the scene and its 
 from __future__ import annotations
 
 import gc
+import os
+import tempfile
 import time
 from contextlib import contextmanager
 from typing import NamedTuple
@@ -17,6 +19,7 @@ import bpy
 
 from ...shared import georef as gr
 from ...shared import object_helpers
+from ..background_job import TEMP_PREFIX
 
 
 def _plain(value):
@@ -33,6 +36,11 @@ def _alive(block) -> bool:
 
 def _props(block) -> dict:
     return {k: _plain(block[k]) for k in block.keys()}
+
+
+def in_job_folder(path: str) -> bool:
+    prefix = os.path.join(tempfile.gettempdir(), TEMP_PREFIX)
+    return os.path.normcase(os.path.realpath(path)).startswith(os.path.normcase(os.path.realpath(prefix)))
 
 
 class MaterialIndex(dict):
@@ -62,6 +70,8 @@ class MaterialIndex(dict):
         img = bpy.data.images.load(path, check_existing=True)
         if len(bpy.data.images) > n:
             self.made.append(img)
+            if in_job_folder(path):   # deleted when the job ends
+                img.pack()
         return img
 
 

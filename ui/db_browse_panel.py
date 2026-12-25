@@ -10,6 +10,7 @@ from ..citydb import changes
 from ..common import background_job
 from ..ops import browse_citydb, browse_gml, commit_citydb, update_citydb
 from . import colors
+from .citydb_panel import _label_wrapped
 
 
 class CGML3_PT_DBBrowse(Panel):
@@ -152,6 +153,13 @@ def draw_changes(layout, context) -> None:
         return
     box.label(text="Blender is a working copy:", icon='INFO')
     box.label(text="the database changes only on Commit.", icon='BLANK1')
+    twins = commit_citydb.twins_cached(context)
+    if twins:   # which of them is the one in the database? A commit refuses
+        sub = box.column()
+        sub.alert = True
+        for text in twins[:3]:
+            _label_wrapped(sub, context, text, icon='ERROR')
+        return
     by_kind = {k: [c for c in found[1] if c.kind == k] for k in (*changes.PENDING, changes.SYNCED)}
     col = box.column(align=True)
     for kind in (*changes.PENDING, changes.SYNCED):

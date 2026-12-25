@@ -36,18 +36,21 @@ def options(op=None, **over) -> SimpleNamespace:
 
 
 @contextmanager
-def new_ids():
-    """A list for ``write_gml_steps``; the ``gml_id``s given to its objects are removed again after an error or Esc."""
+def new_ids(keep=True):
+    """A list for ``write_gml_steps``; the ``gml_id``s given to its objects are removed again after an error or Esc, and
+    always without ``keep``."""
     made: list = []
     try:
         yield made
     except BaseException:
-        if made:   # by uid: the objects themselves may be gone after a wait in which the user went on working
+        keep = False
+        raise
+    finally:
+        if made and not keep:   # by uid: the objects themselves may be gone after a wait in which the user went on working
             uids = set(made)
             for obj in bpy.data.objects:
                 if obj.session_uid in uids:
                     obj.pop("gml_id", None)
-        raise
 
 
 def _writer(version):
@@ -99,8 +102,24 @@ def record_steps(scene, out, opt, skipped, target="file"):
     rec = export_scope.export_record(scene, out, opt.citygml_version, opt.scope, target, skipped, written)
     # B47: no fabricated bldg:function; say which buildings went out without one
     rec["no_function"] = features_without_function(o for o in scene.objects if o.visible_get())
+    if target == "file":
+        _note_textures(scene, rec, opt)
     print(f"[CityGML] {export_scope.summary(rec)}")
     return rec
+
+
+def _note_textures(scene, rec, opt) -> None:
+    """The textures the file does not have, by choice (Save tab) or because an image is gone."""
+    from ..shared.writer_texio import missing_textures, no_image_text, textured_features
+    here = set(rec["written"])
+    if opt.textures:
+        rec["no_image"] = [name for gid, name in missing_textures(scene).items() if gid in here]
+        note = no_image_text(rec["no_image"])
+    else:
+        n = len(here & set(textured_features(scene)))
+        note = f"Textures of {n} building{'s' if n != 1 else ''} not written ('Export textures' is off)" if n else ""
+    if note:
+        rec["notes"] = [note]
 
 
 def preflight() -> None:

@@ -1,6 +1,25 @@
 # Blender Plugin: 3DCityDB / CityGML - Importer / Exporter
 # Author: Virtual City Systems
 # Year: 2026
+import json
+import re
+
+# generic attributes that were read as text and look like a date (JSON list of their names, on an object or material)
+TEXT_ATTRIBUTES = "cgml3_text_attributes"
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}$")
+
+
+def text_attributes(owner) -> list:
+    try:
+        return list(json.loads(owner.get(TEXT_ATTRIBUTES) or "[]"))
+    except (TypeError, ValueError):
+        return []
+
+
+def is_date_attribute(owner, name, value: str) -> bool:
+    """Write ``value`` as a DateAttribute: it is a date and was not read as text. ``owner``: with ``.get``."""
+    return bool(DATE.match(value)) and str(name) not in text_attributes(owner)
+
 
 def write_generic_attributes(feature_el, obj_, version="3.0"):
     """

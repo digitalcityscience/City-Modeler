@@ -147,7 +147,7 @@ def record(op_name, op_kwargs, scene_kwargs):
     tool_cls = mod("ops.citydb_cli").CityDBTool
     calls = []
 
-    def fake_run(self, run_args, cwd=None, timeout=None, env=None, on_output=None, cancelled=None):
+    def fake_run(self, run_args, cwd=None, timeout=None, env=None, on_output=None, cancelled=None, stdin=None):
         calls.append({"args": [_normalize(a) for a in run_args], "env": sorted((env or {}).keys()),
                       "raw": " ".join(map(str, run_args))})
         return True, ""

@@ -359,12 +359,14 @@ def lost(ids):
     lift(a)
     with no_connection():
         yield from go("Commit, the connection is lost", "cgml3.db_commit", level='ERROR',
-                      words=["It may be written: compare with the database"])
+                      words=["The connection broke while saving", "asks whether to finish this one or to take it back"])
     check("... both versions are there", [t for _i, t in rows(a)].count(False) == 2, rows(a))
-    yield from go("Commit again after that", "cgml3.db_commit", level='ERROR', words=["changed in the database too"])
-    with view():
-        bpy.ops.cgml3.db_resolve(objectid=a)
-    yield from go("Commit after Keep My Version", "cgml3.db_commit", words=["0 added, 1 updated, 0 removed"])
+    before = checksum()
+    yield from go("Commit again after that", "cgml3.db_commit", level='WARNING', words=["First decide about the save", "Nothing written"])
+    check("... nothing written", checksum() == before)
+    yield from key('ESC')   # the dialog
+    yield 0.3
+    yield from go("Finish the save", "cgml3.db_interrupted", choice='FINISH', words=["Finished: 1 building is saved"])
     check("... one current version", [t for _i, t in rows(a)].count(False) == 1 and not kinds(), rows(a))
 
 
@@ -394,7 +396,7 @@ def update(ids):
     with view():
         bpy.context.view_layer.objects.active = root_of(a)
     yield from go("Update of a building that is gone", "cgml3.db_update_feature", dry_run=False, confirmed=True,
-                  expected_ids=str(new[-1][0]), level='ERROR', words=["no longer active in the database"])
+                  expected_ids=str(new[-1][0]), level='ERROR', words=["no longer in the database (removed by someone else)"])
     check("... nothing written", checksum() == before)
     psql(f"UPDATE {LIVE}.feature SET termination_date = NULL WHERE id = {new[-1][0]}")
 
@@ -434,9 +436,14 @@ def upload_and_import():
     check("... the old buildings are as they were", checksum(UP) == before and buildings(UP) == 3, buildings(UP))
     with no_connection():
         yield from go("Upload, the connection is lost", "cgml3.export_to_db", db_schema=UP, level='ERROR',
-                      words=["the connection broke while saving", "upload again with Replace old versions"], **kw)
+                      words=["the connection broke while saving", "asks whether to finish this one or to take it back"], **kw)
     check("... both versions are there", buildings(UP) == 6, buildings(UP))
-    yield from go("Upload once more", "cgml3.export_to_db", db_schema=UP, words=["Uploaded to the database: 3 "], **kw)
+    yield from go("Upload after that", "cgml3.export_to_db", db_schema=UP, level='WARNING', words=["First decide about the save"], **kw)
+    yield from key('ESC')
+    yield 0.3   # the scene has no city model of its own: the answer is for the one that was asked about
+    yield from go("Take it back", "cgml3.db_interrupted", choice='TAKE_BACK', words=["Taken back"])
+    yield from go("Upload once more", "cgml3.export_to_db", db_schema=UP,
+                  words=["Uploaded to the database: 3 buildings written, 3 old versions ended"], **kw)
 
     check("... 3 buildings again", buildings(UP) == 3, buildings(UP))
 
@@ -500,16 +507,17 @@ def conn(schema):
     return dict(host=HOST, port=str(PORT), db="citydb", user=USER, password=SECRET, db_schema=schema)
 
 
-def test():
+def setup():
+    """False: no database to test with. (Also for the other test_db_*.py.)"""
     global bj, bc, cc, creds, scope, reg, tool, footprint, TEXTS
     if not SECRET:
         print("SKIP: CITYDB_PASSWORD is not set")
-        return
+        return False
     with socket.socket() as s:
         s.settimeout(3)
         if s.connect_ex((HOST, PORT)):
             print(f"SKIP: no database on {HOST}:{PORT}")
-            return
+            return False
     libs = tempfile.mkdtemp()   # the driver only, no keyring: a test never reaches the user's keychain
     for w in glob.glob(os.path.join(ROOT, "wheels", "psycopg-*.whl")) + glob.glob(
             os.path.join(ROOT, "wheels", "psycopg_binary-*cp313-win_amd64.whl")):
@@ -523,12 +531,24 @@ def test():
     bpy.app.timers.register(beat, persistent=True)
     tool = addon("ops.citydb_cli").CityDBTool(bc._tool_prefs(bpy.context))
     TEXTS = ""
-    try:
-        for schema in (LIVE, UP):
-            psql(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-            psql("create-schema.sql", schema)
-        ok, log = tool.import_citygml_to_db(sd.S_GML, **conn(LIVE))
+    return True
+
+
+def schema(name, path=None):
+    psql(f"DROP SCHEMA IF EXISTS {name} CASCADE")
+    psql("create-schema.sql", name)
+    if path:
+        ok, log = tool.import_citygml_to_db(path, **conn(name))
         assert ok, log[-600:]
+
+
+def test():
+    global TEXTS
+    if not setup():
+        return
+    try:
+        schema(LIVE, sd.S_GML)
+        schema(UP)
         new_file()
         yield 0.5
         yield from connect_and_find()
@@ -544,8 +564,9 @@ def test():
         yield from upload_many(ids)
         no_password()
     finally:
-        for schema in (LIVE, UP):
-            psql(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        for name in (LIVE, UP):
+            psql(f"DROP SCHEMA IF EXISTS {name} CASCADE")
 
 
-main(test)
+if __name__ == "__main__":
+    main(test)
