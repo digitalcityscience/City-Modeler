@@ -641,7 +641,7 @@ def _find_reference_face(target, face_data, desired_surface_type: str):
     return best
 
 
-def _collect_face_data(obj, obj_eval, mesh):
+def _collect_face_data(obj, obj_eval, mesh, materials=None):
     data = {}
     uv_layer = getattr(mesh.uv_layers, "active", None)
     uv_data = getattr(uv_layer, "data", None) if uv_layer is not None else None
@@ -664,7 +664,10 @@ def _collect_face_data(obj, obj_eval, mesh):
                 uvs.append((float(uv.x), float(uv.y)))
             uvs = _ensure_closed(uvs)
 
-        mat = _material_for_face(obj, poly)
+        if materials is None:
+            mat = _material_for_face(obj, poly)
+        else:
+            mat = materials[poly.material_index] if poly.material_index < len(materials) else None
         poly_gid = _poly_prop(obj, mesh, poly.index, "gml_id", "")
         has_metadata = bool(poly_gid) or _material_has_metadata(mat)
         surface_type = _surface_type_from_material(mat)
@@ -685,10 +688,12 @@ def _collect_face_data(obj, obj_eval, mesh):
     return data
 
 
-def prepare_new_face_export_overrides(obj, obj_eval, mesh, detected_pairs, source_face_data=None) -> Dict[int, dict]:
-    """Build export-time overrides for metadata-less faces."""
+def prepare_new_face_export_overrides(obj, obj_eval, mesh, detected_pairs, source_face_data=None,
+                                      materials=None) -> Dict[int, dict]:
+    """Build export-time overrides for metadata-less faces. ``materials``: what ``mesh``'s material indices point at
+    when they are not the object's slots."""
 
-    face_data = _collect_face_data(obj, obj_eval, mesh)
+    face_data = _collect_face_data(obj, obj_eval, mesh, materials)
     overrides: Dict[int, dict] = {}
 
     inner_to_outer = {}

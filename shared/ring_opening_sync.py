@@ -385,7 +385,7 @@ class RingOpeningPair(NamedTuple):
         return self.distance <= RING_OPENING_SYNC_TOLERANCE_M
 
 
-def _pairs_for_wall(wall, candidates) -> list:
+def _pairs_for_wall(wall, candidates, faces_of=opening_candidate_faces) -> list:
     """Pair every interior-ring face on ``wall`` with a matching Window
     opening face among ``candidates`` (already restricted to Windows that
     fill this specific wall). Two passes, opening-link first (ADR 0004 D2):
@@ -408,7 +408,7 @@ def _pairs_for_wall(wall, candidates) -> list:
     opening_faces = []
     for opening in candidates:
         opening_link = str(opening.get(OPENING_LINK_KEY) or "").strip()
-        for face_idx, verts in opening_candidate_faces(opening):
+        for face_idx, verts in faces_of(opening):
             opening_faces.append((opening, face_idx, verts, opening_link))
     if not opening_faces:
         return []
@@ -478,7 +478,7 @@ def _pairs_for_wall(wall, candidates) -> list:
     return pairs
 
 
-def find_ring_opening_pairs(building_obj) -> list:
+def find_ring_opening_pairs(building_obj, faces_of=opening_candidate_faces) -> list:
     """Pair every WallSurface interior ring under ``building_obj`` with its
     matching child ring-paired opening face (every Window, plus a floating
     Door - see ``is_ring_paired_opening``), restricted to openings whose
@@ -500,7 +500,7 @@ def find_ring_opening_pairs(building_obj) -> list:
             w for w in paired_openings
             if str(w.get("filling_parent_surface_id") or "").strip() == wall_gml_id
         ]
-        pairs.extend(_pairs_for_wall(wall, candidates))
+        pairs.extend(_pairs_for_wall(wall, candidates, faces_of))
 
     return pairs
 
@@ -517,10 +517,11 @@ def pairs_for_wall_children(wall) -> list:
     return _pairs_for_wall(wall, candidates)
 
 
-def check_ring_opening_sync(building_obj) -> list:
+def check_ring_opening_sync(building_obj, faces_of=opening_candidate_faces) -> list:
     """Return every desynced ``RingOpeningPair`` under ``building_obj`` -
-    empty if fully in sync (or if there is nothing to check)."""
-    return [p for p in find_ring_opening_pairs(building_obj) if not p.in_sync]
+    empty if fully in sync (or if there is nothing to check). ``faces_of``: the faces of an opening to compare
+    (the export compares what it writes)."""
+    return [p for p in find_ring_opening_pairs(building_obj, faces_of) if not p.in_sync]
 
 
 def sync_ring_to_opening(pair: RingOpeningPair) -> None:

@@ -35,7 +35,7 @@ EXPECTED_BASELINE = {
     "BuildingInstallation": 2,
     # The fixture's one flat Door gets a 4 cm display prism on import
     # (window-door-upload ticket 02), but export writes the flat source
-    # polygon again (facade_placement.flat_synthetic_openings): 186 = input.
+    # polygon again (facade_placement._flat_opening): 186 = input.
     "Polygon": 186,
     "cityObjectMember": 1,
 }

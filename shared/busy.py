@@ -4,8 +4,8 @@
 """Say what is running while an export, check or repair holds Blender's main thread.
 
 ``with busy("Exporting"):`` sets the wait cursor and the status-bar text and puts both back when the outermost block
-ends, also after an error. A nested block (a check runs an export) shows its own text meanwhile. ``each_building`` and
-``progress`` report a loop; what runs nested inside a reporting loop stays silent. Without a window (``blender -b``)
+ends, also after an error. A nested block (a check runs an export) shows its own text meanwhile. ``progress`` reports a
+loop; what runs nested inside a reporting loop stays silent. Without a window (``blender -b``)
 nothing is shown. In a step of a background job the text goes to the job's status line instead."""
 from __future__ import annotations
 
@@ -86,13 +86,3 @@ def progress(i, n, text):
     if i == 1 or i == n or time.monotonic() - _drawn >= REDRAW_S:
         _show(text)
         bpy.context.window_manager.progress_update(100 * (i - 1) // max(n, 1))
-
-
-def each_building(objs, verb):
-    """``objs`` unchanged; every Building that comes by is one step of the progress."""
-    n, i = sum(o.get("cgml3_feature") == "Building" for o in objs), 0
-    for o in objs:
-        if o.get("cgml3_feature") == "Building":
-            i += 1
-            progress(i, n, f"{verb} {i} of {n} buildings")
-        yield o

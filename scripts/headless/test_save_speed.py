@@ -30,7 +30,8 @@ def main():
     ok, name = ensure_addon_enabled()
     if not ok:
         raise SystemExit(name)
-    addon, api, busy = (import_module(name + m) for m in ("", ".shared.agent_api", ".shared.busy"))
+    eg, api, busy, bj = (import_module(name + m) for m in (".ops.export_gml", ".shared.agent_api", ".shared.busy",
+                                                           ".common.background_job"))
     val, ec = import_module(name + ".ops.validation"), import_module(name + ".ops.export_cityjson")
     tmp = tempfile.mkdtemp(prefix="cgml_speed_")
     for o in list(bpy.data.objects):
@@ -39,12 +40,12 @@ def main():
         bpy.ops.cgml.building_new(points=footprint(centre=(30.0 * i, 0.0, 0.0)))
     ids = [b["gml_id"] for b in api.inspect()["buildings"]]
 
-    exports, write = [], addon._write_scene_gml
+    exports, write = [], eg.write_gml_steps
 
-    def counted(op, *a, **k):
-        exports.append(op.scope_gml_ids)
-        return write(op, *a, **k)
-    addon._write_scene_gml = counted
+    def counted(job, opt, *a, **k):
+        exports.append(opt.scope_gml_ids)
+        return write(job, opt, *a, **k)
+    eg.write_gml_steps = counted
 
     # --- repairs
     bpy.ops.object.select_all(action='DESELECT')
@@ -82,6 +83,7 @@ def main():
     def rec(what):
         return lambda *a, **k: calls.append((what, *a))
     real = busy.bpy
+    bj.bpy = SimpleNamespace(app=SimpleNamespace(background=False), ops=real.ops, data=real.data, context=real.context)
     window = SimpleNamespace(cursor_modal_set=rec("cursor"), cursor_modal_restore=rec("cursor back"),
                              workspace=SimpleNamespace(status_text_set=rec("text")))
     busy.bpy = SimpleNamespace(
@@ -100,24 +102,24 @@ def main():
         bpy.ops.cgml3.export_gml_file(filepath=out)
         texts = [c[1] for c in calls if c[0] == "text"]
         check("export: cursor, progress and text", ("cursor", 'WAIT') in calls
-              and "City Modeler: Exporting 3 of 3 buildings..." in texts, str(texts))
+              and "City Modeler: Exporting o.gml: 3 of 3 buildings..." in texts, str(texts))
         check("export: all put back", restored(), str(calls[-4:]))
 
         calls.clear()
-        writer = import_module(name + ".io.gml3_writer")
-        real_writer = writer.export_blender_to_citygml3
+        writer = import_module(name + ".io.writer.exporter")
+        real_writer = writer.export_steps
 
         def broken(*a, **k):
-            busy.progress(1, 2, "Exporting 1 of 2 buildings")
+            yield bj.progress(1, 2, "buildings")
             raise RuntimeError("disk full")
-        writer.export_blender_to_citygml3 = broken
+        writer.export_steps = broken
         try:
             bpy.ops.cgml3.export_gml_file(filepath=out, citygml_version='3.0')
             failed = "no error"
         except RuntimeError as e:
             failed = str(e)
         finally:
-            writer.export_blender_to_citygml3 = real_writer
+            writer.export_steps = real_writer
         check("export that raises: the error is said", "disk full" in failed, failed)
         check("export that raises: all put back", restored() and len(calls) > 4, str(calls[-4:]))
 
@@ -127,7 +129,7 @@ def main():
         check("Repair All: names the building it is at", "City Modeler: Repairing 3 of 3 buildings..." in texts, str(texts))
         check("Repair All: all put back", restored(), str(calls[-4:]))
     finally:
-        busy.bpy = real
+        busy.bpy = bj.bpy = real
 
     # --- Save into Source File: the question
     exports.clear()

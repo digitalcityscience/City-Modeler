@@ -44,6 +44,7 @@ from ..shared import georef as gr
 from ..shared.authoring_core.blender.registry import REGISTRY, scene_fact
 from ..shared.object_helpers import children_map
 from . import browse_citydb as bc
+from . import export_gml
 from . import update_citydb
 from .browse_gml import FEATURE_ID_PROP, SOURCE_KIND_PROP, SOURCE_PATH_PROP, _redraw_views
 from ..shared import cityjson_open as co
@@ -287,20 +288,10 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
 
     title = f"Committing {changes.summary(todo)}"
     job = background_job.Job(title, lambda job: steps(job), name=COMMIT_JOB)
-    if write:
-        path = os.path.join(job.temp_dir(), "commit.gml")
-        try:
-            res = bpy.ops.cgml3.export_gml_file(filepath=path, citygml_version='3.0', scope='IDS',
-                                                scope_gml_ids=",".join(write_ids),
-                                                srs_name=f"EPSG:{session.srid}" if session.srid else "")
-            problem = None if 'FINISHED' in res else "Export failed (see the Info log)"
-        except RuntimeError as exc:  # the operator error carries the traceback: keep its last line
-            problem = "Export failed: " + (str(exc).strip().splitlines() or ["?"])[-1][:300]
-        problem = problem or changes.export_problem(path, write_ids)
-        if problem is not None:
-            job.finish("cancelled", push=False)
-            raise RuntimeError(problem)
-    left_out = (export_scope.last_export(context.scene) or {}).get("geometry_skipped") if write else None
+    path = os.path.join(job.temp_dir(), "commit.gml")
+    opt = export_gml.options(srs_name=f"EPSG:{session.srid}" if session.srid else "", scope='IDS',
+                             scope_gml_ids=",".join(write_ids))
+    left_out = []
     print(f"[CityDB Commit] {session.label}: {changes.summary(todo)}")
 
     conn_kw = dict(host=target.server.host, port=str(target.server.port), db=target.database,
@@ -359,10 +350,26 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
                                      + ("; new and changed features were written" if write else ""))
         result["after"] = versions(result["used"])
 
+    def export(job, ids):
+        try:
+            export_gml.preflight()
+            rec = yield from export_gml.write_gml_steps(job, opt, path, ids, target="db")
+        except background_job.JobCancelled:
+            raise
+        except Exception as exc:
+            raise background_job.JobFailed(f"Export failed: {exc}") from exc
+        problem = yield background_job.in_thread(changes.export_problem, path, write_ids)
+        if problem is not None:
+            raise background_job.JobFailed(problem)
+        left_out.extend(rec["geometry_skipped"])
+
     def steps(job):
         with update_citydb.recorded(job, session, commit=True):
             # not free waits: an edit made meanwhile would be stamped below as if it had been written
-            result = yield background_job.in_thread(preview)
+            with export_gml.new_ids() as ids:
+                if write:
+                    yield from export(job, ids)
+                result = yield background_job.in_thread(preview)
             try:
                 if not result["conflicts"] and "problem" not in result:
                     # not cancelled half way: citydb-tool writes one transaction

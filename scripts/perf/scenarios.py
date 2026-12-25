@@ -63,6 +63,7 @@ SHAPES = {"SOLID", "MATERIAL", "RENDERED", "WIREFRAME"}
 TABS = ("OPEN", "EDIT", "CHECK", "SAVE")
 BEAT_S = 0.05
 JOB_LIMIT_S = 90          # a background job (index, download) is cancelled after this
+ASKING = {"cgml3.export_gml_file", "cgml3.export_cityjson_file", "cgml3.save_cityjson_source"}   # invoke opens a dialog
 HANG_S = 600              # headless: a single step may block this long, then the stack is dumped and Blender exits
 FREEZE_DUMP_S = 10        # interactive: the stack of a step that blocks this long goes to <out>.stacks.txt
 MAX_CHAOS_BUILDINGS = 12
@@ -249,12 +250,20 @@ class Ctx:
 
     # acting like the user
     def op(self, idname, **kw):
-        """In a window an operator that starts a job is called like its button: ``wait_job`` has the outcome."""
+        """In a window an operator that starts a job is called like its button: ``wait_job`` has the outcome. One that
+        asks for a file or a confirmation first gets ``kw`` as the answer."""
         cat, name = idname.split(".")
         bj, op = addon("common.background_job"), getattr(getattr(bpy.ops, cat), name)
         rna = getattr(bpy.types, op.idname(), None)
         button = self.run.live and rna is not None and issubclass(rna, bj.JobOperator)
-        self.result = op('INVOKE_DEFAULT' if button else 'EXEC_DEFAULT', **kw)
+        asks = rna.__dict__.get("invoke") if button and idname in ASKING else None
+        if asks:
+            rna.invoke = lambda op, context, event: op.execute(context)
+        try:
+            self.result = op('INVOKE_DEFAULT' if button else 'EXEC_DEFAULT', **kw)
+        finally:
+            if asks:
+                rna.invoke = asks
         self.job = bj.running() if button else None
         return self.result
 
@@ -676,6 +685,7 @@ def scope(c, i):
 def check_geometry(c, i=None):
     scope(c, i)
     c.op("cgml.check_geometry")
+    yield from c.wait_job()
     c.detail["findings"] = len(addon("ops.validation").last_rows(c.scene) or [])
 
 
@@ -750,6 +760,7 @@ def save_gml(c, version="3.0", scope="SCENE", textures=False, xsd=False, n=None)
     path = c.out(f"{'t' if textures else 'p'}_{version[0]}.gml")
     with export_props(c, export_textures=textures, xsd_validate=xsd):
         c.op("cgml3.export_gml_file", filepath=path, citygml_version=version, scope=scope)
+    yield from c.wait_job()
     written(c, path)
 
 
@@ -758,6 +769,7 @@ def save_cityjson(c, seq=False, scope="SCENE", textures=False):
     path = c.out(f"{'t' if textures else 'p'}.city.json{'l' if seq else ''}")
     with export_props(c, export_textures=textures):
         c.op("cgml3.export_cityjson_file", filepath=path, sequence=seq, scope=scope)
+    yield from c.wait_job()
     written(c, path)
 
 
@@ -770,6 +782,7 @@ def own_sources(c):
 @step("save.into_source", lambda c: small(c) and bool(own_sources(c)))
 def save_into_source(c):
     c.op("cgml3.save_cityjson_source", filepath=sorted(own_sources(c))[0])
+    yield from c.wait_job()
 
 
 @step("save.blend_reopen", in_object, weight=1, raw=True)
@@ -896,11 +909,13 @@ def wrong_export_in_edit(c, json=False):
         c.op("cgml3.export_cityjson_file", filepath=c.out("edit.city.json"))
     else:
         c.op("cgml3.export_gml_file", filepath=c.out("edit.gml"))
+    yield from c.wait_job()
 
 
 @step("wrong.check_in_edit", lambda c: bpy.context.mode == 'EDIT_MESH', weight=4)
 def wrong_check_in_edit(c):
     c.op("cgml.check_geometry")
+    yield from c.wait_job()
 
 
 @step("wrong.other_crs", lambda c: room(c) and has_buildings(c), kind="open")
@@ -958,6 +973,7 @@ def press_while_busy(c):
 def wrong_two_exports(c):
     for ext, idname in ((".gml", "cgml3.export_gml_file"), (".city.json", "cgml3.export_cityjson_file")):
         c.op(idname, filepath=c.out("back_to_back" + ext))
+        yield from c.wait_job()
 
 
 @step("wrong.purge", in_object, weight=1)

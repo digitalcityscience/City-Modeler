@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import bmesh
@@ -66,6 +65,7 @@ from .object_helpers import face_material
 from .ring_opening_sync import (
     OPENING_LINK_KEY,
     RING_OPENING_SYNC_TOLERANCE_M,
+    _dedupe_closing_vertex,
     _reference_cap,
     opening_candidate_faces,
     wall_interior_ring_faces,
@@ -1764,7 +1764,7 @@ def _host_ring_plane(fill):
 
 def _mark_display_depth(fill, depth) -> None:
     """B49: an authored opening's prism is viewport-only; the export writes the one polygon
-    in the wall plane (``flat_synthetic_openings``), as CityGML models a filling surface."""
+    in the wall plane (``_flat_opening``), as CityGML models a filling surface."""
     if depth and float(depth) > 0.0 and len(fill.data.polygons) > 1:
         fill[SYNTHETIC_OPENING_DEPTH_KEY] = float(depth)
 
@@ -1798,60 +1798,66 @@ def _snap_to_host_corners(fill, verts, mw, inv, cache={}):
 
 
 
-@contextmanager
-def flat_synthetic_openings(objects):
-    """Export openings whose depth is only synthetic or display-only (``SYNTHETIC_OPENING_DEPTH_KEY``:
-    True = the import's 4 cm, a number = the authored depth, B49) as the flat polygon in the wall
-    plane: during the block each one's mesh is a one-face copy (the outward cap moved back by half
-    the depth); the prism is restored afterwards. Without this an unedited CityGML 3 Door came back
-    with 5 invented faces, 2 cm off its plane."""
-    swapped = []
-    try:
-        for obj in objects:
-            depth = obj.get(SYNTHETIC_OPENING_DEPTH_KEY)
-            if obj.type != 'MESH' or not depth or obj.data is None or len(obj.data.polygons) < 2:
-                continue
-            depth = float(depth) if isinstance(depth, (int, float)) and not isinstance(depth, bool) else DEFAULT_WINDOW_DEPTH
-            flat = obj.data.copy()
-            bm = bmesh.new()
-            bm.from_mesh(flat)
-            bm.faces.ensure_lookup_table()
-            cap = bm.faces[0]  # _make_centered_prism: the outward cap, source winding
-            # onto the prism's mid-plane (the rule ring_opening_sync._reference_cap applies): the
-            # opposite cap is the face of the same size whose offset runs along the cap normal
-            shift = cap.normal * (depth / 2.0)
-            centre = cap.calc_center_median()
-            for other in bm.faces:
-                offset = other.calc_center_median() - centre
-                if (other is not cap and len(other.verts) == len(cap.verts)
-                        and abs(other.calc_area() - cap.calc_area()) < 1e-6 * max(1.0, cap.calc_area())
-                        and offset.length > 1e-9 and offset.cross(cap.normal).length < 1e-6):
-                    shift = -offset / 2.0
-                    break
-            keep = set(cap.verts)
-            bmesh.ops.delete(bm, geom=[f for f in bm.faces if f is not cap], context='FACES_ONLY')
-            bmesh.ops.delete(bm, geom=[v for v in bm.verts if v not in keep], context='VERTS')
-            ring = _host_ring_plane(obj)
-            mw, inv = obj.matrix_world, obj.matrix_world.inverted()
-            if ring is not None:  # the hole's own plane wins (an edited prism need not be centred)
-                pt, n = ring
-                for v in keep:
-                    w = mw @ v.co
-                    v.co = inv @ (w - n * (w - pt).dot(n))
-            else:
-                for v in keep:
-                    v.co -= shift
-            _snap_to_host_corners(obj, keep, mw, inv)
-            bm.to_mesh(flat)
-            bm.free()
-            swapped.append((obj, obj.data))
-            obj.data = flat
-        yield
-    finally:
-        for obj, data in swapped:
-            flat = obj.data
-            obj.data = data
-            bpy.data.meshes.remove(flat)
+def _flat_opening(obj, mesh):
+    """A bmesh with the polygon ``obj`` is exported as, or None when ``mesh`` (its mesh) is written as it is.
+
+    An opening whose depth is only synthetic or display-only (``SYNTHETIC_OPENING_DEPTH_KEY``: True = the import's 4 cm,
+    a number = the authored depth, B49) is written as the flat polygon in the wall plane: the outward cap moved back by
+    half the depth. Without this an unedited CityGML 3 Door came back with 5 invented faces, 2 cm off its plane."""
+    depth = obj.get(SYNTHETIC_OPENING_DEPTH_KEY)
+    if not depth or mesh is None or len(mesh.polygons) < 2:
+        return None
+    depth = float(depth) if isinstance(depth, (int, float)) and not isinstance(depth, bool) else DEFAULT_WINDOW_DEPTH
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.faces.ensure_lookup_table()
+    cap = bm.faces[0]  # _make_centered_prism: the outward cap, source winding
+    # onto the prism's mid-plane (the rule ring_opening_sync._reference_cap applies): the
+    # opposite cap is the face of the same size whose offset runs along the cap normal
+    shift = cap.normal * (depth / 2.0)
+    centre = cap.calc_center_median()
+    for other in bm.faces:
+        offset = other.calc_center_median() - centre
+        if (other is not cap and len(other.verts) == len(cap.verts)
+                and abs(other.calc_area() - cap.calc_area()) < 1e-6 * max(1.0, cap.calc_area())
+                and offset.length > 1e-9 and offset.cross(cap.normal).length < 1e-6):
+            shift = -offset / 2.0
+            break
+    keep = set(cap.verts)
+    bmesh.ops.delete(bm, geom=[f for f in bm.faces if f is not cap], context='FACES_ONLY')
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if v not in keep], context='VERTS')
+    ring = _host_ring_plane(obj)
+    mw, inv = obj.matrix_world, obj.matrix_world.inverted()
+    if ring is not None:  # the hole's own plane wins (an edited prism need not be centred)
+        pt, n = ring
+        for v in keep:
+            w = mw @ v.co
+            v.co = inv @ (w - n * (w - pt).dot(n))
+    else:
+        for v in keep:
+            v.co -= shift
+    _snap_to_host_corners(obj, keep, mw, inv)
+    return bm
+
+
+def flatten_synthetic_opening(obj, mesh) -> None:
+    """Turn ``mesh``, a temporary copy of ``obj``'s, into the polygon that is exported (``_flat_opening``)."""
+    bm = _flat_opening(obj, mesh)
+    if bm is not None:
+        bm.to_mesh(mesh)
+        bm.free()
+        mesh.update()
+
+
+def exported_opening_faces(obj):
+    """``ring_opening_sync.opening_candidate_faces`` of what is exported for ``obj``."""
+    bm = _flat_opening(obj, obj.data)
+    if bm is None:
+        yield from opening_candidate_faces(obj)
+        return
+    verts = [obj.matrix_world @ v.co for f in bm.faces for v in f.verts]
+    bm.free()
+    yield 0, _dedupe_closing_vertex(verts)
 
 
 def _mark_prism_as_multisurface(mesh) -> None:

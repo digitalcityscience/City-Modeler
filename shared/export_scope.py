@@ -2,7 +2,7 @@
 
 The writers export the selected features (plus their hierarchy) when something is selected, else the
 whole scene. A forgotten selection used to export one building silently. Now the export operators take
-``scope`` (SCENE / SELECTION / IDS): the selection is set for the writer and restored afterwards, and
+``scope`` (SCENE / SELECTION / IDS): the writer gets the objects as a list, the selection stays as it is, and
 the written top-level features are read back from the file, so the report and
 ``scene["cgml_last_export"]`` say what was written and what was skipped.
 """
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import time
-from contextlib import contextmanager
 
 SCOPES = ("SCENE", "SELECTION", "IDS")
 LAST_EXPORT_KEY = "cgml_last_export"
@@ -140,29 +139,14 @@ def validate_scope(view_layer, scene, scope: str, gml_ids=()) -> set:
     return set(ids)
 
 
-@contextmanager
-def export_selection(view_layer, scene, scope: str, gml_ids=()):
-    """Set the view-layer selection the writers read for ``scope``; restore it afterwards.
+def scope_objects(view_layer, scene, scope: str, gml_ids=()) -> list:
+    """The objects the writers start from for ``scope`` ([]: the whole scene); nothing in the scene is touched.
     Raises ``ValueError`` like ``validate_scope``."""
     wanted = validate_scope(view_layer, scene, scope, gml_ids)
-    before = [o for o in view_layer.objects if o.select_get(view_layer=view_layer)]
-    if scope != "SELECTION":
-        for o in before:
-            o.select_set(False, view_layer=view_layer)
-        for o in view_layer.objects:
-            if wanted and _gml_id(o) in wanted and _feature_name(o):
-                o.select_set(True, view_layer=view_layer)
-    try:
-        yield
-    finally:
-        if scope != "SELECTION":
-            for o in view_layer.objects:
-                o.select_set(False, view_layer=view_layer)
-            for o in before:
-                try:
-                    o.select_set(True, view_layer=view_layer)
-                except RuntimeError:  # removed or no longer in the view layer
-                    pass
+    if scope == "SELECTION":
+        return [o for o in view_layer.objects if o.select_get(view_layer=view_layer)]
+    return [o for o in view_layer.objects
+            if _gml_id(o) in wanted and _feature_name(o) and o.visible_get(view_layer=view_layer)] if wanted else []
 
 
 def written_feature_ids(path: str) -> list[str]:
@@ -191,11 +175,9 @@ def written_feature_ids(path: str) -> list[str]:
     return ids
 
 
-def record_export(scene, path: str, version: str, scope: str, target: str = "file",
-                  geometry_skipped=()) -> dict:
-    """Compare the written file with the scene, store the JSON record on the scene and return it.
+def export_record(scene, path: str, version: str, scope: str, target: str, geometry_skipped, written) -> dict:
+    """What was written and what was not: ``written`` (``written_feature_ids`` of the file) against the scene.
     ``geometry_skipped``: the faces without area the writer left out."""
-    written = written_feature_ids(path)
     features = top_level_features(scene)
     written_set = set(written)
     skipped = [gid for gid in features if gid not in written_set]
@@ -203,7 +185,7 @@ def record_export(scene, path: str, version: str, scope: str, target: str = "fil
     for gid in written:
         t = features.get(gid, "?")
         by_type[t] = by_type.get(t, 0) + 1
-    rec = {
+    return {
         "path": path, "version": version, "scope": scope, "target": target,
         "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "written_count": len(written), "skipped_count": len(skipped), "not_citygml": plain_objects(scene),
@@ -211,8 +193,16 @@ def record_export(scene, path: str, version: str, scope: str, target: str = "fil
         "xsd": "not run", "geometry_checked": False,  # B57: say what was not checked
         "geometry_skipped": list(geometry_skipped or ()),
     }
+
+
+def store_record(scene, rec: dict) -> None:
     scene[LAST_EXPORT_KEY] = json.dumps(rec)
-    return rec
+
+
+def no_function_text(rec: dict) -> str:
+    missing = rec.get("no_function") or []
+    return (f"{len(missing)} building(s) without bldg:function (set it on the Attributes card): "
+            + ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")) if missing else ""
 
 
 def skipped_text(skipped) -> str:

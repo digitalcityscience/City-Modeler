@@ -502,11 +502,12 @@ from .curve_export import should_use_gml_curve, export_spline_as_curve_segment
 from .grid_export import can_export_as_raster_relief, export_rectified_grid_coverage
 import numpy as np
 from .crs_transform import GeoTransformer
+from ...common import background_job
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
 from ...shared.attribute_utils import set_code_space
-from ...shared.busy import each_building
+from ...shared.facade_placement import exported_opening_faces, flatten_synthetic_opening
 from ...shared.export_helpers import (children_of, descendants_of, is_export_helper, object_is_viewport_visible,
-                                      restoring_semantic_merge)
+                                      with_child_map)
 from ...shared.export_scope import is_plain_blender_object
 from ...shared.semantic_types import CANONICAL_TYPE_INSTALLATION_CODE, INSTALLATION_FUNCTION_CODESPACE
 from ...shared.authoring_core.blender import display_regen as cac_display_regen
@@ -765,8 +766,13 @@ def _iter_attr_values(val):
     else:
         yield val
 
-@restoring_semantic_merge
-def export_blender_to_citygml3(
+def export_blender_to_citygml3(*args, **kwargs) -> None:
+    """Write the file now; the arguments of ``export_steps``."""
+    background_job.run(background_job.Job("Exporting CityGML", lambda job: export_steps(*args, **kwargs), undo=False))
+
+
+@with_child_map
+def export_steps(
     filepath: str,
     context,
     srs_name: str,
@@ -782,7 +788,13 @@ def export_blender_to_citygml3(
     write_lod_solid_refs: bool = False,
     export_types: Optional[List[str]] = None,
     geometry_skipped: Optional[list] = None,   # out: faces without area that were left out
+    selected: Optional[list] = None,           # the objects to write with what belongs to them; [] = all, None = the selection
+    offset=None,                               # instead of scene.cgml3_offset
+    check_rules: Optional[bool] = None,        # instead of the scene's "XSD validation"
+    new_ids: Optional[list] = None,            # out: session_uid of the objects that got a gml_id
 ):
+    """Generator of a job (``common.background_job``): one step per building, the file is written in a thread. The scene
+    is only read, except for the ``gml_id`` an object without one gets."""
 
     default_unclassified_surface_type = str(unclassified_surface_type or "WallSurface").strip() or "WallSurface"
 
@@ -865,14 +877,9 @@ def export_blender_to_citygml3(
     implicit_meta_by_mesh: Dict[object, dict] = {}
     MAX_PROBE_POINTS = 8
 
-    # Ticket 11 (docs/agent/semantic-hierarchy): temporary merged-mesh datablocks
-    # built for cgml_hierarchy_model == "semantic_objects" Buildings/BuildingParts
-    # (see _merge_semantic_hierarchy_mesh below). Freed once the whole export is
-    # done, since they are read by many code paths across the single object loop.
-    _semantic_hierarchy_temp_meshes: list = []
-    # (object, original_data) pairs whose .data was temporarily pointed at a
-    # merged mesh above - restored once the whole export is done.
-    _semantic_hierarchy_restore_data: list = []
+    # materials of the building being written, by polygon material_index, while its mesh is the one merged from its
+    # surface objects (_merge_semantic_hierarchy_mesh); None: the object's own
+    merged_mats: Optional[list] = None
 
     def _feature_id(obj_):
         """Stabiler Roundtrip: obj['gml_id']; fehlt sie, wird einmal eine ID_<uuid> erzeugt und am Objekt gespeichert."""
@@ -893,6 +900,8 @@ def export_blender_to_citygml3(
         #    sondern einmal erzeugen und am Objekt behalten, damit der nächste Export dieselbe ID schreibt
         try:
             obj_["gml_id"] = gid = f"ID_{uuid4().hex}"
+            if new_ids is not None:
+                new_ids.append(obj_.session_uid)
         except Exception:   # schreibgeschütztes (verlinktes) Objekt: nur der Name ist stabil
             gid = obj_.name
         return make_gml_id(gid, used_feat_ids)
@@ -914,7 +923,7 @@ def export_blender_to_citygml3(
                 return float(w[gr.X_ORIGIN]), float(w[gr.Y_ORIGIN]), float(w[gr.Z_ORIGIN])
         except Exception:
             pass
-        so = getattr(ctx.scene, "cgml3_offset", (0.0, 0.0, 0.0))
+        so = getattr(ctx.scene, "cgml3_offset", (0.0, 0.0, 0.0)) if offset is None else offset
         return float(so[0]), float(so[1]), float(so[2])
 
     def _ensure_closed2d(seq):
@@ -1057,7 +1066,7 @@ def export_blender_to_citygml3(
                 "viewing and can no longer be exported. Re-import the source CityGML to export."
             )
 
-        desyncs = check_ring_opening_sync(building_obj)
+        desyncs = check_ring_opening_sync(building_obj, exported_opening_faces)
         if not desyncs:
             return
         feat_id = ""
@@ -1084,14 +1093,15 @@ def export_blender_to_citygml3(
         )
 
     def _merge_semantic_hierarchy_mesh(building_obj, own_mesh, deps):
-        """Return a new, unlinked Mesh combining ``own_mesh`` (the Building's
-        own, possibly empty, leftover polygons) with every descendant
+        """Add to ``own_mesh`` (the Building's evaluated temporary mesh with its
+        own, possibly empty, leftover polygons) every descendant
         boundary-surface/opening object's polygons, transformed into
-        ``building_obj``'s own local space and carrying their original
-        materials untouched. Caller frees the returned mesh."""
+        ``building_obj``'s own local space. Returns the original materials its
+        ``material_index`` points at: a list, because a datablock (a new mesh with
+        slots) makes Blender rebuild its dependency graph at the next redraw."""
         children = _collect_semantic_hierarchy_children(building_obj)
 
-        merged = bpy.data.meshes.new(f"{building_obj.name}__semantic_merge")
+        mats = []
         bm = bmesh.new()
 
         building_mw = building_obj.matrix_world
@@ -1100,15 +1110,15 @@ def export_blender_to_citygml3(
         def _append(src_mesh, rel_matrix):
             if src_mesh is None or not src_mesh.polygons:
                 return
-            mat_offset = len(merged.materials)
+            mat_offset = len(mats)
             for m in src_mesh.materials:
                 # B38: the evaluated mesh carries the depsgraph's material copies, which miss
                 # custom properties set since the last evaluation (the opening's LoD 3)
-                merged.materials.append(m.original if m is not None else None)
+                mats.append(m.original if m is not None else None)
             if not src_mesh.materials:
                 # an empty slot: without it these faces point at the next child's material
                 # (its polygon id), and that child's polygon is overwritten on export
-                merged.materials.append(None)
+                mats.append(None)
             # bm.faces[offset:] is unreliable right after from_mesh() without
             # an explicit ensure_lookup_table() (the index cache new geometry
             # invalidates) - diff by identity instead, which needs no lookup
@@ -1134,12 +1144,13 @@ def export_blender_to_citygml3(
             child_mesh = child_eval.to_mesh(preserve_all_data_layers=True, depsgraph=deps)
             if child_mesh is not None:
                 temp_child_meshes.append((child_eval, child_mesh))
+                flatten_synthetic_opening(child, child_mesh)
                 rel = building_mw_inv @ child.matrix_world
                 _append(child_mesh, rel)
 
-        bm.to_mesh(merged)
+        bm.to_mesh(own_mesh)
         bm.free()
-        merged.update()
+        own_mesh.update()
 
         for child_eval, _child_mesh in temp_child_meshes:
             try:
@@ -1147,7 +1158,7 @@ def export_blender_to_citygml3(
             except Exception:
                 pass
 
-        return merged
+        return mats
 
     def _is_semantic_hierarchy_geometry_object(o) -> bool:
         """True for a boundary-surface/opening object that belongs to a
@@ -1173,8 +1184,15 @@ def export_blender_to_citygml3(
             parent = getattr(parent, "parent", None)
         return False
 
+    def _slot_material(obj_, index):
+        if merged_mats is not None:
+            return merged_mats[index] if 0 <= index < len(merged_mats) else None
+        return obj_.material_slots[index].material if 0 <= index < len(obj_.material_slots) else None
+
     def _first_image_path_from_export_material(obj_, mat_index: int, mat_override=None):
-        if mat_override is None:
+        if mat_override is None and merged_mats is not None and 0 <= mat_index < len(merged_mats):
+            mat_override = merged_mats[mat_index]
+        elif mat_override is None:
             return first_image_path_from_material(obj_, mat_index)
         if not mat_override or not getattr(mat_override, "use_nodes", False) or not getattr(mat_override, "node_tree", None):
             return None
@@ -1388,7 +1406,7 @@ def export_blender_to_citygml3(
 
         parent_surface_ids = set()
         try:
-            materials = list(getattr(obj_.data, "materials", []) or [])
+            materials = list(getattr(obj_.data, "materials", []) or []) if merged_mats is None else merged_mats
         except Exception:
             materials = []
 
@@ -1893,7 +1911,8 @@ def export_blender_to_citygml3(
     def _collect_export_scope():
         # the view layer, not bpy.context.selected_objects: a script/timer context has no selected_objects
         view_layer = bpy.context.view_layer
-        seed_objects = [o for o in view_layer.objects if o.select_get(view_layer=view_layer)]
+        seed_objects = selected if selected is not None else [
+            o for o in view_layer.objects if o.select_get(view_layer=view_layer)]
         if not seed_objects:
             return list(bpy.context.scene.objects)
 
@@ -2645,9 +2664,12 @@ def export_blender_to_citygml3(
             _child_ids.add(id(_co))
     objs = [o for o in objs if id(o) not in _child_ids] + [o for o in objs if id(o) in _child_ids]
 
-    # once, not per object: the ids written below make every further call evaluate the whole scene again
-    deps = context.evaluated_depsgraph_get()
-    for obj in each_building(objs, "Exporting"):
+    n_buildings, n_done = sum(o.get("cgml3_feature") == "Building" for o in objs), 0
+    for n_obj, obj in enumerate(objs):
+        yield (background_job.progress(n_done, n_buildings, "buildings") if n_buildings
+               else background_job.progress(n_obj, len(objs), "objects"))
+        n_done += obj.get("cgml3_feature") == "Building"
+        merged_mats = None
         # Skip if already exported as part of hierarchical structure
         if obj.name in exported_object_names:
             continue
@@ -2710,8 +2732,10 @@ def export_blender_to_citygml3(
             com = None  # not used for inline children
         else:
             com = add_cityobject_member(root)
+        deps = context.evaluated_depsgraph_get()   # not kept across a yield: a redraw may replace it
         obj_eval = obj.evaluated_get(deps)
         mesh = obj_eval.to_mesh(preserve_all_data_layers=True, depsgraph=deps)
+        flatten_synthetic_opening(obj, mesh)
 
         # Ticket 11 (docs/agent/semantic-hierarchy): a Building/BuildingPart
         # exploded into semantic surface/opening child objects (ticket 10)
@@ -2998,20 +3022,7 @@ def export_blender_to_citygml3(
             _assert_no_semantic_hierarchy_mixed_state(obj, bool(_semantic_children))
             if _semantic_children:
                 _assert_ring_opening_sync(obj)
-                # obj_eval itself is untouched (still cleared by this loop's
-                # existing to_mesh_clear() calls below) - mesh, the local
-                # variable, now points at the merged, unlinked datablock.
-                mesh = _merge_semantic_hierarchy_mesh(obj, mesh, deps)
-                _semantic_hierarchy_temp_meshes.append(mesh)
-                # Several writers below read materials via obj.material_slots
-                # (which mirrors obj.data.materials), not mesh.materials - so
-                # a poly.material_index into the merged mesh's material list
-                # must also resolve correctly through obj.material_slots.
-                # Point obj.data at the merged mesh for this iteration; restored
-                # once every object has been exported (see the cleanup pass
-                # after the main object loop).
-                _semantic_hierarchy_restore_data.append((obj, obj.data))
-                obj.data = mesh
+                merged_mats = _merge_semantic_hierarchy_mesh(obj, mesh, deps)   # into ``mesh``
 
         # Check if mesh has vertices but no polygons (MultiPoint geometry)
         if mesh and len(mesh.vertices) > 0 and not mesh.polygons:
@@ -3449,7 +3460,7 @@ def export_blender_to_citygml3(
 
         face_overrides = {}
         if effective_autofill_new_surfaces:
-            face_overrides = prepare_new_face_export_overrides(obj, obj_eval, mesh, pairs)
+            face_overrides = prepare_new_face_export_overrides(obj, obj_eval, mesh, pairs, materials=merged_mats)
 
         # defaultdict verwenden, damit fehlende Keys automatisch als leere Listen angelegt werden
         geom_buf: Dict[str, List[Dict[str, object]]] = defaultdict(list)
@@ -3504,7 +3515,7 @@ def export_blender_to_citygml3(
                 mi = poly.material_index
                 mat = face_override.get("mat") if face_override else None
                 if mat is None:
-                    mat = obj.material_slots[mi].material if 0 <= mi < len(obj.material_slots) else None
+                    mat = _slot_material(obj, mi)
                 if mat and not (face_override and face_override.get("surface_type")):
                     # Unterstütze beide Property-Namen: 'SurfaceTyp' und 'surface_type'
                     v = mat.get("SurfaceTyp") or mat.get("surface_type")
@@ -3883,10 +3894,10 @@ def export_blender_to_citygml3(
                         d = None
                         if obj is not None:
                             d = obj.get("cgml3_uv_start_by_ring", None)
-                        if d is None and obj is not None and getattr(obj, "data", None) is not None:
+                        if d is None and merged_mats is None and obj is not None and getattr(obj, "data", None) is not None:
                             # Prefer mesh custom property (import writes to mesh)
                             d = obj.data.get("cgml3_uv_start_by_ring", None)
-                        if d is None and obj is not None and getattr(obj, "data", None) is not None:
+                        if d is None and merged_mats is None and obj is not None and getattr(obj, "data", None) is not None:
                             # Fallback: some pipelines may attach it to the mesh's IDPropertyGroup explicitly
                             try:
                                 d = getattr(obj.data, "data", None)
@@ -4021,7 +4032,7 @@ def export_blender_to_citygml3(
                             "is_interior": True,
                         }
                         if mat_i is None:
-                            mat_i = obj.data.materials[mesh.polygons[iid].material_index] if obj and obj.data else None
+                            mat_i = _slot_material(obj, mesh.polygons[iid].material_index)
                         try:
                             rid_this_i = _norm_id(rid)
                             start_uv_i = None
@@ -4032,7 +4043,7 @@ def export_blender_to_citygml3(
                                     d = None
                                     if obj is not None:
                                         d = obj.get("cgml3_uv_start_by_ring", None)
-                                    if d is None and obj is not None and getattr(obj, "data", None) is not None:
+                                    if d is None and merged_mats is None and obj is not None and getattr(obj, "data", None) is not None:
                                         d = obj.data.get("cgml3_uv_start_by_ring", None)
                                     if d is not None and rid_this_i:
                                         try:
@@ -4043,7 +4054,7 @@ def export_blender_to_citygml3(
                                 start_uv_i = None
                             if start_uv_i is None:
                                 if mat_i is None:
-                                    mat_i = obj.data.materials[mesh.polygons[iid].material_index] if obj and obj.data else None
+                                    mat_i = _slot_material(obj, mesh.polygons[iid].material_index)
                                 start_uv_i = _as_uv_tuple2(mat_i.get("cgml3_uv_start", None) if mat_i else None)
                                 rid_mat_i = _norm_id(mat_i.get("gml_ring_id", "")) if mat_i else ""
                                 if not (start_uv_i is not None and rid_mat_i and rid_this_i and rid_mat_i == rid_this_i):
@@ -6761,207 +6772,205 @@ def export_blender_to_citygml3(
         obj_eval.to_mesh_clear()
         all_bbox_coords.extend(bbox_coords_abs)
 
-    # Ticket 11 (docs/agent/semantic-hierarchy): restore every Building/
-    # BuildingPart's own mesh datablock, then free the merged-mesh
-    # datablocks built for semantic-objects-model Buildings/BuildingParts.
-    for _restore_obj, _restore_data in _semantic_hierarchy_restore_data:
+    yield (background_job.progress(n_buildings, n_buildings, "buildings") if n_buildings
+           else background_job.progress(len(objs), len(objs), "objects"))
+    # ring id -> start point, from every mesh of the file: read here, the thread below must not touch bpy
+    global_uv = {}
+    if any((g or {}).get("ptx_by_image") for g in appearance_groups.values()):
+        for me in getattr(bpy.data, "meshes", []):
+            try:
+                d = me.get("cgml3_uv_start_by_ring", None)
+            except Exception:
+                d = None
+            if not d:
+                continue
+            try:
+                for k in d.keys():
+                    rid = _norm_id(k)
+                    if not rid or rid in global_uv:
+                        continue
+                    uv0 = _as_uv_tuple2(d.get(k, None))
+                    if uv0 is not None:
+                        global_uv[rid] = uv0
+            except Exception:
+                continue
+    props = getattr(getattr(context, "scene", None), "cgml3", None)
+    snap_corners = getattr(props, "snap_shell_vertices", True) if props is not None else False
+    if check_rules is None:
+        check_rules = bool(getattr(props, "xsd_validate", False))
+
+    def _finish():   # in a worker thread: no bpy
+        # Re-reorder parent features whose children were added after the parent's
+        # own reorder pass (inline child objects processed later in the loop).
+        if _parent_feature_elements:
+            for _pid, _pfe in _parent_feature_elements.items():
+                _pfe_tag = getattr(_pfe, "tag", "")
+                if isinstance(_pfe_tag, str) and "}" in _pfe_tag:
+                    _pfe_local = _pfe_tag.split("}", 1)[1]
+                else:
+                    _pfe_local = str(_pfe_tag).split(":", 1)[-1] if _pfe_tag else ""
+                _pfe_ns = ""
+                if _pfe_local in ("Building", "BuildingPart"):
+                    _pfe_ns = "bldg"
+                elif _pfe_local in ("Bridge", "BridgePart"):
+                    _pfe_ns = "brid"
+                elif _pfe_local in ("Tunnel", "TunnelPart"):
+                    _pfe_ns = "tun"
+                if _pfe_ns:
+                    _reorder_children_for_xsd(_pfe, ns_prefix=_pfe_ns)
+
+        # Appearance-Objekte als <app:appearanceMember> am Ende des CityModels exportieren
+        # Ziel: mehrere Appearance je CityModel, gruppiert nach importierter app_id
+        from .appearance import add_x3d_materials, add_parameterized_textures
+
+        THEME_FALLBACK = "Rotterdam"
+
+        # --- Appearance als <app:appearanceMember> am Ende des CityModels schreiben ---
+        # Reihenfolge stabil halten (appearance_order)
+        for app_id in appearance_order:
+            grp = appearance_groups.get(app_id) or {}
+            ptx_by_image_app = grp.get("ptx_by_image") or {}
+            gtx_by_image_app = grp.get("gtx_by_image") or {}
+            x3d_by_key_app = grp.get("x3d_by_key") or {}
+
+            if not ptx_by_image_app and not gtx_by_image_app and not x3d_by_key_app:
+                continue
+
+            app_member = SubElement(root, Q("app", "appearanceMember"))
+            app_gid = make_gml_id(f"APP_{app_id}", used_feat_ids)
+            app_appearance = SubElement(app_member, Q("app", "Appearance"), {GML_ID: app_gid})
+
+            theme = (grp.get("theme") or "").strip() or THEME_FALLBACK
+            SubElement(app_appearance, Q("app", "theme")).text = theme
+
+            # X3D: mehrere Bundles möglich (unterschiedliche params bei gleicher Farbe)
+            # X3DMaterial (Materialfarben) schreiben
+            if x3d_by_key_app:
+                add_x3d_materials(app_appearance, x3d_by_key_app)
+            """ for _k, b in x3d_by_key_app.items():
+                add_x3d_materials(
+                    app_appearance,
+                    {b["rgba"]: {"poly_ids": b["poly_ids"], "params": b["params"]}},
+                    double_sided=False,
+                ) """
+
+            if ptx_by_image_app:
+                # Last-mile uv_start injection for bit-identical roundtrip:
+                # Some collection paths don't propagate uv_start into entries; read from ANY mesh map.
+                try:
+                    if global_uv:
+                        for _img, _entries in (ptx_by_image_app or {}).items():
+                            if not isinstance(_entries, list):
+                                continue
+                            for e in _entries:
+                                if not isinstance(e, dict):
+                                    continue
+                                if e.get("uv_start", None) is not None:
+                                    continue
+                                rid = _norm_id(e.get("ring_id", ""))
+                                if not rid:
+                                    continue
+                                uv0 = global_uv.get(rid, None)
+                                if uv0 is not None:
+                                    e["uv_start"] = uv0
+                except Exception:
+                    pass
+                add_parameterized_textures(
+                    app_appearance,
+                    ptx_by_image_app,
+                    double_sided=False,
+                    processed_interior_ring_uvs=processed_interior_ring_uvs,
+                )
+
+            if gtx_by_image_app:
+                add_georeferenced_textures(app_appearance, gtx_by_image_app)
+
+        if all_bbox_coords:
+            _srs_name_env, _srs_dim_env = select_envelope_srs_name(_epsg_num)
+            add_bounded_by(root, all_bbox_coords, _epsg_num, int(_srs_dim_env))
+
+
+        out_dir = os.path.dirname(os.path.abspath(filepath))
+        os.makedirs(os.path.join(out_dir, "appearance"), exist_ok=True)
+
+        # T14: 2.0 TransportationComplex sequence: ..., class, function, usage, lod0Network,
+        # trafficArea, auxiliaryTrafficArea, lod1..4MultiSurface (inline areas are appended last)
+        _tran_order = {"class": 1, "function": 1, "usage": 1, "lod0Network": 2, "trafficArea": 3,
+                       "auxiliaryTrafficArea": 4, "lod1MultiSurface": 5, "lod2MultiSurface": 5,
+                       "lod3MultiSurface": 5, "lod4MultiSurface": 5}
+        _tran_tags = {Q("tran", t) for t in (*_TRAN_TOP_FEATURES, "TransportationComplex")}
+        for _tran_el in [e for e in root.iter() if e.tag in _tran_tags]:
+            _kids = list(_tran_el)
+            _sorted = sorted(_kids, key=lambda k: _tran_order.get(str(k.tag).rsplit("}", 1)[-1], 0))
+            if _sorted != _kids:
+                for _k in _kids:
+                    _tran_el.remove(_k)
+                _tran_el.extend(_sorted)
+
+        # stabile Namespace-Präfixe erzwingen (core, gml, bldg, ...)
+        register_export_namespaces()
+
+        tree = ElementTree(root)
+
+        # Pretty-print ohne Re-Serialisierung (behält Prefix-Mappings)
         try:
-            _restore_obj.data = _restore_data
+            ET.indent(tree, space="  ", level=0)  # Python >= 3.9
         except Exception:
             pass
-    # one call: every single removal scans the whole file for users
-    bpy.data.batch_remove(_semantic_hierarchy_temp_meshes)
-
-    # Re-reorder parent features whose children were added after the parent's
-    # own reorder pass (inline child objects processed later in the loop).
-    if _parent_feature_elements:
-        for _pid, _pfe in _parent_feature_elements.items():
-            _pfe_tag = getattr(_pfe, "tag", "")
-            if isinstance(_pfe_tag, str) and "}" in _pfe_tag:
-                _pfe_local = _pfe_tag.split("}", 1)[1]
-            else:
-                _pfe_local = str(_pfe_tag).split(":", 1)[-1] if _pfe_tag else ""
-            _pfe_ns = ""
-            if _pfe_local in ("Building", "BuildingPart"):
-                _pfe_ns = "bldg"
-            elif _pfe_local in ("Bridge", "BridgePart"):
-                _pfe_ns = "brid"
-            elif _pfe_local in ("Tunnel", "TunnelPart"):
-                _pfe_ns = "tun"
-            if _pfe_ns:
-                _reorder_children_for_xsd(_pfe, ns_prefix=_pfe_ns)
-
-    # Appearance-Objekte als <app:appearanceMember> am Ende des CityModels exportieren
-    # Ziel: mehrere Appearance je CityModel, gruppiert nach importierter app_id
-    from .appearance import add_x3d_materials, add_parameterized_textures
-
-    THEME_FALLBACK = "Rotterdam"
-
-    # --- Appearance als <app:appearanceMember> am Ende des CityModels schreiben ---
-    # Reihenfolge stabil halten (appearance_order)
-    for app_id in appearance_order:
-        grp = appearance_groups.get(app_id) or {}
-        ptx_by_image_app = grp.get("ptx_by_image") or {}
-        gtx_by_image_app = grp.get("gtx_by_image") or {}
-        x3d_by_key_app = grp.get("x3d_by_key") or {}
-
-        if not ptx_by_image_app and not gtx_by_image_app and not x3d_by_key_app:
-            continue
-
-        app_member = SubElement(root, Q("app", "appearanceMember"))
-        app_gid = make_gml_id(f"APP_{app_id}", used_feat_ids)
-        app_appearance = SubElement(app_member, Q("app", "Appearance"), {GML_ID: app_gid})
-
-        theme = (grp.get("theme") or "").strip() or THEME_FALLBACK
-        SubElement(app_appearance, Q("app", "theme")).text = theme
-
-        # X3D: mehrere Bundles möglich (unterschiedliche params bei gleicher Farbe)
-        # X3DMaterial (Materialfarben) schreiben
-        if x3d_by_key_app:
-            add_x3d_materials(app_appearance, x3d_by_key_app)
-        """ for _k, b in x3d_by_key_app.items():
-            add_x3d_materials(
-                app_appearance,
-                {b["rgba"]: {"poly_ids": b["poly_ids"], "params": b["params"]}},
-                double_sided=False,
-            ) """
-
-        if ptx_by_image_app:
-            # Last-mile uv_start injection for bit-identical roundtrip:
-            # Some collection paths don't propagate uv_start into entries; read from ANY mesh map.
-            try:
-                global_uv = {}
-                for me in getattr(bpy.data, "meshes", []):
-                    try:
-                        d = me.get("cgml3_uv_start_by_ring", None)
-                    except Exception:
-                        d = None
-                    if not d:
-                        continue
-                    try:
-                        for k in d.keys():
-                            rid = _norm_id(k)
-                            if not rid or rid in global_uv:
-                                continue
-                            uv0 = _as_uv_tuple2(d.get(k, None))
-                            if uv0 is not None:
-                                global_uv[rid] = uv0
-                    except Exception:
-                        continue
-
-                if global_uv:
-                    for _img, _entries in (ptx_by_image_app or {}).items():
-                        if not isinstance(_entries, list):
-                            continue
-                        for e in _entries:
-                            if not isinstance(e, dict):
-                                continue
-                            if e.get("uv_start", None) is not None:
-                                continue
-                            rid = _norm_id(e.get("ring_id", ""))
-                            if not rid:
-                                continue
-                            uv0 = global_uv.get(rid, None)
-                            if uv0 is not None:
-                                e["uv_start"] = uv0
-            except Exception:
-                pass
-            add_parameterized_textures(
-                app_appearance,
-                ptx_by_image_app,
-                double_sided=False,
-                processed_interior_ring_uvs=processed_interior_ring_uvs,
-            )
-
-        if gtx_by_image_app:
-            add_georeferenced_textures(app_appearance, gtx_by_image_app)
-
-    if all_bbox_coords:
-        _srs_name_env, _srs_dim_env = select_envelope_srs_name(_epsg_num)
-        add_bounded_by(root, all_bbox_coords, _epsg_num, int(_srs_dim_env))
-
-
-    out_dir = os.path.dirname(os.path.abspath(filepath))
-    os.makedirs(os.path.join(out_dir, "appearance"), exist_ok=True)
-
-    # T14: 2.0 TransportationComplex sequence: ..., class, function, usage, lod0Network,
-    # trafficArea, auxiliaryTrafficArea, lod1..4MultiSurface (inline areas are appended last)
-    _tran_order = {"class": 1, "function": 1, "usage": 1, "lod0Network": 2, "trafficArea": 3,
-                   "auxiliaryTrafficArea": 4, "lod1MultiSurface": 5, "lod2MultiSurface": 5,
-                   "lod3MultiSurface": 5, "lod4MultiSurface": 5}
-    _tran_tags = {Q("tran", t) for t in (*_TRAN_TOP_FEATURES, "TransportationComplex")}
-    for _tran_el in [e for e in root.iter() if e.tag in _tran_tags]:
-        _kids = list(_tran_el)
-        _sorted = sorted(_kids, key=lambda k: _tran_order.get(str(k.tag).rsplit("}", 1)[-1], 0))
-        if _sorted != _kids:
-            for _k in _kids:
-                _tran_el.remove(_k)
-            _tran_el.extend(_sorted)
-
-    # stabile Namespace-Präfixe erzwingen (core, gml, bldg, ...)
-    register_export_namespaces()
-
-    tree = ElementTree(root)
-
-    # Pretty-print ohne Re-Serialisierung (behält Prefix-Mappings)
-    try:
-        ET.indent(tree, space="  ", level=0)  # Python >= 3.9
-    except Exception:
-        pass
     
-    def _localname(tag: str) -> str:
-        return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+        def _localname(tag: str) -> str:
+            return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
-    def _prune_empty_lod_implicit(root_el: Element) -> None:
-        for parent in root_el.iter():
-            for child in list(parent):
-                ln = _localname(child.tag)
-                if ln.startswith("lod") and ln.endswith("ImplicitRepresentation"):
-                    if len(child) == 0 and not (child.text or "").strip() and not child.attrib:
+        def _prune_empty_lod_implicit(root_el: Element) -> None:
+            for parent in root_el.iter():
+                for child in list(parent):
+                    ln = _localname(child.tag)
+                    if ln.startswith("lod") and ln.endswith("ImplicitRepresentation"):
+                        if len(child) == 0 and not (child.text or "").strip() and not child.attrib:
+                            parent.remove(child)
+
+        _prune_empty_lod_implicit(root)
+
+        # Defensive cleanup for legacy outputs:
+        # CityGML 2 Appearance schema does not declare an <app:ring> element.
+        # Ring references must be encoded via the `ring` attribute on
+        # app:textureCoordinates inside app:TexCoordList.
+        try:
+            for parent in root.iter():
+                for child in list(parent):
+                    if getattr(child, "tag", None) == Q("app", "ring"):
                         parent.remove(child)
-
-    _prune_empty_lod_implicit(root)
-
-    # Defensive cleanup for legacy outputs:
-    # CityGML 2 Appearance schema does not declare an <app:ring> element.
-    # Ring references must be encoded via the `ring` attribute on
-    # app:textureCoordinates inside app:TexCoordList.
-    try:
-        for parent in root.iter():
-            for child in list(parent):
-                if getattr(child, "tag", None) == Q("app", "ring"):
-                    parent.remove(child)
-    except Exception:
-        pass
+        except Exception:
+            pass
     
-    # CM-013: coincident corners are written from different float32 transforms; make them identical (0.1 mm)
-    try:
-        _sc = getattr(context, "scene", None)
-        if _sc is not None and hasattr(_sc, "cgml3") and getattr(_sc.cgml3, "snap_shell_vertices", True):
-            from ...shared.coord_snap import snap_tree
-            _snap = snap_tree(root)
-            if _snap["moved"]:
-                print(f"[CityGML] merged {_snap['moved']} of {_snap['points']} coincident corner(s) (0.1 mm)")
-    except Exception as e:  # a snapping problem must never lose the export
-        print(f"[CityGML] corner merge skipped: {e}")
+        # CM-013: coincident corners are written from different float32 transforms; make them identical (0.1 mm)
+        try:
+            if snap_corners:
+                from ...shared.coord_snap import snap_tree
+                _snap = snap_tree(root)
+                if _snap["moved"]:
+                    print(f"[CityGML] merged {_snap['moved']} of {_snap['points']} coincident corner(s) (0.1 mm)")
+        except Exception as e:  # a snapping problem must never lose the export
+            print(f"[CityGML] corner merge skipped: {e}")
 
-    # Semantische Validierung (optional, bei aktiviertem Debug-Modus)
-    validation_warnings = []
-    try:
-        scene = getattr(context, "scene", None)
-        if scene and hasattr(scene, "cgml3") and getattr(scene.cgml3, "xsd_validate", False):
-            # Importiere validate_semantic_rules aus io.writer.helpers (shared)
-            # CityGML 2.0 nutzt dieselbe Validierungslogik
-            import sys
-            if "io.writer.helpers" in sys.modules:
-                from io.writer.helpers import validate_semantic_rules
-                validate_semantic_rules(root, validation_warnings)
-                if validation_warnings:
-                    print("[CityGML2] Semantische Validierungs-Warnungen:")
-                    for warn in validation_warnings:
-                        print(f"  - {warn}")
-    except Exception as e:
-        print(f"[CityGML2] Semantische Validierung fehlgeschlagen: {e}")
+        # Semantische Validierung (optional, bei aktiviertem Debug-Modus)
+        validation_warnings = []
+        try:
+            if check_rules:
+                # Importiere validate_semantic_rules aus io.writer.helpers (shared)
+                # CityGML 2.0 nutzt dieselbe Validierungslogik
+                import sys
+                if "io.writer.helpers" in sys.modules:
+                    from io.writer.helpers import validate_semantic_rules
+                    validate_semantic_rules(root, validation_warnings)
+                    if validation_warnings:
+                        print("[CityGML2] Semantische Validierungs-Warnungen:")
+                        for warn in validation_warnings:
+                            print(f"  - {warn}")
+        except Exception as e:
+            print(f"[CityGML2] Semantische Validierung fehlgeschlagen: {e}")
 
-    _tin_multisurfaces_to_triangles(root)
-    tree.write(filepath, encoding="utf-8", xml_declaration=True)
+        _tin_multisurfaces_to_triangles(root)
+        tree.write(filepath, encoding="utf-8", xml_declaration=True)
+
+    yield background_job.in_thread(_finish)

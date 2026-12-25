@@ -29,7 +29,7 @@ from __future__ import annotations
 import os
 import time
 from contextlib import contextmanager
-from typing import List, Optional, Sequence
+from typing import List, Sequence
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
@@ -39,6 +39,7 @@ from ..citydb import update
 from ..citydb.catalog import CatalogRow
 from ..common import background_job
 from . import browse_citydb as bc
+from . import export_gml
 from .browse_gml import SOURCE_KIND_PROP, _redraw_views
 
 UPDATE_JOB = "citydb-update"
@@ -107,53 +108,27 @@ def known_versions(session, root) -> List[CatalogRow]:
 
 
 # --------------------------------------------------------------------------- export
-def export_feature(context, root, path: str, srid: int) -> Optional[str]:
-    """Export ``root`` and its children to ``path``; returns an error text or None."""
-    if context.mode != 'OBJECT':
-        try:
-            bpy.ops.object.mode_set(mode='OBJECT')
-        except RuntimeError as exc:
-            return f"Leave {context.mode} mode first ({exc})"
-    view_layer = context.view_layer
-    objs = [root, *root.children_recursive]
-    hidden = [o.name for o in objs if o.name not in view_layer.objects or o.hide_get(view_layer=view_layer)]
-    if root.name in hidden:
-        return "The feature is hidden or excluded from the view layer; show it first"
-    before = [o for o in context.selected_objects]
-    active = view_layer.objects.active
+def export_steps(job, root, path: str, srid: int, ids):
+    """Write ``root`` and its children, and only them, to ``path``; ``ids``: from ``export_gml.new_ids``."""
+    view_layer = bpy.context.view_layer
+    shown = [o for o in [root, *root.children_recursive]
+             if o.name in view_layer.objects and not o.hide_get(view_layer=view_layer)]
+    if root not in shown:
+        raise background_job.JobFailed("The feature is hidden or excluded from the view layer; show it first")
+    opt = export_gml.options(srs_name=f"EPSG:{srid}" if srid else "", scope='SELECTION')
     try:
-        for o in before:
-            o.select_set(False)
-        for o in objs:
-            if o.name not in hidden:
-                o.select_set(True)
-        view_layer.objects.active = root
-        # scope: the default (SCENE, B56) wrote every loaded building into the one-feature file
-        res = bpy.ops.cgml3.export_gml_file(filepath=path, citygml_version='3.0', scope='SELECTION',
-                                            srs_name=f"EPSG:{srid}" if srid else "")
+        export_gml.preflight()
+        return (yield from export_gml.write_gml_steps(job, opt, path, ids, target="db", selected=shown))
+    except (background_job.JobCancelled, background_job.JobFailed):
+        raise
     except Exception as exc:
-        return f"Export failed: {exc}"
-    finally:
-        for o in objs:
-            try:
-                o.select_set(False)
-            except RuntimeError:
-                pass
-        for o in before:
-            try:
-                o.select_set(True)
-            except (RuntimeError, ReferenceError):
-                pass
-        view_layer.objects.active = active
-    if 'FINISHED' not in res:
-        return "Export failed (see the Info log)"
-    return None
+        raise background_job.JobFailed(f"Export failed: {exc}") from exc
 
 
 # --------------------------------------------------------------------------- job
 def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
                expected_ids: Sequence[int] = (), reload: bool = True):
-    """Export ``root``; the job runs the preview and, unless ``dry_run``, the import.
+    """The job exports ``root``, runs the preview and, unless ``dry_run``, the import.
 
     Raises ``RuntimeError`` / ``InvalidId`` / ``CityDBError`` before anything is written.
     """
@@ -182,16 +157,8 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
     reload_mode = load_mode(root)
 
     job = background_job.Job(f"{'Dry run of' if dry_run else 'Updating'} {objectid}", lambda job: steps(job),
-                             name=UPDATE_JOB, undo=not dry_run)
+                             name=UPDATE_JOB, undo=not dry_run, object_mode=True)
     path = os.path.join(job.temp_dir(), "update.gml")
-    t_start = time.perf_counter()
-    problem = export_feature(context, root, path, session.srid)
-    if problem is None:
-        problem = update.export_problem(path, objectid)
-    if problem is not None:
-        job.finish("cancelled", push=False)
-        raise RuntimeError(problem)
-    export_s = time.perf_counter() - t_start
     run = "dry run" if dry_run else update.TOOL_MODES[mode]
     print(f"[CityDB Update] {objectid} (id {old_fid}): {run} with --import-mode={update.TOOL_MODES[mode]}")
 
@@ -226,10 +193,16 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
             result["after"] = catalog.active_versions(conn, target.schema, objectid)
 
     def steps(job):
-        with recorded(job, session, objectid=objectid, old_id=old_fid, mode=mode, dry_run=dry_run,
-                      export_s=export_s):
+        t_start = time.perf_counter()
+        with recorded(job, session, objectid=objectid, old_id=old_fid, mode=mode, dry_run=dry_run):
             # not free waits: an edit made meanwhile would be stamped below as if it had been written
-            result = yield background_job.in_thread(ask)
+            with export_gml.new_ids() as ids:
+                yield from export_steps(job, bpy.data.objects[root_name], path, session.srid, ids)
+                problem = yield background_job.in_thread(update.export_problem, path, objectid)
+                if problem is not None:
+                    raise background_job.JobFailed(problem)
+                session.last_update["export_s"] = time.perf_counter() - t_start
+                result = yield background_job.in_thread(ask)
             try:
                 if result["ok"] and not dry_run and not result["problem"]:
                     # not cancelled half way: citydb-tool writes one transaction

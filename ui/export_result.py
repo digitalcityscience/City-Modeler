@@ -24,22 +24,20 @@ def _redraw() -> None:
             area.tag_redraw()
 
 
-def failed(op, scene, path, message, what) -> set:
-    """The export wrote nothing: keep ``message`` for the Save tab. A script gets the operator error as before;
-    after the file dialog it is a status bar line, the box is the message."""
-    if getattr(op, "asked", False):
-        scene[PROBLEM_KEY] = json.dumps({"path": path, "message": message})
-        op.report({'WARNING'}, f"{what} cancelled: see the Save tab")
-        bpy.context.window_manager.cgml_panel_tab = 'SAVE'
-        _redraw()
-    else:
-        op.report({'ERROR'}, f"{what} cancelled: {message}")
-    return {'CANCELLED'}
+def failed(scene, path, message, what, asked) -> tuple:
+    """The export wrote nothing: keep ``message`` for the Save tab. Returns ``(level, text)`` to report: a script gets
+    an error, after the file dialog (``asked``) the box is the message."""
+    if not asked:
+        return 'ERROR', f"{what} cancelled: {message}"
+    scene[PROBLEM_KEY] = json.dumps({"path": path, "message": message})
+    bpy.context.window_manager.cgml_panel_tab = 'SAVE'
+    _redraw()
+    return 'WARNING', f"{what} cancelled: see the Save tab"
 
 
-def done(op, scene, path) -> None:
+def done(scene, path, asked) -> None:
     """The file is written: the Save tab shows its record (``cgml_last_export``) when the user made it."""
-    if getattr(op, "asked", False):
+    if asked:
         scene.pop(PROBLEM_KEY, None)
         scene[SHOWN_KEY] = path
         _redraw()

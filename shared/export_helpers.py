@@ -95,7 +95,7 @@ def object_is_viewport_visible(obj, ctx=None) -> bool:
 
 def children_of(obj):
     """``obj.children`` for writer code: Blender scans every object of the file per call, a running export looks it
-    up in the map ``restoring_semantic_merge`` built once (the writers do not add, remove or reparent objects)."""
+    up in the map ``with_child_map`` built once (the writers do not add, remove or reparent objects)."""
     kids = object_helpers.export_child_map
     return obj.children if kids is None else kids.get(obj, ())
 
@@ -111,26 +111,28 @@ def descendants_of(obj):
     return out
 
 
-SEMANTIC_MERGE_SUFFIX = "__semantic_merge"
-
-
-def restoring_semantic_merge(export_fn):
-    """Wrap a writer so a Building/BuildingPart never keeps the temporary merged mesh the writer points it at,
-    even when the export is cancelled half-way (CM-019: a refused degenerate polygon left the merged copy on the
-    Building; every later export wrote that stale copy and dropped all repairs made on the surface objects)."""
+def with_child_map(steps_fn):
+    """Wrap a writer's step generator: ``children_of`` looks up one map while a step runs (a job does not reparent
+    objects), and nothing sees that map between two steps, nor after an error."""
     import functools
 
-    @functools.wraps(export_fn)
+    @functools.wraps(steps_fn)
     def wrapper(*args, **kwargs):
-        own = {o.as_pointer(): o.data for o in bpy.data.objects if o.type == 'MESH'}
-        object_helpers.export_child_map = object_helpers.children_map()
-        try:
-            return export_fn(*args, **kwargs)
-        finally:
-            object_helpers.export_child_map = None
-            for o in bpy.data.objects:
-                d = own.get(o.as_pointer())
-                if d is not None and o.data is not d and SEMANTIC_MERGE_SUFFIX in o.data.name:
-                    o.data = d
-            bpy.data.batch_remove([m for m in bpy.data.meshes if SEMANTIC_MERGE_SUFFIX in m.name and m.users == 0])
+        kids, steps = object_helpers.children_map(), steps_fn(*args, **kwargs)
+        go_on, value = steps.send, None
+        while True:
+            outer, object_helpers.export_child_map = object_helpers.export_child_map, kids
+            try:
+                out = go_on(value)
+            except StopIteration as end:
+                return end.value
+            finally:
+                object_helpers.export_child_map = outer
+            try:
+                go_on, value = steps.send, (yield out)
+            except GeneratorExit:
+                steps.close()
+                raise
+            except BaseException as exc:  # an error in the worker thread
+                go_on, value = steps.throw, exc
     return wrapper

@@ -54,8 +54,7 @@ def _ensure_export_texture(src_path: str, out_dir: str, used_names: set) -> Tupl
             for img in bpy.data.images:
                 fp = bpy.path.abspath(getattr(img, "filepath", "") or "")
                 if fp and os.path.normcase(fp) == os.path.normcase(src_path):
-                    img.filepath_raw = abs_dest
-                    img.save()
+                    img.save(filepath=abs_dest, save_copy=True)   # the image keeps its own path
                     break
     except Exception:
         pass

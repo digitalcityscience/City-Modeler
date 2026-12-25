@@ -223,7 +223,7 @@ def run_railway(version, gml, out_dir):
     # gives CityGML 2 openings no depth, so its Polygon count must still match
     # the input exactly.
     # the 3.0 Door's synthetic display prism is exported flat again
-    # (facade_placement.flat_synthetic_openings): every version matches the input
+    # (facade_placement._flat_opening): every version matches the input
     expected_polygon_count = input_counts.get("Polygon")
     check(version, "export_counts_match_input",
           export_counts.get(wall_key) == 9

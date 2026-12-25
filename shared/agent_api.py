@@ -649,49 +649,42 @@ def export(path, version="3.0", scope="SCENE", gml_ids=None, xsd=True, format="c
     (``gml_ids``). ``textures``: write texture images + coordinates (None: the Save tab's "Export textures",
     off by default). The result has the written / skipped top-level ids and the XSD result (CityGML) or
     the self-check result (CityJSON); geometry is not checked."""
-    props = bpy.context.scene.cgml3
-    old = props.export_textures
-    if textures is not None:
-        props.export_textures = bool(textures)
-    try:
-        return _export(path, version, scope, gml_ids, xsd, format, seq, precision)
-    finally:
-        props.export_textures = old
+    return _export(path, version, scope, gml_ids, xsd, format, seq, precision, textures)
 
 
-def _export(path, version, scope, gml_ids, xsd, format, seq, precision) -> dict:
+def _export(path, version, scope, gml_ids, xsd, format, seq, precision, textures) -> dict:
     import os
     from . import export_scope
+    from ..ops import export_gml
     if format not in ("citygml", "cityjson"):
         raise CommandError("BAD_ARGUMENT", "format is 'citygml' or 'cityjson'")
     if format == "citygml" and str(version) not in ("2.0", "3.0"):
         raise CommandError("BAD_ARGUMENT", "version is '2.0' or '3.0'")
     ctx = bpy.context
     ids = export_scope.parse_ids(gml_ids or [])
+    textures = ctx.scene.cgml3.export_textures if textures is None else bool(textures)
     try:
         export_scope.validate_scope(ctx.view_layer, ctx.scene, scope, ids)
     except ValueError as e:
         raise CommandError("SCOPE_ERROR", str(e))
     path = os.path.abspath(str(path))
     if format == "cityjson":
-        return _export_cityjson(ctx, path, scope, ids, bool(seq), int(precision))
+        return _export_cityjson(ctx, path, scope, ids, bool(seq), int(precision), textures)
     if not path.lower().endswith(".gml"):
         raise CommandError("BAD_ARGUMENT", "path must end with .gml")
-    if os.path.exists(path):
-        os.remove(path)
-    props = ctx.scene.cgml3
-    old = props.xsd_validate
-    props.xsd_validate = bool(xsd)
+    opt = export_gml.options(citygml_version=str(version), scope=scope, scope_gml_ids=",".join(ids), xsd=bool(xsd),
+                             textures=textures)
     try:
-        r = bpy.ops.cgml3.export_gml_file(filepath=path, citygml_version=str(version), scope=scope,
-                                          scope_gml_ids=",".join(ids))
-    except RuntimeError as e:
-        raise CommandError("EXPORT_FAILED", str(e))
-    finally:
-        props.xsd_validate = old
-    rec = export_scope.last_export(ctx.scene)
-    if r != {'FINISHED'} or not os.path.isfile(path) or rec is None or rec.get("path") != path:
-        raise CommandError("EXPORT_FAILED", f"export returned {sorted(r)}; see the console")
+        rec = export_gml.run_now(f"Exporting {os.path.basename(path)}",
+                                 lambda job: export_gml.file_steps(job, path, opt))
+    except Exception as e:  # noqa: BLE001 - the reason is the answer
+        raise CommandError("EXPORT_FAILED", f"CityGML Export cancelled: {e}") from e
+    return result(True, message=export_scope.summary(rec) + f"; XSD {rec.get('xsd')}; geometry not checked",
+                  warnings=_export_warnings(rec), export=rec)
+
+
+def _export_warnings(rec) -> list:
+    from . import export_scope
     warnings = []
     if rec["skipped"]:
         warnings.append(f"{rec['skipped_count']} top-level feature(s) not written")
@@ -699,27 +692,27 @@ def _export(path, version, scope, gml_ids, xsd, format, seq, precision) -> dict:
         warnings.append(export_scope.skipped_text(rec["geometry_skipped"]))
     if rec.get("xsd") == "invalid":
         warnings.append("XSD validation failed (see the citygml_xsd_check text block)")
-    return result(True, message=export_scope.summary(rec) + f"; XSD {rec.get('xsd')}; geometry not checked",
-                  warnings=warnings, export=rec)
+    return warnings
 
 
-def _export_cityjson(ctx, path, scope, ids, seq, precision) -> dict:
+def _export_cityjson(ctx, path, scope, ids, seq, precision, textures) -> dict:
     """CJ-03: the operator's path (``ops/export_cityjson.export_file``); an old file at ``path`` is
     only replaced once the new one passed the self-check."""
     from . import export_scope
     from . import cjval
     from .cityjson_reader import CityJSONError
-    from ..ops.export_cityjson import export_file
+    from ..ops import export_gml
+    from ..ops.export_cityjson import export_steps
     if not path.lower().endswith(".jsonl" if seq else ".json"):
         raise CommandError("BAD_ARGUMENT", "path must end with .jsonl (seq=True)" if seq else "path must end with .json")
-    warnings = []
     try:
-        rec = export_file(ctx, path, scope, ids, seq, precision,
-                          report=lambda level, text: warnings.append(text))
+        rec = export_gml.run_now("Exporting CityJSON", lambda job: export_steps(
+            job, path, scope, ids, seq, precision, textures))
     except ValueError as e:
         raise CommandError("EXPORT_FAILED", str(e))
     except CityJSONError as e:
         raise CommandError("EXPORT_FAILED", str(e))
+    warnings = [export_scope.no_function_text(rec)] if rec["no_function"] else []
     if rec["skipped"]:
         warnings.append(f"{rec['skipped_count']} top-level feature(s) not written")
     if rec.get("geometry_skipped"):
@@ -865,12 +858,19 @@ def reusing_exports():
 
 
 def _written(gml_ids, version, only=True) -> dict:
+    from ..ops import export_gml
+    return export_gml.run_now("Checking geometry", lambda job: _written_steps(job, gml_ids, version, only))
+
+
+def _written_steps(job, gml_ids, version, only=True, xsd=True):
     """A temporary CityGML file of these buildings (none: the scene): ``{"path", "res": the export's result, "state":
     geometry_checks.read_buildings once asked for}``. ``only=False``: the file may hold other buildings too."""
     import os
+    import shutil
     import tempfile
+    from ..ops import export_gml
     from ..ops.commit_citydb import fingerprint
-    from .export_scope import top_level_feature_objects
+    from .export_scope import top_level_feature_objects, validate_scope
     from .object_helpers import children_map
     ids = set(_export_ids(gml_ids))
     now = {}
@@ -882,16 +882,32 @@ def _written(gml_ids, version, only=True) -> dict:
             if f["version"] == version and (ids == set(f["prints"]) if only else ids <= set(f["prints"])) \
                     and all(now.get(g) == f["prints"][g] for g in ids):
                 return f
+    ctx, scope = bpy.context, "IDS" if ids else "SCENE"
+    try:
+        validate_scope(ctx.view_layer, ctx.scene, scope, sorted(ids))
+    except ValueError as e:
+        raise CommandError("SCOPE_ERROR", str(e))
+    opt = export_gml.options(citygml_version=str(version), scope=scope, scope_gml_ids=",".join(sorted(ids)), xsd=xsd)
+    # kept: its path is in the answer, a finding is looked up in it
     path = os.path.join(tempfile.mkdtemp(prefix="cgml_validate_"), "validate.gml")
-    res = export.__wrapped__(path, version, scope="IDS" if ids else "SCENE", gml_ids=sorted(ids), xsd=True)
-    f = {"path": path, "res": res, "version": version, "prints": now}
+    try:
+        with export_gml.new_ids() as made:
+            export_gml.preflight()
+            rec = yield from export_gml.write_gml_steps(job, opt, path, made)
+            if xsd:
+                yield from export_gml.xsd_steps(job, path, opt, rec)
+    except BaseException as e:
+        shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+        if not isinstance(e, Exception) or isinstance(e, background_job.JobCancelled):
+            raise
+        raise CommandError("EXPORT_FAILED", f"CityGML Export cancelled: {e}") from e
+    f = {"path": path, "res": {"export": rec, "warnings": _export_warnings(rec)}, "version": version, "prints": now}
     if now:
         _written_files.append(f)
     return f
 
 
 @_command
-@busy("Checking geometry")
 def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_PLANAR_TOL) -> dict:
     """Export the buildings (all when ``building_ids`` is empty) to a temporary file and check what
     was written: closed shell (open edges, T-junctions), ring self-intersection, non-planar polygons,
@@ -900,16 +916,29 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
     nothing in the scene. ``buildings``: ``{gml_id: {"checks": {code: n}, "details", "closed",
     "citydoctor": {code: n} | None}}``; ``advice``: ``{code: what it means, the repair code / button, what to do by
     hand}`` for every code found (``finding_catalog.json``)."""
+    from ..ops import export_gml
+    return export_gml.run_now("Checking geometry", lambda job: check_steps(job, building_ids, version, citydoctor,
+                                                                           tolerance))
+
+
+def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLANAR_TOL):
+    """``validate`` as the steps of a job; the user can go on working once the file is written."""
     import json
     from . import citydoctor as cdr
     from . import geometry_checks
     ids = _ids(building_ids)
     asked = [_building(gid, parts=True) for gid in ids]
+    keep = None
+    if any(o.get("cgml3_feature") == "BuildingPart" for o in asked):  # the file holds the whole Building
+        keep = {_gid(m) for o in asked for m in [o, *o.children_recursive]
+                if m.get("cgml3_feature") in BUILDING_TYPES}
     tolerance = _number("tolerance", tolerance, positive=True)
-    written = _written(ids, version)
+    written = yield from _written_steps(job, ids, version)
     path, res = written["path"], written["res"]
-    checks = geometry_checks.add_left_out(geometry_checks.check_file(path, tolerance),
-                                          res["export"].get("geometry_skipped"))
+    job.set_progress(0, 0, "checking the geometry in the file")
+    checks = geometry_checks.add_left_out(
+        (yield background_job.in_thread(geometry_checks.check_file, path, tolerance, free=True)),
+        res["export"].get("geometry_skipped"))
     warnings, cd = [], None
     if citydoctor:
         validator = citydoctor_validator()
@@ -918,13 +947,14 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
                             "add-on's own checks ran")
         else:
             try:
-                with busy(f"CityDoctor is checking (at most {CITYDOCTOR_WAIT_S} s)"):
-                    cd = cdr.parse_report(cdr.run(validator, path, timeout=CITYDOCTOR_WAIT_S))
+                job.set_progress(0, 0, f"CityDoctor (Java, at most {CITYDOCTOR_WAIT_S} s)")
+                cd = yield background_job.in_thread(lambda: cdr.parse_report(
+                    cdr.run(validator, path, timeout=CITYDOCTOR_WAIT_S, cancelled=job.cancelled)), free=True)
+            except background_job.JobCancelled:
+                raise
             except Exception as e:  # noqa: BLE001 - Java / report problems are a warning, the checks stand
                 warnings.append(f"CityDoctor failed: {e}")
-    if any(o.get("cgml3_feature") == "BuildingPart" for o in asked):  # the file holds the whole Building
-        keep = {_gid(m) for o in asked for m in [o, *o.children_recursive]
-                if m.get("cgml3_feature") in BUILDING_TYPES}
+    if keep is not None:
         checks = {k: v for k, v in checks.items() if k in keep}
         if cd:
             cd["buildings"] = {k: v for k, v in cd.get("buildings", {}).items() if k in keep}
@@ -934,7 +964,7 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
     out = {"path": path, "xsd": res["export"].get("xsd"), "buildings": buildings,
            "summary": geometry_checks.summary(checks), "citydoctor": cd["global"] if cd else None,
            "advice": finding_catalog.advice(sorted(found)), "time": _now()}
-    bpy.context.scene[LAST_VALIDATION_KEY] = json.dumps(out)
+    job.scene()[LAST_VALIDATION_KEY] = json.dumps(out)
     bad = sum(1 for b in buildings.values() if b["checks"] or b["citydoctor"])
     return result(True, message=f"{len(buildings)} building(s) checked, {bad} with findings; XSD {out['xsd']}",
                   warnings=warnings + res["warnings"], **out)

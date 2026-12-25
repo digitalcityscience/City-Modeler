@@ -25,7 +25,7 @@ def face_material(mesh: Any, poly: Any) -> Any:
     return materials[idx] if 0 <= idx < len(materials) else None
 
 
-export_child_map = None  # the children_map of the export running now (export_helpers.restoring_semantic_merge)
+export_child_map = None  # the children_map of the export running now (export_helpers.with_child_map)
 
 
 def children_map() -> dict:

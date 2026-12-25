@@ -27,11 +27,9 @@ STEPS = "export3,cityjson,xsd,check,repair,edit,scan,source,undo,mainfile,browse
 
 # (module, attribute, phase): looked up by their callers at call time, so wrapping the attribute is enough
 TIMED = (
-    ("", "_write_scene_gml", "gml total"),
-    ("", "_write_scene_gml_scoped", "gml writer"),
     ("", "_validate_citygml", "xsd"),
     ("shared.export_scope", "validate_scope", "scope check"),
-    ("shared.export_scope", "record_export", "read back + record"),
+    ("shared.export_scope", "written_feature_ids", "read back"),
     ("shared.authoring_core.blender.consistency_view", "export_preflight", "preflight"),
     ("shared.attribute_utils", "features_without_function", "function check"),
     ("shared.cjval", "check_file", "cjval"),

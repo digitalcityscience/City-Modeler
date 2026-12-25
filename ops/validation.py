@@ -9,6 +9,8 @@ validator (Preferences); the button is greyed out otherwise."""
 from __future__ import annotations
 
 import json
+import traceback
+from contextlib import contextmanager
 
 import bpy
 from bpy.types import Operator
@@ -91,24 +93,40 @@ def _report_findings(report, buildings, summary_codes, cd_global):
                         "(details in the citygml_geometry_check text block)")
 
 
-class CGML_OT_check_geometry(Operator):
+@contextmanager
+def _journaled(job, ids, version):
+    """A check that fails goes to the error journal, as ``agent_api.validate`` does."""
+    from ..shared import agent_api
+    try:
+        yield
+    except (background_job.JobCancelled, background_job.JobFailed):
+        raise
+    except Exception as exc:
+        code = getattr(exc, "code", "INTERNAL")
+        if code == "INTERNAL":
+            traceback.print_exc()
+        agent_api._journal("validate", code, str(exc), traceback.format_exc(), (ids, version), {})
+        job.result('ERROR', f"{code}: {exc}")
+        raise background_job.JobFailed(str(exc)) from exc
+
+
+class CGML_OT_check_geometry(background_job.JobOperator, Operator):
     """Check what an export writes: closed shell, rings crossing themselves, non-planar polygons, windows/doors without a hole (selected Buildings, else the scene)"""
     bl_idname = "cgml.check_geometry"
     bl_label = "Check Geometry"
     bl_options = {'REGISTER'}
 
-    poll = background_job.poll_idle
+    def build_job(self, context):
+        ids, version = _building_ids(context) or None, _version(context)
 
-    def execute(self, context):
-        from ..shared import agent_api
-        with in_object_mode(context), busy("Checking geometry"):
-            res = agent_api.validate(_building_ids(context) or None, _version(context))
-        if not res["ok"]:
-            self.report({'ERROR'}, f"{res['error_code']}: {res['message']}")
-            return {'CANCELLED'}
-        _report_findings(self.report, res["buildings"], res["summary"], None)
-        context.window_manager.cgml_panel_tab = 'CHECK'  # also pressed in the right-click menu
-        return {'FINISHED'}
+        def steps(job):
+            from ..shared import agent_api
+            with _journaled(job, ids, version):
+                res = yield from agent_api.check_steps(job, ids, version)
+            _report_findings(lambda level, text: job.result(next(iter(level)), text), res["buildings"],
+                             res["summary"], None)
+            bpy.context.window_manager.cgml_panel_tab = 'CHECK'  # also pressed in the right-click menu
+        return background_job.Job("Checking geometry", steps, undo=False, object_mode=True)
 
 
 class CGML_OT_citydoctor_validate(background_job.JobOperator, Operator):
@@ -127,28 +145,21 @@ class CGML_OT_citydoctor_validate(background_job.JobOperator, Operator):
         return super().poll(context)
 
     def build_job(self, context):
-        import os
-        import tempfile
         from ..shared import agent_api, citydoctor, geometry_checks
-        validator = agent_api.citydoctor_validator()
+        validator, version = agent_api.citydoctor_validator(), _version(context)
         ids = _building_ids(context)
-        path = os.path.join(tempfile.mkdtemp(prefix="cgml_citydoctor_"), "validate.gml")
-        with in_object_mode(context), busy("Exporting for CityDoctor"):
-            res = agent_api.export(path, _version(context), scope="IDS" if ids else "SCENE", gml_ids=ids,
-                                   xsd=False)
-        if not res["ok"]:
-            self.report({'ERROR'}, f"{res['error_code']}: {res['message']}")
-            return None
-
-        def worker(job):
-            cd = citydoctor.parse_report(citydoctor.run(validator, path, cancelled=job.cancelled))
-            return cd, geometry_checks.add_left_out(geometry_checks.check_file(path),
-                                                    res["export"].get("geometry_skipped"))
 
         def steps(job):
+            with _journaled(job, ids, version):
+                written = yield from agent_api._written_steps(job, ids, version, xsd=False)
+            path, rec = written["path"], written["res"]["export"]
+
+            def worker():
+                cd = citydoctor.parse_report(citydoctor.run(validator, path, cancelled=job.cancelled))
+                return cd, geometry_checks.add_left_out(geometry_checks.check_file(path), rec.get("geometry_skipped"))
             job.set_progress(0, 0, "CityDoctor (Java)")
             try:
-                cd, checks = yield background_job.in_thread(worker, job, free=True)
+                cd, checks = yield background_job.in_thread(worker, free=True)
             except RuntimeError as exc:
                 raise background_job.JobFailed(str(exc)) from exc
             buildings = agent_api.merge_validation(checks, cd)
@@ -158,7 +169,8 @@ class CGML_OT_citydoctor_validate(background_job.JobOperator, Operator):
             _report_findings(lambda level, text: job.result(next(iter(level)), text), buildings,
                              geometry_checks.summary(checks), cd["global"])
 
-        return background_job.Job("Checking geometry with CityDoctor", steps, name="citydoctor", undo=False)
+        return background_job.Job("Checking geometry with CityDoctor", steps, name="citydoctor", undo=False,
+                                  object_mode=True)
 
 
 def draw_citydoctor_setup(layout, prefs):

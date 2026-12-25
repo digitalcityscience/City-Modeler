@@ -29,12 +29,13 @@ from .curve_export import should_use_gml_curve, export_spline_as_curve_segment
 from .grid_export import can_export_as_raster_relief, export_rectified_grid_coverage
 import numpy as np
 from .crs_transform import GeoTransformer
+from ...common import background_job
 from ...common.builder_support.v3.xml_utils import get_attr
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
 from ...shared.attribute_utils import set_code_space
-from ...shared.busy import each_building
+from ...shared.facade_placement import exported_opening_faces, flatten_synthetic_opening
 from ...shared.export_helpers import (children_of, descendants_of, is_export_helper, object_is_viewport_visible,
-                                      restoring_semantic_merge)
+                                      with_child_map)
 from ...shared.export_scope import is_plain_blender_object
 from ...shared.semantic_types import CANONICAL_TYPE_INSTALLATION_CODE, INSTALLATION_FUNCTION_CODESPACE
 from ...shared.authoring_core.blender import display_regen as cac_display_regen
@@ -451,8 +452,13 @@ def _iter_attr_values(val):
     else:
         yield val
 
-@restoring_semantic_merge
-def export_blender_to_citygml3(
+def export_blender_to_citygml3(*args, **kwargs) -> None:
+    """Write the file now; the arguments of ``export_steps``."""
+    background_job.run(background_job.Job("Exporting CityGML", lambda job: export_steps(*args, **kwargs), undo=False))
+
+
+@with_child_map
+def export_steps(
     filepath: str,
     context,
     srs_name: str,
@@ -468,7 +474,13 @@ def export_blender_to_citygml3(
     write_lod_solid_refs: bool = False,
     export_types: Optional[List[str]] = None,
     geometry_skipped: Optional[list] = None,   # out: faces without area that were left out
+    selected: Optional[list] = None,           # the objects to write with what belongs to them; [] = all, None = the selection
+    offset=None,                               # instead of scene.cgml3_offset
+    check_rules: Optional[bool] = None,        # instead of the scene's "XSD validation"
+    new_ids: Optional[list] = None,            # out: session_uid of the objects that got a gml_id
 ):
+    """Generator of a job (``common.background_job``): one step per building, the file is written in a thread. The scene
+    is only read, except for the ``gml_id`` an object without one gets."""
     export_debug = False
     try:
         export_debug = bool(getattr(getattr(context, "scene", None), "cgml3", None) and context.scene.cgml3.export_debug)
@@ -555,14 +567,9 @@ def export_blender_to_citygml3(
     implicit_meta_by_mesh: Dict[object, dict] = {}
     MAX_PROBE_POINTS = 8
 
-    # Ticket 07 (docs/agent/semantic-hierarchy): temporary merged-mesh datablocks
-    # built for cgml_hierarchy_model == "semantic_objects" Buildings/BuildingParts
-    # (see _merge_semantic_hierarchy_mesh below). Freed once the whole export is
-    # done, since they are read by many code paths across the single object loop.
-    _semantic_hierarchy_temp_meshes: list = []
-    # (object, original_data) pairs whose .data was temporarily pointed at a
-    # merged mesh above - restored once the whole export is done.
-    _semantic_hierarchy_restore_data: list = []
+    # materials of the building being written, by polygon material_index, while its mesh is the one merged from its
+    # surface objects (_merge_semantic_hierarchy_mesh); None: the object's own
+    merged_mats: Optional[list] = None
 
     def _feature_id(obj_):
         """Stabiler Roundtrip: obj['gml_id']; fehlt sie, wird einmal eine ID_<uuid> erzeugt und am Objekt gespeichert."""
@@ -583,6 +590,8 @@ def export_blender_to_citygml3(
         #    sondern einmal erzeugen und am Objekt behalten, damit der nächste Export dieselbe ID schreibt
         try:
             obj_["gml_id"] = gid = f"ID_{uuid4().hex}"
+            if new_ids is not None:
+                new_ids.append(obj_.session_uid)
         except Exception:   # schreibgeschütztes (verlinktes) Objekt: nur der Name ist stabil
             gid = obj_.name
         return make_gml_id(gid, used_feat_ids)
@@ -607,7 +616,7 @@ def export_blender_to_citygml3(
                 return float(w[gr.X_ORIGIN]), float(w[gr.Y_ORIGIN]), float(w[gr.Z_ORIGIN])
         except Exception:
             pass
-        so = getattr(ctx.scene, "cgml3_offset", (0.0, 0.0, 0.0))
+        so = getattr(ctx.scene, "cgml3_offset", (0.0, 0.0, 0.0)) if offset is None else offset
         return float(so[0]), float(so[1]), float(so[2])
 
     def _ensure_closed2d(seq):
@@ -775,7 +784,7 @@ def export_blender_to_citygml3(
             d = None
             if obj_ is not None:
                 d = obj_.get("cgml3_uv_sign_by_ring", None)
-            if d is None and obj_ is not None and getattr(obj_, "data", None) is not None:
+            if d is None and merged_mats is None and obj_ is not None and getattr(obj_, "data", None) is not None:
                 d = obj_.data.get("cgml3_uv_sign_by_ring", None)
             if d is not None:
                 raw_sign = d.get(rid, None)
@@ -985,7 +994,7 @@ def export_blender_to_citygml3(
             check_ring_opening_sync,
         )
 
-        desyncs = check_ring_opening_sync(building_obj)
+        desyncs = check_ring_opening_sync(building_obj, exported_opening_faces)
         if not desyncs:
             return
         feat_id = ""
@@ -1012,14 +1021,15 @@ def export_blender_to_citygml3(
         )
 
     def _merge_semantic_hierarchy_mesh(building_obj, own_mesh, deps):
-        """Return a new, unlinked Mesh combining ``own_mesh`` (the Building's
-        own, possibly empty, leftover polygons) with every descendant
+        """Add to ``own_mesh`` (the Building's evaluated temporary mesh with its
+        own, possibly empty, leftover polygons) every descendant
         boundary-surface/opening object's polygons, transformed into
-        ``building_obj``'s own local space and carrying their original
-        materials untouched. Caller frees the returned mesh."""
+        ``building_obj``'s own local space. Returns the original materials its
+        ``material_index`` points at: a list, because a datablock (a new mesh with
+        slots) makes Blender rebuild its dependency graph at the next redraw."""
         children = _collect_semantic_hierarchy_children(building_obj)
 
-        merged = bpy.data.meshes.new(f"{building_obj.name}__semantic_merge")
+        mats = []
         bm = bmesh.new()
 
         building_mw = building_obj.matrix_world
@@ -1028,15 +1038,15 @@ def export_blender_to_citygml3(
         def _append(src_mesh, rel_matrix):
             if src_mesh is None or not src_mesh.polygons:
                 return
-            mat_offset = len(merged.materials)
+            mat_offset = len(mats)
             for m in src_mesh.materials:
                 # B38: the evaluated mesh carries the depsgraph's material copies, which miss
                 # custom properties set since the last evaluation (the opening's LoD 3)
-                merged.materials.append(m.original if m is not None else None)
+                mats.append(m.original if m is not None else None)
             if not src_mesh.materials:
                 # an empty slot: without it these faces point at the next child's material
                 # (its polygon id), and that child's polygon is overwritten on export
-                merged.materials.append(None)
+                mats.append(None)
             # bm.faces[offset:] is unreliable right after from_mesh() without
             # an explicit ensure_lookup_table() (the index cache new geometry
             # invalidates) - diff by identity instead, which needs no lookup
@@ -1062,12 +1072,13 @@ def export_blender_to_citygml3(
             child_mesh = child_eval.to_mesh(preserve_all_data_layers=True, depsgraph=deps)
             if child_mesh is not None:
                 temp_child_meshes.append((child_eval, child_mesh))
+                flatten_synthetic_opening(child, child_mesh)
                 rel = building_mw_inv @ child.matrix_world
                 _append(child_mesh, rel)
 
-        bm.to_mesh(merged)
+        bm.to_mesh(own_mesh)
         bm.free()
-        merged.update()
+        own_mesh.update()
 
         for child_eval, _child_mesh in temp_child_meshes:
             try:
@@ -1075,7 +1086,7 @@ def export_blender_to_citygml3(
             except Exception:
                 pass
 
-        return merged
+        return mats
 
     def _is_semantic_hierarchy_geometry_object(o) -> bool:
         """True for a boundary-surface/opening object that belongs to a
@@ -1101,8 +1112,15 @@ def export_blender_to_citygml3(
             parent = getattr(parent, "parent", None)
         return False
 
+    def _slot_material(obj_, index):
+        if merged_mats is not None:
+            return merged_mats[index] if 0 <= index < len(merged_mats) else None
+        return obj_.material_slots[index].material if 0 <= index < len(obj_.material_slots) else None
+
     def _first_image_path_from_export_material(obj_, mat_index: int, mat_override=None):
-        if mat_override is None:
+        if mat_override is None and merged_mats is not None and 0 <= mat_index < len(merged_mats):
+            mat_override = merged_mats[mat_index]
+        elif mat_override is None:
             return first_image_path_from_material(obj_, mat_index)
         if not mat_override or not getattr(mat_override, "use_nodes", False) or not getattr(mat_override, "node_tree", None):
             return None
@@ -2196,7 +2214,8 @@ def export_blender_to_citygml3(
     def _collect_export_scope():
         # the view layer, not bpy.context.selected_objects: a script/timer context has no selected_objects
         view_layer = bpy.context.view_layer
-        seed_objects = [o for o in view_layer.objects if o.select_get(view_layer=view_layer)]
+        seed_objects = selected if selected is not None else [
+            o for o in view_layer.objects if o.select_get(view_layer=view_layer)]
         if not seed_objects:
             return list(bpy.context.scene.objects)
 
@@ -2335,8 +2354,9 @@ def export_blender_to_citygml3(
     # Approach:
     # - Export top-level parent features (EMPTYs) first.
     # - Export their child parts inline via buildingPart/bridgePart/tunnelPart.
-    # - Mark inline-exported children with _inline_exported to avoid duplicates.
+    # - Remember inline-exported children in _inline_exported to avoid duplicates.
     # ============================================================================
+    _inline_exported: set = set()
 
     # Mapping für die spätere Inline-Einbettung von Storey-Features
     # storey_gml_id → building feature Element
@@ -2502,7 +2522,7 @@ def export_blender_to_citygml3(
                 continue
             if child.type not in ("EMPTY", "MESH"):
                 continue
-            if child.get("_inline_exported"):
+            if child in _inline_exported:
                 continue
             c_ns, c_local = _feature_tag(child)
             if (c_ns, c_local) != (child_ns, child_local):
@@ -2517,17 +2537,14 @@ def export_blender_to_citygml3(
                 continue
 
             # mark as inline-exported to prevent later cityObjectMember export
-            try:
-                child["_inline_exported"] = True
-            except Exception:
-                mat = face_override.get("mat") if face_override else None
+            _inline_exported.add(child)
 
             # recurse (parts can contain parts)
             _export_parts_recursive(child, child_feat_el)
 
     # Export top-level part-parents first (and inline their parts)
     for obj in empty_objs:
-        if obj.get("_inline_exported"):
+        if obj in _inline_exported:
             continue
         feat_ln = obj.get("cgml3_feature")
         if not feat_ln:
@@ -2574,14 +2591,11 @@ def export_blender_to_citygml3(
         _register_inline_relation_children(obj, parent_feature, ns_key, local_name)
 
         _export_parts_recursive(obj, parent_feature)
-        try:
-            obj["_inline_exported"] = True
-        except Exception:
-            pass
+        _inline_exported.add(obj)
 
     # Refresh lists after inline export marking
-    empty_objs = [o for o in empty_objs if not o.get("_inline_exported")]
-    objs = [o for o in objs if not o.get("_inline_exported")]
+    empty_objs = [o for o in empty_objs if o not in _inline_exported]
+    objs = [o for o in objs if o not in _inline_exported]
 
     # Ensure outer_shell meshes and flat Building/BuildingPart meshes are
     # processed before their sibling parts/installations, so that the
@@ -2937,7 +2951,7 @@ def export_blender_to_citygml3(
     # Export Empty objects as Point geometries or special features (CityObjectGroup)
     for obj in empty_objs:
         # Skip if already exported inline (e.g., TrafficSpace children of Section/Intersection)
-        if obj.get("_inline_exported"):
+        if obj in _inline_exported:
             continue
 
         # Skip room EMPTYs of hierarchical buildings or Storeys (exported inline)
@@ -3499,17 +3513,20 @@ def export_blender_to_citygml3(
     used_tex_names_global: set[str] = set()
     image_uri_map_global: dict[str, str] = {}
 
-    # once, not per object: the ids written below make every further call evaluate the whole scene again
-    deps = context.evaluated_depsgraph_get()
     # Window/Door objects by the surface id they name as gml_parent
     _fillings_by_surface = defaultdict(list)
     for obj in bpy.data.objects:
         if (obj.type == "MESH" and obj.get("cgml3_feature") in ("Window", "Door")
                 and isinstance(obj.get("gml_parent"), str) and object_is_viewport_visible(obj, context)):
             _fillings_by_surface[obj["gml_parent"]].append(obj)
-    for obj in each_building(objs, "Exporting"):
+    n_buildings, n_done = sum(o.get("cgml3_feature") == "Building" for o in objs), 0
+    for n_obj, obj in enumerate(objs):
+        yield (background_job.progress(n_done, n_buildings, "buildings") if n_buildings
+               else background_job.progress(n_obj, len(objs), "objects"))
+        n_done += obj.get("cgml3_feature") == "Building"
+        merged_mats = None
         # Skip if already exported inline (e.g., TrafficSpace children of Section/Intersection)
-        if obj.get("_inline_exported"):
+        if obj in _inline_exported:
             continue
 
         # Skip room-related children of hierarchical buildings or Storeys (exported inline)
@@ -3539,8 +3556,10 @@ def export_blender_to_citygml3(
         descendant_feature_poly_ids = set()
         
         com = add_cityobject_member(root)
+        deps = context.evaluated_depsgraph_get()   # not kept across a yield: a redraw may replace it
         obj_eval = obj.evaluated_get(deps)
         mesh = obj_eval.to_mesh(preserve_all_data_layers=True, depsgraph=deps)
+        flatten_synthetic_opening(obj, mesh)
 
         # Ticket 07 (docs/agent/semantic-hierarchy): a Building/BuildingPart
         # exploded into semantic surface/opening child objects (ticket 06)
@@ -3940,20 +3959,7 @@ def export_blender_to_citygml3(
             _assert_no_semantic_hierarchy_mixed_state(obj, bool(_semantic_children))
             if _semantic_children:
                 _assert_ring_opening_sync(obj)
-                # obj_eval itself is untouched (still cleared by this loop's
-                # existing to_mesh_clear() calls below) - mesh, the local
-                # variable, now points at the merged, unlinked datablock.
-                mesh = _merge_semantic_hierarchy_mesh(obj, mesh, deps)
-                _semantic_hierarchy_temp_meshes.append(mesh)
-                # Several writers below read materials via obj.material_slots
-                # (which mirrors obj.data.materials), not mesh.materials - so
-                # a poly.material_index into the merged mesh's material list
-                # must also resolve correctly through obj.material_slots.
-                # Point obj.data at the merged mesh for this iteration; restored
-                # once every object has been exported (see the cleanup pass
-                # after the main object loop).
-                _semantic_hierarchy_restore_data.append((obj, obj.data))
-                obj.data = mesh
+                merged_mats = _merge_semantic_hierarchy_mesh(obj, mesh, deps)   # into ``mesh``
 
         # Check if mesh has vertices but no polygons (MultiPoint geometry)
         if mesh and len(mesh.vertices) > 0 and not mesh.polygons:
@@ -4602,7 +4608,7 @@ def export_blender_to_citygml3(
 
         face_overrides = {}
         if effective_autofill_new_surfaces:
-            face_overrides = prepare_new_face_export_overrides(obj, obj_eval, mesh, pairs)
+            face_overrides = prepare_new_face_export_overrides(obj, obj_eval, mesh, pairs, materials=merged_mats)
 
         preferred_face_index_by_identity: Dict[tuple[str, str], tuple[int, int]] = {}
         for fidx_pre, poly_pre in enumerate(mesh.polygons):
@@ -4611,7 +4617,7 @@ def export_blender_to_citygml3(
                 mi_pre = poly_pre.material_index
                 mat_pre = face_override_pre.get("mat") if face_override_pre else None
                 if mat_pre is None:
-                    mat_pre = obj.material_slots[mi_pre].material if 0 <= mi_pre < len(obj.material_slots) else None
+                    mat_pre = _slot_material(obj, mi_pre)
             except Exception:
                 mat_pre = face_override_pre.get("mat") if face_override_pre else None
             poly_gid_pre, ring_id_pre = _explicit_face_identity(poly_pre, mat_pre)
@@ -4680,7 +4686,7 @@ def export_blender_to_citygml3(
                 mi = poly.material_index
                 mat = face_override.get("mat") if face_override else None
                 if mat is None:
-                    mat = obj.material_slots[mi].material if 0 <= mi < len(obj.material_slots) else None
+                    mat = _slot_material(obj, mi)
                 if mat and not (face_override and face_override.get("surface_type")):
                     # Unterstütze die importierten Varianten: 'SurfaceTyp', 'surface_type' und 'Typ'
                     v = mat.get("SurfaceTyp") or mat.get("surface_type") or mat.get("Typ")
@@ -4991,7 +4997,7 @@ def export_blender_to_citygml3(
                 inner_override = face_overrides.get(iid)
                 mat_i = inner_override.get("mat") if inner_override else None
                 if mat_i is None:
-                    mat_i = obj.data.materials[mesh.polygons[iid].material_index] if obj and obj.data else None
+                    mat_i = _slot_material(obj, mesh.polygons[iid].material_index)
                 rid_inner = ""
                 try:
                     if mat_i:
@@ -5065,7 +5071,7 @@ def export_blender_to_citygml3(
                         d = None
                         if obj is not None:
                             d = obj.get("cgml3_uv_start_by_ring", None)
-                        if d is None and obj is not None and getattr(obj, "data", None) is not None:
+                        if d is None and merged_mats is None and obj is not None and getattr(obj, "data", None) is not None:
                             d = obj.data.get("cgml3_uv_start_by_ring", None)
                         if d is not None and rid_this:
                             start_uv = d.get(rid_this, None)
@@ -5120,7 +5126,7 @@ def export_blender_to_citygml3(
                     inner_override = face_overrides.get(iid)
                     mat_i = inner_override.get("mat") if inner_override else None
                     if mat_i is None:
-                        mat_i = obj.data.materials[mesh.polygons[iid].material_index] if obj and obj.data else None
+                        mat_i = _slot_material(obj, mesh.polygons[iid].material_index)
                     skip_inner_texture_export = bool(inner_override and inner_override.get("skip_texture_export"))
                     img_path_int = None if skip_inner_texture_export else _first_image_path_from_export_material(
                         obj, mesh.polygons[iid].material_index, mat_i
@@ -5142,7 +5148,7 @@ def export_blender_to_citygml3(
                                 d = None
                                 if obj is not None:
                                     d = obj.get("cgml3_uv_start_by_ring", None)
-                                if d is None and obj is not None and getattr(obj, "data", None) is not None:
+                                if d is None and merged_mats is None and obj is not None and getattr(obj, "data", None) is not None:
                                     d = obj.data.get("cgml3_uv_start_by_ring", None)
                                 if d is not None and rid_this_i:
                                     start_uv_i = d.get(rid_this_i, None)
@@ -6191,8 +6197,8 @@ def export_blender_to_citygml3(
             """
             try:
                 lods = set()
-                for slot in getattr(mesh_obj, "material_slots", []) or []:
-                    mat = getattr(slot, "material", None)
+                for mat in merged_mats if merged_mats is not None else [
+                        s.material for s in getattr(mesh_obj, "material_slots", []) or []]:
                     if not mat:
                         continue
                     v = mat.get("lod", None)
@@ -8190,236 +8196,230 @@ def export_blender_to_citygml3(
 
         # Mark hierarchical parent EMPTY as inline-exported to prevent duplicate export
         if _hier_parent:
-            try:
-                _hier_parent["_inline_exported"] = True
-            except Exception:
-                pass
+            _inline_exported.add(_hier_parent)
 
         obj_eval.to_mesh_clear()
         all_bbox_coords.extend(bbox_coords_abs)
 
-    # Ticket 07 (docs/agent/semantic-hierarchy): restore every Building/
-    # BuildingPart's own mesh datablock, then free the merged-mesh
-    # datablocks built for semantic-objects-model Buildings/BuildingParts.
-    for _restore_obj, _restore_data in _semantic_hierarchy_restore_data:
+    yield (background_job.progress(n_buildings, n_buildings, "buildings") if n_buildings
+           else background_job.progress(len(objs), len(objs), "objects"))
+    props = getattr(getattr(context, "scene", None), "cgml3", None)
+    snap_corners = getattr(props, "snap_shell_vertices", True) if props is not None else False
+    if check_rules is None:
+        check_rules = bool(getattr(props, "xsd_validate", False))
+
+    def _finish():   # in a worker thread: no bpy
+        # ── Post-Processing: Storey-Features inline unter ihr parent Building verschieben ──
+        if _storey_to_building_el:
+            _bldg_storey_tag = Q("bldg", "Storey")
+            # Alle cityObjectMember-Kindelemente durchsuchen
+            for com_el in list(root):
+                com_tag = getattr(com_el, "tag", "") or ""
+                if not com_tag.endswith("cityObjectMember") and com_tag != "cityObjectMember":
+                    continue
+                # Schaue, ob das erste Kind ein bldg:Storey ist
+                for child_el in list(com_el):
+                    child_tag = getattr(child_el, "tag", "") or ""
+                    if child_tag != _bldg_storey_tag:
+                        continue
+                    # gml:id auslesen
+                    storey_gml_id = child_el.get(GML_ID) or child_el.get(f"{{{NS['gml']}}}id") or ""
+                    if storey_gml_id not in _storey_to_building_el:
+                        continue
+                    building_el = _storey_to_building_el[storey_gml_id]
+                    # bldg:Storey aus cityObjectMember entfernen und in Building einbetten
+                    com_el.remove(child_el)
+                    sub_el = SubElement(building_el, Q("bldg", "buildingSubdivision"))
+                    sub_el.append(child_el)
+                    # Leeren cityObjectMember entfernen
+                    if len(com_el) == 0:
+                        root.remove(com_el)
+                    break
+
+        # ── Post-Processing: BuildingPart-Features inline unter ihr parent Building verschieben ──
+        if _part_to_building_el:
+            _bldg_part_tag = Q("bldg", "BuildingPart")
+            for com_el in list(root):
+                com_tag = getattr(com_el, "tag", "") or ""
+                if not com_tag.endswith("cityObjectMember") and com_tag != "cityObjectMember":
+                    continue
+                for child_el in list(com_el):
+                    child_tag = getattr(child_el, "tag", "") or ""
+                    if child_tag != _bldg_part_tag:
+                        continue
+                    part_gml_id = child_el.get(GML_ID) or child_el.get(f"{{{NS['gml']}}}id") or ""
+                    if part_gml_id not in _part_to_building_el:
+                        continue
+                    building_el = _part_to_building_el[part_gml_id]
+                    # bldg:BuildingPart aus cityObjectMember entfernen und in Building einbetten
+                    com_el.remove(child_el)
+                    rel_el = SubElement(building_el, Q("bldg", "buildingPart"))
+                    rel_el.append(child_el)
+                    # Leeren cityObjectMember entfernen
+                    if len(com_el) == 0:
+                        root.remove(com_el)
+                    break
+
+        # ── Post-Processing: BuildingInstallation-Features inline unter ihr parent Building verschieben ──
+        if _inst_to_building_el:
+            _bldg_inst_tag = Q("bldg", "BuildingInstallation")
+            for com_el in list(root):
+                com_tag = getattr(com_el, "tag", "") or ""
+                if not com_tag.endswith("cityObjectMember") and com_tag != "cityObjectMember":
+                    continue
+                for child_el in list(com_el):
+                    child_tag = getattr(child_el, "tag", "") or ""
+                    if child_tag != _bldg_inst_tag:
+                        continue
+                    inst_gml_id = child_el.get(GML_ID) or child_el.get(f"{{{NS['gml']}}}id") or ""
+                    if inst_gml_id not in _inst_to_building_el:
+                        continue
+                    building_el = _inst_to_building_el[inst_gml_id]
+                    # bldg:BuildingInstallation aus cityObjectMember entfernen und in Building einbetten
+                    com_el.remove(child_el)
+                    rel_el = SubElement(building_el, Q("bldg", "buildingInstallation"))
+                    rel_el.append(child_el)
+                    # Leeren cityObjectMember entfernen
+                    if len(com_el) == 0:
+                        root.remove(com_el)
+                    break
+
+        # ── Post-Processing: XSD-konforme Kindelement-Reihenfolge ──
+        if _inline_relation_to_parent_el:
+            def _tag_ns_local(el):
+                tag = getattr(el, "tag", "") or ""
+                if "}" not in tag:
+                    return "", tag
+                uri, local = tag[1:].split("}", 1)
+                for key, ns_uri in NS.items():
+                    if ns_uri == uri:
+                        return key, local
+                return "", local
+
+            for com_el in list(root):
+                com_tag = getattr(com_el, "tag", "") or ""
+                if not com_tag.endswith("cityObjectMember") and com_tag != "cityObjectMember":
+                    continue
+                for child_el in list(com_el):
+                    child_ns, child_local = _tag_ns_local(child_el)
+                    child_gml_id = child_el.get(GML_ID) or child_el.get(f"{{{NS['gml']}}}id") or ""
+                    rel_target = _inline_relation_to_parent_el.get((child_gml_id, child_ns, child_local))
+                    if rel_target is None:
+                        continue
+                    parent_el, rel_ns, rel_name = rel_target
+                    com_el.remove(child_el)
+                    rel_el = SubElement(parent_el, Q(rel_ns, rel_name))
+                    space_local = _TRAN_AREA_SPACE.get(child_local) if child_ns == "tran" else None
+                    if space_local:
+                        # a 3.0 TrafficArea is the boundary of a TrafficSpace (granularity is mandatory)
+                        space_el = SubElement(rel_el, Q("tran", space_local))
+                        space_el.set(f"{{{NS['gml']}}}id", f"{child_gml_id}_space")
+                        SubElement(space_el, _C("boundary")).append(child_el)
+                        SubElement(space_el, Q("tran", "granularity")).text = "lane"
+                    else:
+                        rel_el.append(child_el)
+                    if len(com_el) == 0:
+                        root.remove(com_el)
+                    break
+
+        _FEATURE_TAGS_BUILDING = {
+            Q("bldg", "Building"), Q("bldg", "BuildingPart"),
+            Q("bldg", "Storey"), Q("bldg", "BuildingInstallation"),
+        }
+        _FEATURE_TAGS_BRIDGE_TUNNEL = {
+            Q("brid", "Bridge"), Q("brid", "BridgePart"),
+            Q("brid", "BridgeInstallation"), Q("brid", "BridgeFurniture"),
+            Q("tun", "Tunnel"), Q("tun", "TunnelPart"),
+            Q("tun", "TunnelInstallation"), Q("tun", "TunnelFurniture"),
+            Q("tun", "HollowSpace"),
+        }
+        _FEATURE_TAGS_ROOM = {Q("bldg", "BuildingRoom")}
+        _FEATURE_TAGS_TRAN_SPACE = {Q("tran", t) for t in _TRAN_SPACE_TYPES}
+        _ALL_FEATURE_TAGS = _FEATURE_TAGS_BUILDING | _FEATURE_TAGS_BRIDGE_TUNNEL | _FEATURE_TAGS_ROOM
+        for el in root.iter():
+            el_tag = getattr(el, "tag", "") or ""
+            if el_tag in _FEATURE_TAGS_BUILDING or el_tag in _FEATURE_TAGS_BRIDGE_TUNNEL or el_tag in _FEATURE_TAGS_TRAN_SPACE:
+                _reorder_feature_children(el, is_room=False)
+            elif el_tag in _FEATURE_TAGS_ROOM:
+                _reorder_feature_children(el, is_room=True)
+
+        # appearanceMember am CityModel-Ende zusammenfassen
+        # CityGML 3: core namespace is default, so the element is usually unprefixed.
+        app_members = [child for child in list(root) if getattr(child, "tag", None) == "appearanceMember"]
+        if app_members:
+            for am in app_members:
+                root.remove(am)
+            for am in app_members:
+                root.append(am)
+    
+        if all_bbox_coords:
+            add_bounded_by(root, all_bbox_coords, _epsg_num)
+
+
+        out_dir = os.path.dirname(os.path.abspath(filepath))
+        os.makedirs(os.path.join(out_dir, "appearance"), exist_ok=True)
+    
+        # CM-013: coincident corners are written from different float32 transforms; make them identical (0.1 mm)
         try:
-            _restore_obj.data = _restore_data
+            if snap_corners:
+                from ...shared.coord_snap import snap_tree
+                _snap = snap_tree(root)
+                if _snap["moved"]:
+                    print(f"[CityGML] merged {_snap['moved']} of {_snap['points']} coincident corner(s) (0.1 mm)")
+        except Exception as e:  # a snapping problem must never lose the export
+            print(f"[CityGML] corner merge skipped: {e}")
+
+        # Semantische Validierung (optional, bei aktiviertem Debug-Modus)
+        validation_warnings = []
+        try:
+            if check_rules:
+                from .helpers import validate_semantic_rules
+                validate_semantic_rules(root, validation_warnings)
+                if validation_warnings:
+                    print("[CityGML3] Semantische Validierungs-Warnungen:")
+                    for warn in validation_warnings:
+                        print(f"  - {warn}")
+        except Exception as e:
+            print(f"[CityGML3] Semantische Validierung fehlgeschlagen: {e}")
+    
+        from .helpers import pretty_xml
+        # Write pretty-printed XML with explicit declaration matching import__v3.gml
+        # (ElementTree's xml_declaration does not support standalone="yes").
+        xml = pretty_xml(root)
+        if not xml.lstrip().startswith("<?xml"):
+            xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + xml
+        else:
+            # Normalize declaration line
+            xml = re.sub(
+                r'^<\\?xml[^>]*\\?>',
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+                xml,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write(xml)
+
+        # Debug: count how many features made it into the final document with implicit reps
+        try:
+            if export_debug:
+                count_feats = 0
+                count_impl = 0
+                for el in root.iter():
+                    tag = getattr(el, "tag", None)
+                    if not isinstance(tag, str):
+                        continue
+                    if _ln(tag) in ("CityFurniture", "SolitaryVegetationObject", "PlantCover"):
+                        count_feats += 1
+                    # CityGML 3 implicit representation tags are in the core namespace.
+                    # Depending on how ElementTree serializes them, they can show up as
+                    #   - prefixed:    {core-ns}lod2ImplicitRepresentation
+                    #   - unprefixed:  lod2ImplicitRepresentation (default-ns)
+                    # This check is localname-based, so just match the local part.
+                    if _ln(tag).startswith("lod") and _ln(tag).endswith("ImplicitRepresentation"):
+                        count_impl += 1
+                _dbg(f"final_doc feature_count={count_feats} implicit_rep_count={count_impl}")
         except Exception:
             pass
-    # one call: every single removal scans the whole file for users
-    bpy.data.batch_remove(_semantic_hierarchy_temp_meshes)
 
-    # ── Post-Processing: Storey-Features inline unter ihr parent Building verschieben ──
-    if _storey_to_building_el:
-        _bldg_storey_tag = Q("bldg", "Storey")
-        # Alle cityObjectMember-Kindelemente durchsuchen
-        for com_el in list(root):
-            com_tag = getattr(com_el, "tag", "") or ""
-            if not com_tag.endswith("cityObjectMember") and com_tag != "cityObjectMember":
-                continue
-            # Schaue, ob das erste Kind ein bldg:Storey ist
-            for child_el in list(com_el):
-                child_tag = getattr(child_el, "tag", "") or ""
-                if child_tag != _bldg_storey_tag:
-                    continue
-                # gml:id auslesen
-                storey_gml_id = child_el.get(GML_ID) or child_el.get(f"{{{NS['gml']}}}id") or ""
-                if storey_gml_id not in _storey_to_building_el:
-                    continue
-                building_el = _storey_to_building_el[storey_gml_id]
-                # bldg:Storey aus cityObjectMember entfernen und in Building einbetten
-                com_el.remove(child_el)
-                sub_el = SubElement(building_el, Q("bldg", "buildingSubdivision"))
-                sub_el.append(child_el)
-                # Leeren cityObjectMember entfernen
-                if len(com_el) == 0:
-                    root.remove(com_el)
-                break
-
-    # ── Post-Processing: BuildingPart-Features inline unter ihr parent Building verschieben ──
-    if _part_to_building_el:
-        _bldg_part_tag = Q("bldg", "BuildingPart")
-        for com_el in list(root):
-            com_tag = getattr(com_el, "tag", "") or ""
-            if not com_tag.endswith("cityObjectMember") and com_tag != "cityObjectMember":
-                continue
-            for child_el in list(com_el):
-                child_tag = getattr(child_el, "tag", "") or ""
-                if child_tag != _bldg_part_tag:
-                    continue
-                part_gml_id = child_el.get(GML_ID) or child_el.get(f"{{{NS['gml']}}}id") or ""
-                if part_gml_id not in _part_to_building_el:
-                    continue
-                building_el = _part_to_building_el[part_gml_id]
-                # bldg:BuildingPart aus cityObjectMember entfernen und in Building einbetten
-                com_el.remove(child_el)
-                rel_el = SubElement(building_el, Q("bldg", "buildingPart"))
-                rel_el.append(child_el)
-                # Leeren cityObjectMember entfernen
-                if len(com_el) == 0:
-                    root.remove(com_el)
-                break
-
-    # ── Post-Processing: BuildingInstallation-Features inline unter ihr parent Building verschieben ──
-    if _inst_to_building_el:
-        _bldg_inst_tag = Q("bldg", "BuildingInstallation")
-        for com_el in list(root):
-            com_tag = getattr(com_el, "tag", "") or ""
-            if not com_tag.endswith("cityObjectMember") and com_tag != "cityObjectMember":
-                continue
-            for child_el in list(com_el):
-                child_tag = getattr(child_el, "tag", "") or ""
-                if child_tag != _bldg_inst_tag:
-                    continue
-                inst_gml_id = child_el.get(GML_ID) or child_el.get(f"{{{NS['gml']}}}id") or ""
-                if inst_gml_id not in _inst_to_building_el:
-                    continue
-                building_el = _inst_to_building_el[inst_gml_id]
-                # bldg:BuildingInstallation aus cityObjectMember entfernen und in Building einbetten
-                com_el.remove(child_el)
-                rel_el = SubElement(building_el, Q("bldg", "buildingInstallation"))
-                rel_el.append(child_el)
-                # Leeren cityObjectMember entfernen
-                if len(com_el) == 0:
-                    root.remove(com_el)
-                break
-
-    # ── Post-Processing: XSD-konforme Kindelement-Reihenfolge ──
-    if _inline_relation_to_parent_el:
-        def _tag_ns_local(el):
-            tag = getattr(el, "tag", "") or ""
-            if "}" not in tag:
-                return "", tag
-            uri, local = tag[1:].split("}", 1)
-            for key, ns_uri in NS.items():
-                if ns_uri == uri:
-                    return key, local
-            return "", local
-
-        for com_el in list(root):
-            com_tag = getattr(com_el, "tag", "") or ""
-            if not com_tag.endswith("cityObjectMember") and com_tag != "cityObjectMember":
-                continue
-            for child_el in list(com_el):
-                child_ns, child_local = _tag_ns_local(child_el)
-                child_gml_id = child_el.get(GML_ID) or child_el.get(f"{{{NS['gml']}}}id") or ""
-                rel_target = _inline_relation_to_parent_el.get((child_gml_id, child_ns, child_local))
-                if rel_target is None:
-                    continue
-                parent_el, rel_ns, rel_name = rel_target
-                com_el.remove(child_el)
-                rel_el = SubElement(parent_el, Q(rel_ns, rel_name))
-                space_local = _TRAN_AREA_SPACE.get(child_local) if child_ns == "tran" else None
-                if space_local:
-                    # a 3.0 TrafficArea is the boundary of a TrafficSpace (granularity is mandatory)
-                    space_el = SubElement(rel_el, Q("tran", space_local))
-                    space_el.set(f"{{{NS['gml']}}}id", f"{child_gml_id}_space")
-                    SubElement(space_el, _C("boundary")).append(child_el)
-                    SubElement(space_el, Q("tran", "granularity")).text = "lane"
-                else:
-                    rel_el.append(child_el)
-                if len(com_el) == 0:
-                    root.remove(com_el)
-                break
-
-    _FEATURE_TAGS_BUILDING = {
-        Q("bldg", "Building"), Q("bldg", "BuildingPart"),
-        Q("bldg", "Storey"), Q("bldg", "BuildingInstallation"),
-    }
-    _FEATURE_TAGS_BRIDGE_TUNNEL = {
-        Q("brid", "Bridge"), Q("brid", "BridgePart"),
-        Q("brid", "BridgeInstallation"), Q("brid", "BridgeFurniture"),
-        Q("tun", "Tunnel"), Q("tun", "TunnelPart"),
-        Q("tun", "TunnelInstallation"), Q("tun", "TunnelFurniture"),
-        Q("tun", "HollowSpace"),
-    }
-    _FEATURE_TAGS_ROOM = {Q("bldg", "BuildingRoom")}
-    _FEATURE_TAGS_TRAN_SPACE = {Q("tran", t) for t in _TRAN_SPACE_TYPES}
-    _ALL_FEATURE_TAGS = _FEATURE_TAGS_BUILDING | _FEATURE_TAGS_BRIDGE_TUNNEL | _FEATURE_TAGS_ROOM
-    for el in root.iter():
-        el_tag = getattr(el, "tag", "") or ""
-        if el_tag in _FEATURE_TAGS_BUILDING or el_tag in _FEATURE_TAGS_BRIDGE_TUNNEL or el_tag in _FEATURE_TAGS_TRAN_SPACE:
-            _reorder_feature_children(el, is_room=False)
-        elif el_tag in _FEATURE_TAGS_ROOM:
-            _reorder_feature_children(el, is_room=True)
-
-    # appearanceMember am CityModel-Ende zusammenfassen
-    # CityGML 3: core namespace is default, so the element is usually unprefixed.
-    app_members = [child for child in list(root) if getattr(child, "tag", None) == "appearanceMember"]
-    if app_members:
-        for am in app_members:
-            root.remove(am)
-        for am in app_members:
-            root.append(am)
-    
-    if all_bbox_coords:
-        add_bounded_by(root, all_bbox_coords, _epsg_num)
-
-
-    out_dir = os.path.dirname(os.path.abspath(filepath))
-    os.makedirs(os.path.join(out_dir, "appearance"), exist_ok=True)
-    
-    # CM-013: coincident corners are written from different float32 transforms; make them identical (0.1 mm)
-    try:
-        _sc = getattr(context, "scene", None)
-        if _sc is not None and hasattr(_sc, "cgml3") and getattr(_sc.cgml3, "snap_shell_vertices", True):
-            from ...shared.coord_snap import snap_tree
-            _snap = snap_tree(root)
-            if _snap["moved"]:
-                print(f"[CityGML] merged {_snap['moved']} of {_snap['points']} coincident corner(s) (0.1 mm)")
-    except Exception as e:  # a snapping problem must never lose the export
-        print(f"[CityGML] corner merge skipped: {e}")
-
-    # Semantische Validierung (optional, bei aktiviertem Debug-Modus)
-    validation_warnings = []
-    try:
-        scene = getattr(context, "scene", None)
-        if scene and hasattr(scene, "cgml3") and getattr(scene.cgml3, "xsd_validate", False):
-            from .helpers import validate_semantic_rules
-            validate_semantic_rules(root, validation_warnings)
-            if validation_warnings:
-                print("[CityGML3] Semantische Validierungs-Warnungen:")
-                for warn in validation_warnings:
-                    print(f"  - {warn}")
-    except Exception as e:
-        print(f"[CityGML3] Semantische Validierung fehlgeschlagen: {e}")
-    
-    from .helpers import pretty_xml
-    # Write pretty-printed XML with explicit declaration matching import__v3.gml
-    # (ElementTree's xml_declaration does not support standalone="yes").
-    xml = pretty_xml(root)
-    if not xml.lstrip().startswith("<?xml"):
-        xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + xml
-    else:
-        # Normalize declaration line
-        xml = re.sub(
-            r'^<\\?xml[^>]*\\?>',
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
-            xml,
-            count=1,
-            flags=re.IGNORECASE,
-        )
-    with open(filepath, "w", encoding="utf-8") as f:
-        f.write(xml)
-
-    # Debug: count how many features made it into the final document with implicit reps
-    try:
-        if export_debug:
-            count_feats = 0
-            count_impl = 0
-            for el in root.iter():
-                tag = getattr(el, "tag", None)
-                if not isinstance(tag, str):
-                    continue
-                if _ln(tag) in ("CityFurniture", "SolitaryVegetationObject", "PlantCover"):
-                    count_feats += 1
-                # CityGML 3 implicit representation tags are in the core namespace.
-                # Depending on how ElementTree serializes them, they can show up as
-                #   - prefixed:    {core-ns}lod2ImplicitRepresentation
-                #   - unprefixed:  lod2ImplicitRepresentation (default-ns)
-                # This check is localname-based, so just match the local part.
-                if _ln(tag).startswith("lod") and _ln(tag).endswith("ImplicitRepresentation"):
-                    count_impl += 1
-            _dbg(f"final_doc feature_count={count_feats} implicit_rep_count={count_impl}")
-    except Exception:
-        pass
+    yield background_job.in_thread(_finish)

@@ -3,7 +3,6 @@
 # Year: 2026
 # __init__.py
 # Identity, version and dependencies (lxml, pyproj) are declared in blender_manifest.toml.
-import json
 import os
 
 import bpy
@@ -218,60 +217,6 @@ def _export_types(op) -> list[str]:
             types += ["gen:GenericOccupiedSpace", "gen:GenericLogicalSpace", "gen:GenericUnoccupiedSpace",
                       "gen:GenericThematicSurface"]
     return types
-
-
-def _write_scene_gml(op, ctx, out_path: str, target: str = "file") -> dict:
-    """Write ``op.scope`` of the scene to ``out_path`` with the export operator's options (file and DB
-    export). Returns the written/skipped record (also in ``scene["cgml_last_export"]``, B56)."""
-    from .shared import export_scope
-    from .shared.busy import busy
-    with (busy(f"Exporting CityGML {op.citygml_version}"),
-          export_scope.export_selection(ctx.view_layer, ctx.scene, op.scope, op.scope_gml_ids)):
-        skipped = _write_scene_gml_scoped(op, ctx, out_path)
-    rec = export_scope.record_export(ctx.scene, out_path, op.citygml_version, op.scope, target, skipped)
-    print(f"[CityGML] {export_scope.summary(rec)}")
-    return rec
-
-
-def _write_scene_gml_scoped(op, ctx, out_path: str) -> list:
-    """Returns the faces without area the writer left out (``writer_geometry.skip_collapsed``)."""
-    if op.citygml_version == '2.0':
-        from .io_v2 import export_citygml2_from_blender as export_func
-    else:
-        from .io.gml3_writer import export_blender_to_citygml3 as export_func
-    print(f"[CityGML] exporter={export_func.__module__}.{export_func.__name__}")
-    skipped = []
-    kwargs = dict(
-        geometry_skipped=skipped,
-        use_inner_outer_script=op.use_inner_outer_script,
-        autofill_new_surfaces=op.autofill_new_surfaces,
-        split_wall_roof_surfaces=op.split_wall_roof_surfaces,
-        write_lod_solid_refs=op.write_lod_solid_refs,
-        export_types=_export_types(op),
-        export_ptx=ctx.scene.cgml3.export_textures,   # Save tab, off by default
-        export_gtx=ctx.scene.cgml3.export_textures,
-    )
-    if hasattr(op, "unclassified_surface_type"):  # file export only
-        kwargs["unclassified_surface_type"] = op.unclassified_surface_type
-    from .shared.attribute_utils import features_without_function
-    from .shared.facade_placement import flat_synthetic_openings
-    with flat_synthetic_openings(list(ctx.scene.objects)):
-        if op.write_offset_back:
-            export_func(out_path, ctx, op.srs_name, op.feature_type_prop, **kwargs)
-        else:
-            offset = ctx.scene.cgml3_offset
-            old = tuple(offset)
-            try:
-                offset[0] = offset[1] = offset[2] = 0.0
-                export_func(out_path, ctx, op.srs_name, op.feature_type_prop, **kwargs)
-            finally:
-                offset[0], offset[1], offset[2] = old
-    # B47: no fabricated bldg:function; say which buildings went out without one
-    missing = features_without_function(o for o in ctx.scene.objects if o.visible_get())
-    if missing:
-        op.report({'WARNING'}, f"{len(missing)} building(s) without bldg:function (set it on the Attributes card): "
-                               + ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else ""))
-    return skipped
 
 
 # ---------------- Reload UI ----------------
@@ -1414,7 +1359,7 @@ class CGML3_OT_ImportGMLFile(Operator):
         return {'FINISHED'}
 
 # ---------------- Operator: Datei-Export ----------------
-class CGML3_OT_ExportGMLFile(Operator):
+class CGML3_OT_ExportGMLFile(background_job.JobOperator, Operator):
     bl_idname = "cgml3.export_gml_file"
     bl_label = "Export CityGML (File)"
     bl_options = {'REGISTER'}
@@ -1601,8 +1546,6 @@ class CGML3_OT_ExportGMLFile(Operator):
         box.prop(self, "export_relief")
         box.prop(self, "export_generics")
 
-    poll = background_job.poll_idle
-
     def invoke(self, ctx, evt):
         # Set default filename if not already set
         if not self.filepath:
@@ -1631,14 +1574,11 @@ class CGML3_OT_ExportGMLFile(Operator):
         ctx.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
-    def _log_text(self, name_prefix, content):
-        from .shared.export_helpers import log_text_to_blender
-        log_text_to_blender(name_prefix, content)
-
-    def execute(self, ctx):
-        from .shared.lod_helpers import normalize_scene_top_level_lods, LOD_EXPORT_POLICY_NAME
-
-        props = ctx.scene.cgml3
+    def build_job(self, ctx):
+        from .ops import export_gml
+        from .shared.export_scope import no_function_text, summary
+        from .shared.lod_helpers import LOD_EXPORT_POLICY_NAME
+        from .ui import export_result
 
         # Ensure the file extension is .gml
         filepath = self.filepath
@@ -1647,11 +1587,6 @@ class CGML3_OT_ExportGMLFile(Operator):
 
         # IMPORTANT: Convert Blender-relative paths (//) to absolute paths
         filepath = bpy.path.abspath(filepath)
-
-        # Ensure the output directory exists
-        out_dir = os.path.dirname(filepath)
-        if out_dir and not os.path.exists(out_dir):
-            os.makedirs(out_dir, exist_ok=True)
 
         # Ticket 12 (docs/agent/semantic-hierarchy): cross-version export is a
         # deliberate, supported gesture (a v2-imported scene can target v3 on
@@ -1679,12 +1614,6 @@ class CGML3_OT_ExportGMLFile(Operator):
                 f"scene detected as CityGML {_detected_version_now}"
             )
 
-        if self.normalize_mixed_lods:
-            normalization = normalize_scene_top_level_lods(ctx.scene)
-            if normalization["normalized"]:
-                count = len(normalization["normalized"])
-                self.report({'INFO'}, f"Normalized mixed LoDs for {count} top-level object(s) before export")
-
         try:
             if getattr(ctx.scene, "cgml3", None) and ctx.scene.cgml3.export_debug:
                 sample = bpy.context.object
@@ -1709,55 +1638,21 @@ class CGML3_OT_ExportGMLFile(Operator):
         except Exception:
             pass
 
-        # CAC-P3.3: record <-> legacy consistency pre-flight. No-op with the
-        # experimental authoring core off (flag-off export unchanged).
-        from .shared.authoring_core.blender.consistency_view import export_preflight
+        opt, asked = export_gml.options(self), getattr(self, "asked", False)
 
-        from .ui import export_result
-        errors = []
-        if export_preflight(report=lambda _level, text: errors.append(text)):
-            return export_result.failed(self, ctx.scene, filepath, "; ".join(errors), "CityGML Export")
+        def steps(job):
+            with export_gml.told(job, filepath, "CityGML Export", asked):
+                rec = yield from export_gml.file_steps(job, filepath, opt)
+            export_result.done(bpy.context.scene, filepath, asked)
+            # B57 (A2): the XSD says nothing about planarity, closed shells or self-intersections
+            xsd = {"invalid": f"validation FAILED - {rec.get('xsd_problem')}",
+                   "valid": f"XSD valid (CityGML {opt.citygml_version}); geometry not checked"}.get(rec["xsd"])
+            notes = [n for n in (no_function_text(rec), xsd) if n]
+            warn = rec["skipped"] or rec.get("not_citygml") or rec["no_function"] or rec["xsd"] == "invalid"
+            job.result('WARNING' if warn else 'INFO',
+                       "; ".join([f"CityGML Export finished: {filepath}: {summary(rec)}", *notes]))
 
-        try:
-            rec = _write_scene_gml(self, ctx, filepath)
-        except Exception as e:  # noqa: BLE001 - said in the Save tab
-            if not isinstance(e, ValueError):  # ValueError: refused (scope, B56), nothing written
-                traceback.print_exc()
-            return export_result.failed(self, ctx.scene, filepath, str(e) or type(e).__name__, "CityGML Export")
-        export_result.done(self, ctx.scene, filepath)
-
-        # After export: file must exist
-        if not os.path.isfile(filepath):
-            self.report({'ERROR'}, f"Export completed, but file was NOT created: {filepath} (see system console)")
-            return {'CANCELLED'}
-
-        if os.path.getsize(filepath) == 0:
-            self.report({'ERROR'}, f"Export file is empty (0 bytes): {filepath} (see system console)")
-            return {'CANCELLED'}
-
-        # Optional: XSD validation after export (a failure is a warning: the file is written)
-        if props.xsd_validate:
-            from .shared.busy import busy
-            try:
-                with busy("Checking the file against the CityGML schema"):
-                    problem, _warning, xsd_log = _validate_citygml(filepath, True, False)
-            except Exception as e:
-                problem, xsd_log = f"Validation failed: {e}", None
-            print(f"[CityGML {self.citygml_version}] Validation: {problem or xsd_log}")
-            if xsd_log:
-                self._log_text("citygml_xsd_check", xsd_log)
-            if problem:
-                self.report({'WARNING'}, f"Validation FAILED - {problem}")
-            else:
-                # B57 (A2): the XSD says nothing about planarity, closed shells or self-intersections
-                self.report({'INFO'}, f"XSD valid (CityGML {self.citygml_version}); geometry not checked")
-            rec["xsd"] = "invalid" if problem else "valid"
-            ctx.scene["cgml_last_export"] = json.dumps(rec)
-
-        from .shared.export_scope import summary
-        self.report({'WARNING'} if rec["skipped"] or rec.get("not_citygml") else {'INFO'}, summary(rec))
-        self.report({'INFO'}, f"CityGML Export finished: {filepath}")
-        return {'FINISHED'}
+        return background_job.Job(f"Exporting {os.path.basename(filepath)}", steps, undo=False, object_mode=True)
 
 # ---------------- Operator: DB-Import (Export->Datei->lesen) ----------------
 class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
@@ -2426,7 +2321,9 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
     def build_job(self, ctx):
         from .ops.citydb_cli import CityDBTool
         from .shared.export_helpers import log_text_to_blender
-        from .shared.lod_helpers import normalize_scene_top_level_lods, LOD_EXPORT_POLICY_NAME
+        from .ops import export_gml
+        from .shared.export_scope import no_function_text, store_record, summary
+        from .shared.lod_helpers import LOD_EXPORT_POLICY_NAME
 
         # Check the target and the options before spending time on the GML export.
         _db_target_from_scene(self, ctx)
@@ -2535,38 +2432,11 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         print(f"[CityGML] citygml_version={self.citygml_version}")
         print(f"[CityGML] lod_export_policy={LOD_EXPORT_POLICY_NAME}")
 
-        if self.normalize_mixed_lods:
-            normalization = normalize_scene_top_level_lods(ctx.scene)
-            if normalization["normalized"]:
-                count = len(normalization["normalized"])
-                self.report({'INFO'}, f"Normalized mixed LoDs for {count} top-level object(s) before export")
-
-        job = background_job.Job("Exporting to 3DCityDB", lambda job: steps(job), undo=False)
-        gml = os.path.join(job.temp_dir(), "upload.gml")
-        try:
-            rec = _write_scene_gml(self, ctx, gml, target="db")  # bpy: main thread
-        except ValueError as e:  # scope (B56): nothing written
-            job.finish("cancelled", push=False)
-            self.report({'ERROR'}, f"Export to DB cancelled: {e}")
-            return None
-        except Exception:
-            job.finish("cancelled", push=False)
-            raise
-        from .shared.export_scope import summary
-        self.report({'WARNING'} if rec["skipped"] or rec.get("not_citygml") else {'INFO'}, summary(rec))
-        if _pre_delete_from_file:
-            if not rec["written"]:
-                job.finish("cancelled", push=False)
-                msg = ("Pre-delete by GML-ID could not derive any IDs: no feature with a gml:id was written. "
-                       "Please check if the objects have valid gml_id properties.")
-                self._log_text("citydb_delete", msg)
-                self.report({'ERROR'}, msg)
-                return None
-            delete_kw["feature_ids"] = list(rec["written"])
-            print(f"[3DCityDB] Pre-Delete: {len(rec['written'])} IDs = the features written to the upload file")
-
         tool = CityDBTool(_get_citydb_prefs(ctx))
-        xsd, lenient = ctx.scene.cgml3.xsd_validate, ctx.scene.cgml3.xsd_lenient_validation
+        opt, lenient = export_gml.options(self), ctx.scene.cgml3.xsd_lenient_validation
+        xsd = opt.xsd
+        job = background_job.Job("Exporting to 3DCityDB", lambda job: steps(job), undo=False, object_mode=True)
+        gml = os.path.join(job.temp_dir(), "upload.gml")
 
         def progress(line):
             job.set_progress(0, 0, f"citydb-tool: {line[-60:]}")
@@ -2580,14 +2450,32 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
                                              cancelled=None if delete_kw is not None else job.cancelled)
 
         def steps(job):
-            job.set_progress(0, 0, "XSD validation" if xsd else "XML check")
-            problem, warning, xsd_log = yield background_job.in_thread(_validate_citygml, gml, xsd, lenient, free=True)
-            if xsd_log:
-                log_text_to_blender("citygml_xsd_check", xsd_log)
-            if problem:
-                raise background_job.JobFailed(problem)
-            if warning:
-                print(f"[CityGML Export] XSD warning (tolerated): {warning}")
+            with export_gml.new_ids() as ids:
+                export_gml.normalize_lods(job, opt)
+                try:
+                    rec = yield from export_gml.write_gml_steps(job, opt, gml, ids, target="db")
+                except ValueError as exc:  # scope (B56): nothing written
+                    job.result('ERROR', f"Export to DB cancelled: {exc}")
+                    raise background_job.JobFailed(str(exc)) from exc
+                store_record(job.scene(), rec)
+                notes = "; ".join(filter(None, (summary(rec), no_function_text(rec))))
+                if _pre_delete_from_file:
+                    if not rec["written"]:
+                        msg = ("Pre-delete by GML-ID could not derive any IDs: no feature with a gml:id was written. "
+                               "Please check if the objects have valid gml_id properties.")
+                        log_text_to_blender("citydb_delete", msg)
+                        job.result('ERROR', msg)
+                        raise background_job.JobFailed(msg)
+                    delete_kw["feature_ids"] = list(rec["written"])
+                    print(f"[3DCityDB] Pre-Delete: {len(rec['written'])} IDs = the features written to the upload file")
+                job.set_progress(0, 0, "XSD validation" if xsd else "XML check")
+                problem, warning, xsd_log = yield background_job.in_thread(_validate_citygml, gml, xsd, lenient, free=True)
+                if xsd_log:
+                    log_text_to_blender("citygml_xsd_check", xsd_log)
+                if problem:
+                    raise background_job.JobFailed(problem)
+                if warning:
+                    print(f"[CityGML Export] XSD warning (tolerated): {warning}")
             todo = [("citydb-tool: import", write, "citydb_import", "CityGML import to DB failed (see text log).")]
             if delete_kw is not None:
                 # not cancelled half way: the old rows would be gone without the new ones
@@ -2601,9 +2489,10 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
                     job.result('ERROR', _citydb_tool_unsupported_message(log) or failed)
                     raise background_job.JobFailed(job.message)
             if warning:
-                job.result('WARNING', f"Export to DB finished; XSD warning (3DCityDB): {warning[:100]}")
+                job.result('WARNING', f"Export to DB finished; XSD warning (3DCityDB): {warning[:100]}; {notes}")
             else:
-                job.result('INFO', "Export to DB finished")
+                level = 'WARNING' if rec["skipped"] or rec.get("not_citygml") or rec["no_function"] else 'INFO'
+                job.result(level, f"Export to DB finished: {notes}")
 
         return job
 
