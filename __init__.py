@@ -1619,7 +1619,7 @@ class CGML3_OT_ExportGMLFile(background_job.JobOperator, Operator):
                 rec = yield from export_gml.file_steps(job, filepath, opt)
             export_result.done(bpy.context.scene, filepath, asked)
             # B57 (A2): the XSD says nothing about planarity, closed shells or self-intersections
-            xsd = {"invalid": f"validation FAILED - {rec.get('xsd_problem')}",
+            xsd = {"invalid": export_gml.xsd_warning(rec),
                    "valid": f"XSD valid (CityGML {opt.citygml_version}); geometry not checked"}.get(rec["xsd"])
             notes = [n for n in (no_function_text(rec), xsd) if n]
             warn = rec["skipped"] or rec.get("not_citygml") or rec["no_function"] or rec["xsd"] == "invalid"

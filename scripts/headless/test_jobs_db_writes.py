@@ -140,7 +140,7 @@ def main():
     root(a)["bldg:storeysAboveGround"] = 4
     HOOK.clear()
     CALLS.clear()
-    HOOK["reload"] = os.path.join(tempfile.mkdtemp(), "a.gml")
+    HOOK["reload"] = reload = os.path.join(tempfile.mkdtemp(), "a.gml")
     bpy.ops.cgml3.export_gml_file(filepath=HOOK["reload"], citygml_version='3.0', srs_name="EPSG:25832")
     old = DB[a][0]
     bc._apply_origin(bpy.context, s, (0.0, 0.0, 0.0), "EPSG:25832")
@@ -151,8 +151,26 @@ def main():
                                                        expected_ids="5") and not CALLS, s.message)
     res = bpy.ops.cgml3.db_update_feature(dry_run=False, confirmed=True, expected_ids=str(old))
     r = root(a)
+    check("XSD off: not checked", "validation" not in s.message, s.message)
     check("update writes, and the building is loaded again", res == {'FINISHED'} and CALLS == ["import"] and DB[a] != [old]
           and int(r[bc.DB_FEATURE_ID_PROP]) == DB[a][0] and kinds() == {a: "synced"}, f"{s.message} {kinds()}")
+
+    # --- the XSD option: a warning in the result, not a refusal
+    sc.xsd_validate = True
+    addon = sys.modules[name]
+    real, addon._validate_citygml = addon._validate_citygml, lambda *a: ("not what the schema says", "", "")
+    root(a)["bldg:storeysAboveGround"] = 5
+    bpy.context.view_layer.objects.active = root(a)
+    bpy.ops.cgml3.db_update_feature(dry_run=True)
+    check("dry run with the XSD option warns", s.message.endswith("validation FAILED - not what the schema says"), s.message)
+    job, s = commit()
+    check("commit with the XSD option: written, with the warning", job.state == "done" and job.level == 'WARNING'
+          and "1 updated" in job.message and "validation FAILED - not what the schema says" in job.message, job.message)
+    addon._validate_citygml = real
+    sc.xsd_validate = False
+    HOOK.clear()
+    HOOK["reload"] = reload
+    old = DB[a][0]
 
     # --- the citydb-tool dialogs
     CALLS.clear()

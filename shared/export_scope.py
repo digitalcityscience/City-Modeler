@@ -104,8 +104,20 @@ def top_level_features(scene) -> dict[str, str]:
     return {gid: _feature_name(obj) for gid, obj in top_level_feature_objects(scene).items()}
 
 
+def scope_ids(objs, kinds=()) -> list[str]:
+    """gml:ids of the top-level features ``objs`` belong to (only of the feature types ``kinds``)."""
+    out = set()
+    for obj in objs:
+        top = None
+        while obj is not None:
+            top, obj = obj if _feature_name(obj) else top, obj.parent
+        if top is not None and _gml_id(top) and (not kinds or _feature_name(top) in kinds):
+            out.add(_gml_id(top))
+    return sorted(out)
+
+
 def parse_ids(text) -> list[str]:
-    """GML ids from a list or a comma/semicolon/whitespace separated string."""
+    """What a person or an agent typed: GML ids from a list or a comma/semicolon/whitespace separated string."""
     if isinstance(text, (list, tuple)):
         return [str(s).strip() for s in text if str(s).strip()]
     return [s for s in str(text or "").replace(";", ",").replace(",", " ").split() if s]

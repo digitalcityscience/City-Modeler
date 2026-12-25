@@ -152,6 +152,8 @@ def suggest_improvements(bm, labels):
     
     # Analyse
     total = len(labels)
+    if not total:
+        return suggestions
     
     # Prüfe auf ungewöhnliche Verteilungen
     if type_counts.get("WallSurface", 0) / total > 0.8:

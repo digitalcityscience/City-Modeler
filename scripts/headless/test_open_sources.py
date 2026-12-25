@@ -6,6 +6,7 @@ Usage: bash scripts/headless/run_regression.sh <out> test_open_sources.py
 """
 import os
 import sys
+from importlib import import_module
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "tests"), os.path.join(HERE, "pydeps")]
@@ -73,6 +74,19 @@ def main():
     check("no scene CRS: the load operators read Lon / Lat", p.aoi_mode == 'COORDINATE', p.aoi_mode)
     for kind in ('TILES3D', 'CITYJSON'):
         check(f"no scene CRS: {kind} draws the place search", "cgml3.find_place" in open_tab('ONLINE', kind))
+    geocode = import_module(ui_dump.ADDON + ".shared.geocode")
+    real, geocode.search = geocode.search, lambda place: (9.99, 53.55, place)
+    p.place = "Hamburg"
+    bpy.ops.cgml3.find_place()
+    check("Find Place fills in Lon / Lat", (round(p.lon, 2), round(p.lat, 2)) == (9.99, 53.55), (p.lon, p.lat))
+    geocode.search, p.aoi_mode = real, 'SELECTION'
+    p.place = " "
+    try:
+        bpy.ops.cgml3.find_place()
+        said = ""
+    except RuntimeError as exc:
+        said = str(exc)
+    check("Find Place without a place says why", "place" in said.lower() and p.lon != 0, said)
     world = gr.georef_world(bpy.context.scene)
     world[gr.CRS], world[gr.X_ORIGIN], world[gr.Y_ORIGIN], world[gr.MANUAL_ORIGIN] = "EPSG:25832", 0.0, 0.0, True
     check("with a scene CRS the stored choice counts", p.aoi_mode == 'SELECTION', p.aoi_mode)

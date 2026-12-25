@@ -64,7 +64,8 @@ TABS = ("OPEN", "EDIT", "CHECK", "SAVE")
 BEAT_S = 0.05
 JOB_LIMIT_S = 90          # a background job (index, download) is cancelled after this
 ASKING = {"cgml3.export_gml_file", "cgml3.export_cityjson_file", "cgml3.save_cityjson_source",
-          "cgml3.browse_unload"}   # invoke opens a dialog
+          "cgml3.browse_unload", "cgml.repair_geometry", "cgml.repair_all", "cgml.fix_planarity",
+          "cgml.fix_finding"}   # invoke opens a dialog
 HANG_S = 600              # headless: a single step may block this long, then the stack is dumped and Blender exits
 FREEZE_DUMP_S = 10        # interactive: the stack of a step that blocks this long goes to <out>.stacks.txt
 MAX_CHAOS_BUILDINGS = 12
@@ -710,12 +711,14 @@ def repair_codes():
 def check_repair(c, i=0, code="GE_S_NOT_CLOSED"):
     scope(c, i)
     c.op("cgml.repair_geometry", code=code)
+    yield from c.wait_job()
 
 
 @step("check.fix_planarity", obj_b, any_b)
 def check_fix_planarity(c, i=0):
     scope(c, i)
     c.op("cgml.fix_planarity")
+    yield from c.wait_job()
 
 
 @step("check.show_finding", lambda c: obj_b(c) and bool(addon("ops.validation").last_rows(c.scene)))

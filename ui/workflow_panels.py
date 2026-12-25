@@ -272,9 +272,10 @@ class CGML3_PT_AssignSurface(Panel):
 def _check_scope(context):
     """``(selected buildings, buildings a check or repair works on)``, for drawing."""
     def compute():
-        from ..ops.validation import _building_ids, scope_ids
-        picked = len(_building_ids(context))
-        return picked, picked or len(scope_ids(context))
+        from ..ops.commit_citydb import features_shown
+        from ..ops.validation import BUILDINGS, picked_ids
+        picked = len(picked_ids(context))
+        return picked, picked or sum(kind in BUILDINGS for _gid, kind in features_shown(context).values())
     return scene_fact(context, "check scope", compute)
 
 

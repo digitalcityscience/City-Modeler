@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional
 
 
@@ -28,9 +29,62 @@ def face_material(mesh: Any, poly: Any) -> Any:
 export_child_map = None  # the children_map of the export running now (export_helpers.with_child_map)
 
 
+_maps = None  # inside ``scene_maps``: {name: map}
+
+
+@contextmanager
+def scene_maps():
+    """Inside this block ``children_map``, ``children_of`` and ``agent_api.find_object`` look things up in maps built once.
+    Code in it that adds, removes or reparents objects calls ``hierarchy_changed``."""
+    global _maps
+    outer = _maps
+    _maps = {} if outer is None else outer
+    try:
+        yield
+    finally:
+        _maps = outer
+
+
+def hierarchy_changed() -> None:
+    if _maps is not None:
+        _maps.clear()
+
+
+def scene_map(name: str, build: Callable[[], dict]) -> dict:
+    """``build()``, kept inside ``scene_maps`` until the hierarchy changes."""
+    if _maps is None:
+        return build()
+    if name not in _maps:
+        _maps[name] = build()
+    return _maps[name]
+
+
 def children_map() -> dict:
     """``{parent: [children]}`` of every object in the file, in ``Object.children`` order. ``Object.children``
     walks the whole file on each access: build this once per walk (or scan) instead of reading it per node."""
+    return scene_map("children", _children_map)
+
+
+def children_of(obj: Any):
+    """``obj.children`` through the map of the running export or ``scene_maps``: Blender scans every object of the file
+    per call."""
+    if export_child_map is not None:
+        return export_child_map.get(obj, ())
+    return obj.children if _maps is None else children_map().get(obj, ())
+
+
+def descendants_of(obj: Any):
+    """``obj.children_recursive`` (same order) through ``children_of``."""
+    if export_child_map is None and _maps is None:
+        return obj.children_recursive
+    out = []
+    for child in children_of(obj):
+        out.append(child)
+        out += descendants_of(child)
+    return out
+
+
+def _children_map() -> dict:
     bpy = sys.modules["bpy"]  # no import: background workers load this file too (test_t08_no_bpy)
     out: dict = {}
     for child in bpy.data.objects:

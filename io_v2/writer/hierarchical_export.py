@@ -18,7 +18,8 @@ from typing import List
 import numpy as np
 import bpy
 from uuid import uuid4
-from ...shared.export_helpers import children_of, object_is_viewport_visible
+from ...shared.export_helpers import object_is_viewport_visible
+from ...shared.object_helpers import children_of
 from .helpers import _envelope_elem, _extract_epsg, _read_world_crs
 
 

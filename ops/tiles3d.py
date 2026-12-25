@@ -237,23 +237,26 @@ class CGML3_OT_Tiles3DSearchSource(Operator):
         return {'FINISHED'}
 
 
-class CGML3_OT_FindPlace(Operator):
+class CGML3_OT_FindPlace(background_job.JobOperator, Operator):
     """Find the place name with OpenStreetMap (Nominatim) and set Lon / Lat to it"""
     bl_idname = "cgml3.find_place"
     bl_label = "Find Place"
-    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
+    bl_options = {'REGISTER', 'INTERNAL'}
 
-    def execute(self, context):
+    def build_job(self, context):
         from ..shared import geocode
-        p = props(context)
-        try:
-            lon, lat, name = geocode.search(p.place)
-        except ValueError as exc:
-            self.report({'ERROR'}, str(exc))
-            return {'CANCELLED'}
-        p.lon, p.lat, p.aoi_mode = lon, lat, 'COORDINATE'
-        self.report({'INFO'}, f"{name}: {lat:.6f}, {lon:.6f} ({geocode.ATTRIBUTION})")
-        return {'FINISHED'}
+        place = props(context).place
+
+        def steps(job):
+            try:
+                lon, lat, name = yield background_job.in_thread(geocode.search, place, free=True)
+            except ValueError as exc:
+                raise background_job.JobFailed(str(exc)) from exc
+            job.scene()
+            p = props(bpy.context)
+            p.lon, p.lat, p.aoi_mode = lon, lat, 'COORDINATE'
+            job.result('INFO', f"{name}: {lat:.6f}, {lon:.6f} ({geocode.ATTRIBUTION})")
+        return background_job.Job(f"Finding {place.strip() or 'the place'}", steps)
 
 
 # ------------------------------------------------------------------------ credentials ops

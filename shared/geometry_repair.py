@@ -20,6 +20,8 @@ import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
+from .object_helpers import children_of, descendants_of, hierarchy_changed
+
 DEFAULT_ANGLE_DEG = 1.0
 _KEY_DIGITS = 4
 THIN_FACE_M = 5e-3  # a face this narrow gets no inserted corner: a corner inserted into a needle makes a spike
@@ -137,7 +139,7 @@ def fragment_surfaces(objs, angle_deg=DEFAULT_ANGLE_DEG):
     for obj in unfragmented(objs, angle_deg):
         groups = orientation_groups(obj, angle_deg)
         keep, rest = groups[0], groups[1:]
-        children = [c for c in obj.children]
+        children = list(children_of(obj))
         new_objs = []
         for faces in rest:
             gid = mint_gml_id()
@@ -172,6 +174,7 @@ def fragment_surfaces(objs, angle_deg=DEFAULT_ANGLE_DEG):
                 child.matrix_world = mw
                 relink_opening(child, target)
         done.append((obj, [n for n, _f in new_objs]))
+        hierarchy_changed()
     return done
 
 
@@ -207,7 +210,7 @@ def relink_opening(opening, host) -> bool:
 def stale_openings(root):
     """Window/Door objects under ``root`` whose object or material names a surface other than their parent."""
     out = []
-    for o in root.children_recursive:
+    for o in descendants_of(root):
         if not _is_opening(o) or o.parent is None:
             continue
         gid = str(o.parent.get("gml_id") or "")
@@ -229,7 +232,7 @@ def _ring_index(root):
     """``(holes, outlines)``: ``[(wall object, [world corners], bbox min, bbox max)]`` of every hole ring face and
     every outer polygon of the surfaces under ``root``."""
     holes, outlines = [], []
-    for o in [root, *root.children_recursive]:
+    for o in [root, *descendants_of(root)]:
         if o.type != 'MESH' or _is_opening(o):
             continue
         mw = o.matrix_world
@@ -290,7 +293,7 @@ def rehost_openings(root) -> int:
         for it in items:
             by_wall.setdefault(it[0], ([], []))[0 if kind == "h" else 1].append(it)
     moved = 0
-    for o in [c for c in root.children_recursive if _is_opening(c)]:
+    for o in [c for c in descendants_of(root) if _is_opening(c)]:
         own = by_wall.get(o.parent, ([], []))
         if _hosts(o, *own):  # its own wall holds it: the usual case, checked first
             continue
@@ -303,6 +306,8 @@ def rehost_openings(root) -> int:
         o.matrix_world = keep
         relink_opening(o, host)
         moved += 1
+    if moved:
+        hierarchy_changed()
     return moved
 
 
@@ -484,11 +489,13 @@ def merge_open_corners(objs, tol=MERGE_CORNER_M) -> int:
     return moved
 
 
-def weld_t_junctions(objs, tol=5e-3, passes=5) -> int:
+def weld_t_junctions(objs, tol=5e-3, passes=5, touched=None) -> int:
     """Merge open corners a few mm apart, then insert each T-junction corner into the edge it lies on.
-    Returns how many corners were inserted (merged corners are not counted)."""
+    Returns how many corners were inserted (merged corners are not counted); ``touched``: a set that gets the objects
+    either of the two may have changed."""
     total = 0
-    merge_open_corners(objs)
+    if merge_open_corners(objs) and touched is not None:
+        touched.update(objs)
     for _ in range(passes):
         found = t_junctions(objs, tol)
         if not found:
@@ -519,6 +526,8 @@ def weld_t_junctions(objs, tol=5e-3, passes=5) -> int:
             bm.to_mesh(o.data)
             bm.free()
             o.data.update()
+        if touched is not None:
+            touched.update(by_obj)
     return total
 
 

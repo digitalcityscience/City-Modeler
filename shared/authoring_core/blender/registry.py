@@ -172,10 +172,12 @@ def scene_fact(context, name, compute):
     Changed: a depsgraph update, undo, redo or file load (``REGISTRY.generation``), another scene, another
     number of objects, another last operator. A custom property written by a script sends none of these, so a
     value also ends after 0.5 s (longer when computing it is slow, so a redraw never spends most of its time
-    here). While Blender's own move / rotate / scale runs, which updates the scene per mouse move, it is kept.
+    here), but not while a job runs: beside its worker thread the same computing takes several times as long.
+    While Blender's own move / rotate / scale runs, which updates the scene per mouse move, it is kept.
     Do not return Objects from ``compute``.
     """
     import bpy
+    from ....common import background_job
 
     wm, window = context.window_manager, context.window
     last = wm.operators[-1].as_pointer() if len(wm.operators) else 0
@@ -183,7 +185,7 @@ def scene_fact(context, name, compute):
     now = time.monotonic()
     known = _facts.get(name)
     if known is not None and known[0] == same:
-        if known[1] == REGISTRY.generation and now < known[2]:
+        if known[1] == REGISTRY.generation and (now < known[2] or background_job.running() is not None):
             return known[3]
         if window is not None and any(op.bl_idname.startswith("TRANSFORM_OT_") for op in window.modal_operators):
             return known[3]
@@ -257,8 +259,10 @@ def _cac_registry_on_redo_post(*_args):
     REGISTRY.clear()
 
 
-def _cac_registry_on_depsgraph_update_post(*_args):
-    REGISTRY.mark_dirty()  # R4: never writes, never rebuilds here
+def _cac_registry_on_depsgraph_update_post(_scene=None, depsgraph=None):
+    # Blender also calls this without any change, at each redraw while an export reads the scene
+    if depsgraph is None or len(depsgraph.updates):
+        REGISTRY.mark_dirty()  # R4: never writes, never rebuilds here
 
 
 _HANDLERS = {

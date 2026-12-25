@@ -506,7 +506,8 @@ from ...common import background_job
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
 from ...shared.attribute_utils import set_code_space
 from ...shared.facade_placement import exported_opening_faces, flatten_synthetic_opening
-from ...shared.export_helpers import (children_of, descendants_of, is_export_helper, object_is_viewport_visible,
+from ...shared.object_helpers import children_of, descendants_of
+from ...shared.export_helpers import (is_export_helper, object_is_viewport_visible,
                                       with_child_map)
 from ...shared.export_scope import is_plain_blender_object
 from ...shared.semantic_types import CANONICAL_TYPE_INSTALLATION_CODE, INSTALLATION_FUNCTION_CODESPACE

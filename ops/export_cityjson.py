@@ -374,8 +374,7 @@ class CGML3_OT_SaveCityJSONSource(background_job.JobOperator, Operator):
         if not path:
             self.report({'ERROR'}, "The scene has several CityJSON sources: use the button of the one to save")
             return {'CANCELLED'}
-        if ctx.mode != 'OBJECT':
-            bpy.ops.object.mode_set(mode='OBJECT')
+        background_job.leave_edit_mode()   # the question reads the meshes
         from ..ui import export_result
         self.asked = True
         try:

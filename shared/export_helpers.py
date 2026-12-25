@@ -93,24 +93,6 @@ def object_is_viewport_visible(obj, ctx=None) -> bool:
         return True
 
 
-def children_of(obj):
-    """``obj.children`` for writer code: Blender scans every object of the file per call, a running export looks it
-    up in the map ``with_child_map`` built once (the writers do not add, remove or reparent objects)."""
-    kids = object_helpers.export_child_map
-    return obj.children if kids is None else kids.get(obj, ())
-
-
-def descendants_of(obj):
-    """``obj.children_recursive`` (same order) through ``children_of``."""
-    if object_helpers.export_child_map is None:
-        return obj.children_recursive
-    out = []
-    for child in children_of(obj):
-        out.append(child)
-        out += descendants_of(child)
-    return out
-
-
 def with_child_map(steps_fn):
     """Wrap a writer's step generator: ``children_of`` looks up one map while a step runs (a job does not reparent
     objects), and nothing sees that map between two steps, nor after an error."""

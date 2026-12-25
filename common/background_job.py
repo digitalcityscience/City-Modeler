@@ -86,7 +86,7 @@ class Job:
     """``title`` names it for the user ("Opening S.gml"). The generator tells its result with ``job.result(level,
     text)``, sets ``job.changed`` once something stays in the scene even when it is cancelled, and ``job.then`` to a
     job that follows. ``undo=False``: it changes nothing that Ctrl+Z should bring back. ``object_mode=True``: Edit
-    Mode is left before the first step."""
+    Mode is left before the first step; ``job.back`` is for ``edit_mode_again``."""
 
     def __init__(self, title: str, steps, *, name: str = "", undo: bool = True, object_mode: bool = False):
         self.title, self.steps, self.name = title, steps, name
@@ -96,6 +96,7 @@ class Job:
         self.level, self.message = 'INFO', ""
         self.error: Optional[BaseException] = None
         self.then: Optional[Job] = None
+        self.back = None
         self.stats = {"ticks": 0, "max_tick_s": 0.0, "max_last_s": 0.0, "max_gap_s": 0.0}
         self.progress = progress(0, 0)
         self._scene = bpy.context.scene.session_uid
@@ -183,13 +184,13 @@ class Job:
     def _begin(self):
         # its own state: the add-on's handlers still work, so leaving Edit Mode syncs windows and wall holes as always
         self.state = "starting"
-        if self.object_mode and bpy.context.mode != 'OBJECT':
-            bpy.ops.object.mode_set(mode='OBJECT')
+        if self.object_mode:
+            self.back = leave_edit_mode()
         self._gen = self.steps(self)
         self.state = "running"
 
     def _thread_runs(self) -> bool:
-        return self._task is not None and not self._task.done.is_set()
+        return self._task is not None and self._task.thread is not None and not self._task.done.is_set()
 
     def _waited(self, now) -> float:
         self._cancelled_at = self._cancelled_at or now
@@ -200,6 +201,10 @@ class Job:
         task = self._task
         if task is None:
             out = next(self._gen)
+        elif task.thread is None and not sync:
+            _fast_switch(True)
+            task.start()
+            return False
         else:
             ended = task.done.is_set()  # read before the messages: none can come after it
             try:
@@ -215,19 +220,17 @@ class Job:
             out = self._gen.throw(task.error) if task.error is not None else self._gen.send(task.result)
         if isinstance(out, in_thread):
             self._task, self.free = out, out.free
-            if sync:
-                out.work()
-            else:
-                _fast_switch(True)
-                out.start()
+            if not sync:   # starts in the next tick: a redraw beside a busy worker thread takes ten times as long
+                return False
+            out.work()
         elif isinstance(out, last_step):
             self.last = not self.cancelled()
             self.progress = progress(0, 0, out.text)
         elif isinstance(out, progress):
             self.progress = out
-            if sync and not bpy.app.background:
+            if sync and _stepping == 1 and not bpy.app.background:   # what a step of another job drives stays silent
                 from ..shared import busy
-                busy.progress(out.done or 1, out.total or 1, f"{self.title}: {self.what()}")
+                busy.progress(f"{self.title}: {self.what()}")
         else:
             raise TypeError(f"a job yields progress, in_thread or last_step, not {out!r}")
         return True
@@ -296,9 +299,9 @@ def refusal() -> str:
     return f"{job.title} is still running: wait for it or press Esc" if job is not None and not _stepping else ""
 
 
-def stepping() -> Optional[Job]:
-    """The background job whose step makes this very call."""
-    return _current if _stepping and JobRunner.live is not None else None
+def in_step() -> bool:
+    """A step of a job makes this very call."""
+    return _stepping > 0
 
 
 def in_scene_phase() -> bool:
@@ -325,6 +328,26 @@ def _ended(job: Job) -> None:
     _current = None
     if job.state == "done" and job.then is not None:
         _queue.appendleft(job.then)
+
+
+def leave_edit_mode():
+    """To Object Mode, where the edit mesh is written to the object; what ``edit_mode_again`` needs, or None."""
+    obj = bpy.context.view_layer.objects.active
+    if bpy.context.mode == 'OBJECT':
+        return None
+    back = (obj.name, obj.mode) if obj is not None else None
+    bpy.ops.object.mode_set(mode='OBJECT')
+    return back
+
+
+def edit_mode_again(back) -> None:
+    """B85: back to the mode ``leave_edit_mode`` left, when its object is still the active one."""
+    obj = bpy.context.view_layer.objects.active
+    if back and obj is not None and obj.name == back[0] and bpy.context.mode == 'OBJECT':
+        try:
+            bpy.ops.object.mode_set(mode=back[1])
+        except RuntimeError:
+            pass   # stays in Object Mode
 
 
 def _shown(job: Job):
@@ -390,7 +413,7 @@ def cancel_all() -> None:
         if job is not None and not job.finished:
             task = job._task
             job._cancel.set()
-            if task is not None:
+            if task is not None and task.thread is not None:
                 task.thread.join(1.0)  # it may still write into the job's folder
             job.finish("cancelled", push=False)
             _ended(job)
@@ -522,7 +545,7 @@ class JobRunner(bpy.types.Operator):
             self._budget = min(MAX_BUDGET_S, max(MIN_BUDGET_S, 2 * (now - self._tick_end)))
             self._drawn = False
         job = _next()
-        was_last = job.last
+        before = job.last, job._task
         if job.tick(self._budget):
             _ended(job)
             if job.message:
@@ -531,7 +554,7 @@ class JobRunner(bpy.types.Operator):
                 self.stop()
                 return
         text, now = status_text(), time.perf_counter()
-        if job.last and not was_last:
+        if (job.last, job._task) != before and (job.last or job._task is not None):   # shown before it starts
             self._redraw_at = now + INTERVAL_S / 2
         elif now - self._shown_at < REDRAW_S or (text == self._text and job._thread_runs()):
             self._tick_end = now

@@ -1521,8 +1521,22 @@ def _on_load_post(*_args):
     CGML3_OT_browse_pick.running = False
 
 
+@bpy.app.handlers.persistent
+def _on_undo_redo(*_args):
+    """Loaded or not is what the scene says: an undone Unload brought the buildings back."""
+    for s in _sessions.values():
+        if s.kind == "file":
+            _refresh_loaded(s)
+        else:
+            from . import browse_citydb
+            browse_citydb._refresh_loaded(s)
+
+
 def register():
     global _draw_handle
+    for handlers in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        if _on_undo_redo not in handlers:
+            handlers.append(_on_undo_redo)
     if not bpy.app.background and _draw_handle is None:
         _draw_handle = bpy.types.SpaceView3D.draw_handler_add(_draw_overlay, (), 'WINDOW', 'POST_VIEW')
     if _on_load_post not in bpy.app.handlers.load_post:
@@ -1541,6 +1555,9 @@ def unregister():
         _draw_handle = None
     if _on_load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load_post)
+    for handlers in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        if _on_undo_redo in handlers:
+            handlers.remove(_on_undo_redo)
     CGML3_OT_browse_pick.running = False
     _sessions.clear()
 

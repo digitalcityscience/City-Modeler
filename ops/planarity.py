@@ -9,14 +9,12 @@ user presses it (agent-readiness decision: repair on request)."""
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
 
 import bpy
 from bpy.props import FloatProperty
 from bpy.types import Operator
 
 from ..common import background_job
-from ..shared.busy import busy
 from ..shared.planarity import DEFAULT_TOLERANCE_M, flatten, non_planar_faces
 from ..shared.ring_opening_sync import building_ancestor
 
@@ -31,43 +29,27 @@ def _scope(context):
                   key=lambda o: o.name)
 
 
-@contextmanager
-def in_object_mode(context):
-    """B85: run a check or repair from any mode. The buttons used to be grey in Edit Mode, which is
-    where adding a window or a chimney leaves the user. Object Mode for the run (it writes the edit
-    mesh to the object), then back to the mode on the same object."""
-    obj = context.view_layer.objects.active
-    mode = obj.mode if obj is not None and context.mode != 'OBJECT' else None
-    if mode:
-        bpy.ops.object.mode_set(mode='OBJECT')
-    try:
-        yield
-    finally:
-        active = context.view_layer.objects.active
-        if mode and active is not None and active.name == obj.name and context.mode == 'OBJECT':
-            try:
-                bpy.ops.object.mode_set(mode=mode)
-            except RuntimeError:
-                pass  # stays in Object Mode
-
-
-class _PlanarityBase:
-    bl_options = {'REGISTER', 'UNDO'}
-    poll = background_job.poll_idle
+class _Tolerance:
     tolerance: FloatProperty(name="Tolerance", default=DEFAULT_TOLERANCE_M, min=1e-5, max=1.0,
                              unit='LENGTH', precision=4,
                              description="Largest allowed distance of a vertex from its polygon's plane "
                                          "(CityDoctor default 1 cm)")
 
-    def execute(self, context):
-        with in_object_mode(context), busy(self.bl_label):
-            return self.run(context)
 
-
-class CGML_OT_check_planarity(_PlanarityBase, Operator):
+class CGML_OT_check_planarity(_Tolerance, Operator):
     """Find polygons whose vertices are not in one plane (selected Buildings, else the whole scene)"""
     bl_idname = "cgml.check_planarity"
     bl_label = "Check Planarity"
+    bl_options = {'REGISTER', 'UNDO'}
+    poll = background_job.poll_idle
+
+    def execute(self, context):
+        # B85: from any mode. It reads the object's mesh, which Edit Mode does not write until it is left
+        back = background_job.leave_edit_mode()
+        try:
+            return self.run(context)
+        finally:
+            background_job.edit_mode_again(back)
 
     def run(self, context):
         bad = [(o, non_planar_faces(o, self.tolerance)) for o in _scope(context)]
@@ -92,31 +74,41 @@ class CGML_OT_check_planarity(_PlanarityBase, Operator):
         return {'FINISHED'}
 
 
-class CGML_OT_fix_planarity(_PlanarityBase, Operator):
+class CGML_OT_fix_planarity(_Tolerance, background_job.JobOperator, Operator):
     """Flatten non-planar polygons onto their best-fit plane (selected Buildings, else the whole scene)"""
     bl_idname = "cgml.fix_planarity"
     bl_label = "Fix Planarity"
+    bl_options = {'REGISTER'}
 
     def invoke(self, context, event):
         from .validation import _top_building, ask_first
         objs = [o for o in context.selected_objects or context.scene.objects if o.get("cgml3_feature")]
         return ask_first(self, context, event, len({_top_building(o) or o for o in objs}), self.bl_label, noun="city object")
 
-    def run(self, context):
-        from .validation import check_again, last_checked
-        objs = _scope(context)
-        fixed = sum(1 for o in objs if non_planar_faces(o, self.tolerance))
-        left = flatten(objs, self.tolerance) if fixed else 0
-        if not fixed:
-            self.report({'INFO'}, "Nothing to fix: all polygons planar")
-        elif left:
-            self.report({'WARNING'}, f"Flattened {fixed} object(s); {left} polygon(s) still off-plane "
-                                     f"(shared vertices) - check them by hand")
-        else:
-            self.report({'INFO'}, f"Flattened {fixed} object(s); all polygons planar")
-        if fixed:
-            check_again(context, last_checked(context.scene))
-        return {'FINISHED'}
+    def build_job(self, context):
+        from .validation import _version, check_after, last_checked
+        tolerance, version, checked = self.tolerance, _version(context), last_checked(context.scene)
+
+        def steps(job):
+            objs, fixed = _scope(bpy.context), 0
+            for i, o in enumerate(objs, 1):
+                fixed += bool(non_planar_faces(o, tolerance))
+                yield background_job.progress(i, len(objs), "surfaces")
+            job.undo = bool(fixed)
+            level, text = 'INFO', "Nothing to fix: all polygons planar"
+            if fixed:
+                # all at once: a corner moves with the same corner of its neighbours, also in the next building
+                yield background_job.last_step("flattening")
+                left = flatten(objs, tolerance)
+                level, text = ('WARNING' if left else 'INFO'), f"Flattened {fixed} object(s); " + (
+                    f"{left} polygon(s) still off-plane (shared vertices) - check them by hand" if left
+                    else "all polygons planar")
+            if fixed and checked:
+                job.then = check_after(job, checked, version, level, text)
+            else:
+                background_job.edit_mode_again(job.back)
+                job.result(level, text)
+        return background_job.Job("Repairing geometry", steps, object_mode=True)
 
 
 classes = (CGML_OT_check_planarity, CGML_OT_fix_planarity)

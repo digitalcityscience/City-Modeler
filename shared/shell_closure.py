@@ -24,6 +24,7 @@ import bpy
 from mathutils import Vector
 
 from . import geometry_checks as gc
+from .object_helpers import descendants_of, hierarchy_changed
 
 MIN_AREA_M2 = 2e-6        # the exporter refuses polygons of 1e-6 m2 or less (CM-004); a smaller gap stays open and is reported
 MIN_WIDTH_M = 3e-3       # a loop narrower than this (2 * area / longest edge) is a T-junction gap, not a hole
@@ -229,7 +230,7 @@ def plan_closure(bldg, min_width=MIN_WIDTH_M):
 # ------------------------------------------------------------------ scene objects
 def _template_surface(root):
     from .ring_opening_sync import is_boundary_surface
-    for o in [root, *root.children_recursive]:
+    for o in [root, *descendants_of(root)]:
         if o.type == 'MESH' and is_boundary_surface(o) and str(o.get("cgml3_feature")) in (
                 "WallSurface", "RoofSurface", "GroundSurface"):
             return o
@@ -249,7 +250,7 @@ def check_offset(root, bldg):
     """True when file coordinate = scene coordinate + scene origin for this building (no CRS change, no per-object
     origin): a file point lies within a millimetre of a scene vertex under ``root``."""
     off = _file_offset()
-    objs = [o for o in [root, *root.children_recursive] if o.type == 'MESH' and o.data.vertices]
+    objs = [o for o in [root, *descendants_of(root)] if o.type == 'MESH' and o.data.vertices]
     ring = next((p["exterior"] for s in bldg["surfaces"] for p in s["polygons"] if p["exterior"]), None)
     if not ring or not objs:
         return False
@@ -311,4 +312,5 @@ def add_closure_objects(root, polygons, note="closure of an open shell (shell_cl
         if tpl.parent is not None:  # the corners are scene coordinates already: a moved parent must not shift them
             obj.matrix_parent_inverse = tpl.parent.matrix_world.inverted()
         made.append(obj)
+    hierarchy_changed()
     return made

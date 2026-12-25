@@ -29,6 +29,7 @@ import bmesh
 import bpy
 from mathutils import Vector
 
+from .object_helpers import descendants_of, hierarchy_changed
 from .planarity import best_fit_plane, deviation
 
 PLANAR_TOL_M = 0.01      # CityDoctor's planarity distance
@@ -416,7 +417,7 @@ def remove_auto_closures(root) -> int:
     """Delete the closure objects an earlier automatic closing made (fans of triangles, needles); they are drawn
     again, planar. Closure surfaces that came with the data stay. Returns how many objects were deleted."""
     gone = 0
-    for o in [o for o in root.children_recursive if o.type == 'MESH']:
+    for o in [o for o in descendants_of(root) if o.type == 'MESH']:
         note = str(o.get(NOTE_KEY) or o.get("hdh_note") or "")
         if note.startswith(AUTO_CLOSURE_NOTES):
             mesh, mats = o.data, [m for m in o.data.materials if m]
@@ -427,6 +428,7 @@ def remove_auto_closures(root) -> int:
                 if m.users == 0:
                     bpy.data.materials.remove(m)
             gone += 1
+            hierarchy_changed()
     return gone
 
 

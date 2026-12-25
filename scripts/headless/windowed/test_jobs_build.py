@@ -179,8 +179,7 @@ def test():
     yield from wait()
     check("unload as a job", len(s.loaded) == 2 and "objects removed" in NOTES[-1][1] and len(NOTES) == prepared + 1, NOTES)
     undo()
-    bg._refresh_loaded(s)   # the session does not notice an undo by itself
-    check("... is one undo step", len([o for o in bpy.data.objects if o.get("cgml3_feature") == "Building"]) == 3, names()[:5])
+    check("... is one undo step, which the session notices", len(s.loaded) == 3 and len([o for o in bpy.data.objects if o.get("cgml3_feature") == "Building"]) == 3, names()[:5])
     with view():
         ops.browse_unload(all=True)
     check("a script unloads at once", not s.loaded and names() == ["CityGML Index: S", "Mine"], names()[:5])

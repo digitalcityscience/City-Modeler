@@ -232,23 +232,9 @@ def features_shown(context) -> Dict[str, Tuple[str, str]]:
         for gid, o in export_scope.top_level_feature_objects(context.scene).items()})
 
 
-def selected_ids(context, by_name=None) -> List[str]:
-    """gml:ids of the top-level features the selection belongs to (``by_name``: ``{object name: gml:id}``)."""
-    if by_name is None:
-        by_name = {o.name: gid for gid, o in export_scope.top_level_feature_objects(context.scene).items()}
-    out = set()
-    for o in context.selected_objects:
-        while o is not None and o.name not in by_name:
-            o = o.parent
-        if o is not None:
-            out.add(by_name[o.name])
-    return sorted(out)
-
-
 def selected_shown(context) -> List[str]:
-    """``selected_ids`` for panel drawing."""
-    return scene_fact(context, "selected features", lambda: selected_ids(
-        context, {name: gid for name, (gid, _kind) in features_shown(context).items()}))
+    """gml:ids of the selected features, for panel drawing."""
+    return scene_fact(context, "selected features", lambda: export_scope.scope_ids(context.selected_objects))
 
 
 # --------------------------------------------------------------------------- job
@@ -259,11 +245,7 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
     """
     from ..citydb import client
 
-    if context.mode != 'OBJECT':
-        try:
-            bpy.ops.object.mode_set(mode='OBJECT')
-        except RuntimeError as exc:
-            raise RuntimeError(f"Leave {context.mode} mode first ({exc})")
+    background_job.leave_edit_mode()   # the scan reads the meshes
     found = scan(context)
     if found is None:
         raise RuntimeError("Connect and pick a city model first (Open > Database)")
@@ -291,7 +273,7 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
     path = os.path.join(job.temp_dir(), "commit.gml")
     opt = export_gml.options(srs_name=f"EPSG:{session.srid}" if session.srid else "", scope='IDS',
                              scope_gml_ids=",".join(write_ids))
-    left_out = []
+    notes = []   # what the result line says about the export
     print(f"[CityDB Commit] {session.label}: {changes.summary(todo)}")
 
     conn_kw = dict(host=target.server.host, port=str(target.server.port), db=target.database,
@@ -361,7 +343,10 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         problem = yield background_job.in_thread(changes.export_problem, path, write_ids)
         if problem is not None:
             raise background_job.JobFailed(problem)
-        left_out.extend(rec["geometry_skipped"])
+        if opt.xsd:
+            yield from export_gml.xsd_steps(job, path, opt, rec, free=False)
+        notes.extend(filter(None, (rec["geometry_skipped"] and export_scope.skipped_text(rec["geometry_skipped"]),
+                                   export_gml.xsd_warning(rec))))
 
     def steps(job):
         with update_citydb.recorded(job, session, commit=True):
@@ -420,14 +405,13 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         session.last_update.update(done=dict(done), written=True)
         text = (f"Committed to {session.label}: {done[NEW]} added, {done[CHANGED]} updated, "
                 f"{done[DELETED]} removed")
-        if left_out:
-            text += f"; {export_scope.skipped_text(left_out)}"
+        text = "; ".join([text, *notes])
         session.message = text
         if result.get("problem"):
             job.changed = True
             job.result('ERROR', f"{text} · {result['problem']}")
             raise background_job.JobFailed(job.message)
-        job.result('INFO', text)
+        job.result('WARNING' if any("FAILED" in n for n in notes) else 'INFO', text)
 
     return job
 
@@ -459,7 +443,7 @@ class CGML3_OT_db_commit(background_job.JobOperator, bpy.types.Operator):
         if self.from_dialog:
             return [i.objectid for i in context.window_manager.cgml3_db_commit_items if i.include]
         if self.only_selected:
-            return selected_ids(context)
+            return export_scope.scope_ids(context.selected_objects)
         return export_scope.parse_ids(self.objectids) or None
 
     def invoke(self, context, event):

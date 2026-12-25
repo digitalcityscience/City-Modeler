@@ -129,19 +129,23 @@ def publish(src, path) -> None:
             os.remove(part)
 
 
-def xsd_steps(job, out, opt, rec):
+def xsd_steps(job, out, opt, rec, free=True):
     """Check the written ``out`` against the schema; what is wrong is a warning in ``rec``, not a failure."""
     from .. import _validate_citygml
     from ..shared.export_helpers import log_text_to_blender
     job.set_progress(0, 0, "checking the file against the CityGML schema")
     try:
-        problem, _warning, log = yield background_job.in_thread(_validate_citygml, out, True, False, free=True)
+        problem, _warning, log = yield background_job.in_thread(_validate_citygml, out, True, False, free=free)
     except Exception as exc:  # noqa: BLE001
         problem, log = f"Validation failed: {exc}", None
     print(f"[CityGML {opt.citygml_version}] Validation: {problem or log}")
     if log:
         log_text_to_blender("citygml_xsd_check", log)
     rec["xsd"], rec["xsd_problem"] = ("invalid", problem) if problem else ("valid", "")
+
+
+def xsd_warning(rec) -> str:
+    return f"validation FAILED - {rec.get('xsd_problem')}" if rec["xsd"] == "invalid" else ""
 
 
 def file_steps(job, path, opt):

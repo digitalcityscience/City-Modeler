@@ -10,17 +10,19 @@ A surface face's frame is ``origin`` (min-u/min-v corner), ``u_axis`` (horizonta
 """
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import bpy
 from mathutils import Vector
 
-from ..common import background_job
+from ..common import background_job, temp_folders
 from .busy import busy
-from .export_scope import top_level_features
+from .export_scope import scope_ids, top_level_features
 from .facade_surface_resolver import compute_facade_frame
 from .lod_helpers import object_lod
-from .object_helpers import face_material
+from .object_helpers import descendants_of, face_material, hierarchy_changed, scene_map, scene_maps
 from .planarity import DEFAULT_TOLERANCE_M, non_planar_faces
 from .geometry_checks import NON_PLANAR_TOL_M as NON_PLANAR_TOL
 from .ring_opening_sync import wall_interior_ring_faces
@@ -67,10 +69,7 @@ def _objects_by_id(scene) -> dict:
 def find_object(gml_id: str, scene=None):
     """The scene object carrying ``gml_id`` (first one), or ``None``."""
     scene = scene or bpy.context.scene
-    for o in scene.objects:
-        if str(o.get("gml_id") or "").strip() == gml_id:
-            return o
-    return None
+    return scene_map(("ids", scene.session_uid), lambda: _objects_by_id(scene)).get(gml_id)
 
 
 def _newell_area(points) -> float:
@@ -197,7 +196,7 @@ def inspect_building(root, tolerance=DEFAULT_TOLERANCE_M) -> dict:
                          "faces": _faces(obj, node.semantic_type, openings, merged=False)})
     merged = not surfaces and root.type == 'MESH' and len(root.data.polygons) > 0
     if merged:  # imported "merged": one mesh, the surface type sits on each face's material
-        openings = [o for o in root.children_recursive if is_opening(o)]
+        openings = [o for o in descendants_of(root) if is_opening(o)]
         surfaces.append({"gml_id": str(root.get("gml_id") or ""), "type": "merged", "object": root.name,
                          "faces": _faces(root, "", openings, merged=True)})
     installations = []
@@ -206,7 +205,7 @@ def inspect_building(root, tolerance=DEFAULT_TOLERANCE_M) -> dict:
         installations.append({"gml_id": node.gml_id, "type": node.semantic_type,
                               "object": obj.name if obj else "",
                               "function": str(obj.get("bldg:function") or "") if obj else ""})
-    members = [root, *root.children_recursive]
+    members = [root, *descendants_of(root)]
     parts = [c for c in root.children if str(c.get("cgml3_feature") or "") == "BuildingPart"]
     return {
         "gml_id": str(root.get("gml_id") or ""), "name": root.name,
@@ -222,9 +221,9 @@ def inspect_building(root, tolerance=DEFAULT_TOLERANCE_M) -> dict:
 
 
 def _inspect_other(obj) -> dict:
-    members = [obj, *obj.children_recursive]
+    members = [obj, *descendants_of(obj)]
     counts: dict[str, int] = {}
-    for o in obj.children_recursive:
+    for o in descendants_of(obj):
         t = str(o.get("cgml3_feature") or "")
         if t:
             counts[t] = counts.get(t, 0) + 1
@@ -309,22 +308,29 @@ def result(ok=True, error_code="", message="", created=(), changed=(), warnings=
 
 
 def _undo_push(message):
+    if background_job.in_step():   # the job pushes one step for all it did
+        return
     try:
         bpy.ops.ed.undo_push(message=f"CityGML agent: {message}")
     except Exception:  # background mode / no window: no undo stack to push to
         pass
 
 
+_commands = 0   # how many commands run inside each other
+
+
 def _command(fn):
-    """Error codes instead of exceptions; one undo step when the command changed something."""
+    """Error codes instead of exceptions; one undo step when the command (with those it calls) changed something."""
     import functools
     import traceback
 
     @functools.wraps(fn)
     def run(*args, **kwargs):
+        global _commands
         why = "" if fn.__name__.startswith(("get_", "list_", "find_", "errors", "report_")) else background_job.refusal()
         if why:
             return result(False, "BUSY", why, advice=_error_advice("BUSY"))
+        _commands += 1
         try:
             res = fn(*args, **kwargs)
         except CommandError as e:
@@ -335,7 +341,9 @@ def _command(fn):
             msg = f"{type(e).__name__}: {e}"
             return result(False, "INTERNAL", msg, advice=_error_advice("INTERNAL"),
                           journal=_journal(fn.__name__, "INTERNAL", msg, traceback.format_exc(), args, kwargs))
-        if res["ok"] and (res["created"] or res["changed"] or res.get("deleted")):
+        finally:
+            _commands -= 1
+        if not _commands and res["ok"] and (res["created"] or res["changed"] or res.get("deleted")):
             _undo_push(fn.__name__)
         return res
     return run
@@ -382,11 +390,6 @@ def _building(gml_id, parts=False):
     if root is obj or (parts and root is not None and obj.get("cgml3_feature") == "BuildingPart"):
         return obj
     raise CommandError("NOT_A_BUILDING", f"{gml_id!r} is not a Building{' / BuildingPart' if parts else ''}")
-
-
-def _export_ids(gml_ids):
-    """The export's IDS scope takes top-level features only: a BuildingPart goes out with its whole Building."""
-    return [_gid(building_ancestor_of(_need(g))) for g in gml_ids]
 
 
 def _wall_surface(wall_id, face):
@@ -566,7 +569,7 @@ def add_roof(building_id, roof_type="3100", pitch=35.0, ridge_along_long=True, f
     target, reason = roof_target_for(root)
     if target is None:
         raise CommandError("ROOF_REFUSED", reason)
-    _guard_records([target, *target.children_recursive], "agent roof")
+    _guard_records([target, *descendants_of(target)], "agent roof")
     try:
         parts = put_roof(bpy.context, target, roof_type, pitch, bool(ridge_along_long), bool(flip))
     except ValueError as e:
@@ -592,7 +595,7 @@ def delete_feature(gml_id) -> dict:
     elif feat not in BUILDING_TYPES + ("BuildingInstallation",) + FURNITURE_TYPES:
         raise CommandError("NOT_DELETABLE", f"{feat or obj.type} objects are not deleted by the agent API "
                                             "(a boundary surface would open the building's shell)")
-    tree = [obj, *obj.children_recursive]
+    tree = [obj, *descendants_of(obj)]
     deleted = [_gid(o) for o in tree if _gid(o)]
     for o in reversed(tree):
         bpy.data.objects.remove(o)
@@ -600,18 +603,11 @@ def delete_feature(gml_id) -> dict:
                   deleted=deleted)
 
 
-def _leave_edit_mode():
-    """A repair reads and writes object meshes: an edit mesh would be skipped or overwritten while
-    its neighbours move, and the shell opens."""
-    if bpy.context.mode != 'OBJECT':
-        bpy.ops.object.mode_set(mode='OBJECT')
-
-
 def _planarity_scope(building_id):
-    _leave_edit_mode()
+    background_job.leave_edit_mode()
     if building_id:
         root = _need(building_id)
-        objs = [root, *root.children_recursive]
+        objs = [root, *descendants_of(root)]
     else:
         objs = list(bpy.context.scene.objects)
     return sorted((o for o in objs if o.type == 'MESH' and o.get("cgml3_feature") and o.mode != 'EDIT'),
@@ -843,18 +839,45 @@ _written_files = None  # what ``_written`` exported, while ``reusing_exports`` i
 
 
 @contextmanager
-def reusing_exports():
+def reusing_exports(files=None):
     """Inside this block a check or repair reads the last temporary export of a building again as long as nothing on
     the building changed (``commit_citydb.fingerprint``). One operator's run at most: visibility, export settings and
-    scene origin are not compared."""
+    scene origin are not compared. The files are deleted at the end; with ``files`` (a list, shared with the job that
+    follows) the caller does that with ``drop_files``."""
     global _written_files
     outer = _written_files
     if outer is None:
-        _written_files = []
+        _written_files = [] if files is None else files
+    written = _written_files
     try:
         yield
     finally:
         _written_files = outer
+        if outer is None and files is None:
+            drop_files(written)
+
+
+def _stored_paths() -> set:
+    """The files the stored checks of this .blend name: a finding is looked up in them."""
+    import json
+    return {json.loads(s.get(LAST_VALIDATION_KEY) or "{}").get("path") for s in bpy.data.scenes}
+
+
+def drop_files(files) -> None:
+    import shutil
+    keep = _stored_paths()
+    for f in files:
+        if f["path"] not in keep:
+            shutil.rmtree(os.path.dirname(f["path"]), ignore_errors=True)
+
+
+def store_check(scene, doc, replace=False) -> None:
+    """Keep ``doc`` as the last check of ``scene``; ``replace``: the file of the one before goes."""
+    import json
+    old = json.loads(scene.get(LAST_VALIDATION_KEY) or "{}").get("path")
+    scene[LAST_VALIDATION_KEY] = json.dumps(doc)
+    if replace and old and temp_folders.ours(os.path.dirname(old)):
+        drop_files([{"path": old}])
 
 
 def _written(gml_ids, version, only=True) -> dict:
@@ -865,7 +888,7 @@ def _written(gml_ids, version, only=True) -> dict:
 def _written_steps(job, gml_ids, version, only=True, xsd=True, back=None):
     """A temporary CityGML file of these buildings (none: the scene): ``{"path", "res": the export's result, "state":
     geometry_checks.read_buildings once asked for}``. ``only=False``: the file may hold other buildings too.
-    ``back``: (object name, mode) to return to once the scene is read (B85)."""
+    ``back``: what ``background_job.leave_edit_mode`` gave; that mode comes back once the scene is read (B85)."""
     import os
     import shutil
     import tempfile
@@ -873,33 +896,40 @@ def _written_steps(job, gml_ids, version, only=True, xsd=True, back=None):
     from ..ops.commit_citydb import fingerprint
     from .export_scope import top_level_feature_objects, validate_scope
     from .object_helpers import children_map
-    ids = set(_export_ids(gml_ids))
-    now = {}
+    # the export's IDS scope takes top-level features only: a BuildingPart goes out with its whole Building
+    with scene_maps():
+        ids, now = set(scope_ids([_need(g) for g in gml_ids])), {}
     if ids and _written_files is not None:
         bpy.context.view_layer.update()  # a new object's world matrix is part of the fingerprint
-        roots, kids = top_level_feature_objects(bpy.context.scene), children_map()
-        now = {g: fingerprint(roots[g], kids=kids) for g in ids if g in roots}
+        roots, kids = scene_map("tops", lambda: top_level_feature_objects(bpy.context.scene)), children_map()
+        for i, g in enumerate(ids, 1):
+            if g in roots:
+                now[g] = fingerprint(roots[g], kids=kids)
+            yield background_job.progress(i, len(ids), "buildings compared")
         for f in reversed(_written_files):
             if f["version"] == version and (ids == set(f["prints"]) if only else ids <= set(f["prints"])) \
                     and all(now.get(g) == f["prints"][g] for g in ids):
+                background_job.edit_mode_again(back)
+                rec = f["res"]["export"]
+                if xsd and rec["xsd"] == "not run":
+                    yield from export_gml.xsd_steps(job, f["path"], SimpleNamespace(citygml_version=version), rec)
+                    f["res"]["warnings"] = _export_warnings(rec)
                 return f
-    ctx, scope = bpy.context, "IDS" if ids else "SCENE"
+    ctx, scope = bpy.context, "IDS" if gml_ids else "SCENE"
     try:
         validate_scope(ctx.view_layer, ctx.scene, scope, sorted(ids))
     except ValueError as e:
         raise CommandError("SCOPE_ERROR", str(e))
     opt = export_gml.options(citygml_version=str(version), scope=scope, scope_gml_ids=",".join(sorted(ids)), xsd=xsd)
     # kept: its path is in the answer, a finding is looked up in it
-    path = os.path.join(tempfile.mkdtemp(prefix="cgml_validate_"), "validate.gml")
+    path = os.path.join(tempfile.mkdtemp(prefix=temp_folders.CHECK_PREFIX), "validate.gml")
     try:
         with export_gml.new_ids() as made:
             try:
                 export_gml.preflight()
                 rec = yield from export_gml.write_gml_steps(job, opt, path, made)
             finally:   # before the user may go on working
-                active = bpy.context.view_layer.objects.active
-                if back and active is not None and active.name == back[0] and bpy.context.mode == 'OBJECT':
-                    bpy.ops.object.mode_set(mode=back[1])
+                background_job.edit_mode_again(back)
             if xsd:
                 yield from export_gml.xsd_steps(job, path, opt, rec)
     except BaseException as e:
@@ -933,10 +963,11 @@ def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLAN
     from . import citydoctor as cdr
     from . import geometry_checks
     ids = _ids(building_ids)
-    asked = [_building(gid, parts=True) for gid in ids]
+    with scene_maps():
+        asked = [_building(gid, parts=True) for gid in ids]
     keep = None
     if any(o.get("cgml3_feature") == "BuildingPart" for o in asked):  # the file holds the whole Building
-        keep = {_gid(m) for o in asked for m in [o, *o.children_recursive]
+        keep = {_gid(m) for o in asked for m in [o, *descendants_of(o)]
                 if m.get("cgml3_feature") in BUILDING_TYPES}
     tolerance = _number("tolerance", tolerance, positive=True)
     written = yield from _written_steps(job, ids, version, back=back)
@@ -970,7 +1001,7 @@ def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLAN
     out = {"path": path, "xsd": res["export"].get("xsd"), "buildings": buildings,
            "summary": geometry_checks.summary(checks), "citydoctor": cd["global"] if cd else None,
            "advice": finding_catalog.advice(sorted(found)), "time": _now()}
-    job.scene()[LAST_VALIDATION_KEY] = json.dumps(out)
+    store_check(job.scene(), out)
     bad = sum(1 for b in buildings.values() if b["checks"] or b["citydoctor"])
     return result(True, message=f"{len(buildings)} building(s) checked, {bad} with findings; XSD {out['xsd']}",
                   warnings=warnings + res["warnings"], **out)
@@ -986,14 +1017,14 @@ def _shells(root):
     """``[(Building or BuildingPart, its boundary surface objects)]`` under ``root``."""
     from .ring_opening_sync import building_ancestor
     owners = {}
-    for o in [root, *root.children_recursive]:
+    for o in [root, *descendants_of(root)]:
         if o.type == 'MESH' and is_boundary_surface(o):
             owners.setdefault(building_ancestor(o), []).append(o)
     return [(b, objs) for b, objs in owners.items() if b is not None]
 
 
 def _installations(root):
-    return [o for o in root.children_recursive
+    return [o for o in descendants_of(root)
             if o.type == 'MESH' and str(o.get("cgml3_feature") or "") == "BuildingInstallation"]
 
 
@@ -1017,13 +1048,25 @@ def _closure_state(gid_by_owner, version):
     return f["state"]
 
 
+def shell_steps(job, gml_ids, version):
+    """Before the repairs of many buildings (inside ``reusing_exports``): one file with all of them, read once. Those that
+    close a shell export only the buildings that changed since."""
+    from . import geometry_checks
+    try:
+        f = yield from _written_steps(job, gml_ids, version, only=False, xsd=False)
+    except CommandError:   # each repair says what is wrong with its building
+        return
+    f["state"] = yield background_job.in_thread(geometry_checks.read_buildings, f["path"])
+
+
 def _close_shell(root, shells, version):
     """GE_S_NOT_CLOSED_FILL: weld T-junctions, then close what is still open (see ``shell_closure``)."""
     from . import geometry_repair as gr
     from . import shell_closure as sc
     top = _gid(root)
+    touched = set()
     removed = sum(gr.remove_duplicate_faces(os_) for _b, os_ in shells)
-    welded = sum(gr.weld_t_junctions(os_) for _b, os_ in shells)
+    welded = sum(gr.weld_t_junctions(os_, touched=touched) for _b, os_ in shells)
     owners = {_gid(b): b for b, _os in shells}
     state = _closure_state([top], version)
     created, before, notes = [], 0, []
@@ -1063,7 +1106,8 @@ def _close_shell(root, shells, version):
     warnings = notes + ([f"{after} open edge(s) still found"] if after else [])
     return result(True, message=f"GE_S_NOT_CLOSED_FILL: {before} -> {after} open edge(s), {len(created)} closure "
                                 f"object(s), {welded} T-junction corner(s) welded, {removed} duplicate face(s) removed", created=created,
-                  warnings=warnings, before=before, after=after, inserted=welded)
+                  changed=sorted(_gid(o) for o in touched) or ([top] if removed else []), warnings=warnings,
+                  before=before, after=after, inserted=welded)
 
 
 def _redraw(root, shells, version):
@@ -1089,7 +1133,9 @@ def _redraw(root, shells, version):
     return result(True, message=f"GE_REDRAW: {dropped} automatic closure object(s) removed, broken polygons deleted: "
                                 f"{what}; {redrawn} planar polygon(s) redrawn, {flipped} flipped polygon(s) turned. "
                                 + closed["message"],
-                  created=closed.get("created", []), warnings=closed.get("warnings", []), before=closed["before"],
+                  created=closed.get("created", []),
+                  changed=closed["changed"] or ([_gid(root)] if dropped or reasons or flipped else []),
+                  warnings=closed.get("warnings", []), before=closed["before"],
                   after=closed["after"], removed_closures=dropped, broken=dict(reasons), redrawn=redrawn,
                   flipped=flipped)
 
@@ -1098,6 +1144,7 @@ def _redraw(root, shells, version):
 @_command
 @busy("Repairing")
 @reusing_exports()
+@scene_maps()
 def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, version="3.0") -> dict:
     """Repair one CityDoctor error class on a building, only when asked. ``code``:
     GE_P_NON_PLANAR (flatten polygons), SE_BS_UNFRAGMENTED (split a surface whose polygons point
@@ -1116,7 +1163,7 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
         code = "GE_P_NON_PLANAR"
     if code not in REPAIR_CODES:
         raise CommandError("BAD_ARGUMENT", f"code must be one of {REPAIR_CODES} (got {code!r})")
-    _leave_edit_mode()
+    background_job.leave_edit_mode()
     root = _building(building_id, parts=True)
     tolerance = _number("tolerance", tolerance, positive=True)
     angle_deg = _number("angle_deg", angle_deg, 0.01, 45.0)
@@ -1179,7 +1226,7 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
         if code == "GE_P_NON_PLANAR":
             bad = [o for o in objs if non_planar_faces(o, tolerance)]
             # the openings go with their wall: a hole corner that moves must move its window/door corner too
-            fillings = [o for o in root.children_recursive if o.type == 'MESH'
+            fillings = [o for o in descendants_of(root) if o.type == 'MESH'
                         and str(o.get("cgml3_feature") or "") in ("Window", "Door")]
             flatten([*objs, *fillings], tolerance)
             changed = [_gid(o) for o in bad]
@@ -1505,7 +1552,7 @@ def loose_installations(root, margin=0.5):
     (+``margin`` m). shortcut: membership by bounding box; a multi-building scene with touching buildings could
     claim a neighbour's installation - the importer should keep the parent link instead (logged gap)."""
     from mathutils import Vector
-    objs = [o for o in [root, *root.children_recursive] if o.type == 'MESH']
+    objs = [o for o in [root, *descendants_of(root)] if o.type == 'MESH']
     if not objs:
         return []
     pts = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
@@ -1523,7 +1570,7 @@ def loose_installations(root, margin=0.5):
 
 def _hierarchy(root):
     """the building's objects for snapshot / restore / diff: its hierarchy and its loose source installations"""
-    return [root, *root.children_recursive, *loose_installations(root)]
+    return [root, *descendants_of(root), *loose_installations(root)]
 
 
 def _props(idb) -> dict:
@@ -1588,7 +1635,7 @@ def _associations(root) -> dict:
     """``{window/door id: (wall it is parented to, every wall its object/material names)}``."""
     from .geometry_repair import OPENING_HOST_KEYS
     out = {}
-    for o in root.children_recursive:
+    for o in descendants_of(root):
         if not is_opening(o):
             continue
         names = {str(o[k]) for k in OPENING_HOST_KEYS if k in o}
@@ -1659,6 +1706,7 @@ def _restore(snap):
         o.parent = bpy.data.objects.get(s["parent"]) if s["parent"] else None
         o.matrix_parent_inverse = s["mpi"]
         o.matrix_basis = s["mb"]
+    hierarchy_changed()
     for name, props in snap["materials"].items():
         m = bpy.data.materials.get(name)
         if m is not None:
@@ -1774,7 +1822,7 @@ def preview_geometry_repair(building_id, repair_code, tolerance=DEFAULT_TOLERANC
     walls are in reach (then the guard will reject a change to them)."""
     from . import finding_catalog as fc
     from . import geometry_repair as gr
-    _leave_edit_mode()
+    background_job.leave_edit_mode()
     root = _building(building_id, parts=True)
     code = str(repair_code or "").upper()
     entry = fc.repair_entry(code)
@@ -1837,6 +1885,7 @@ def _sha256(path):
 @_command
 @busy("Repairing")
 @reusing_exports()
+@scene_maps()
 def request_targeted_repair(building_id, repair_code, approval=None, finding_code=None, citydoctor=False,
                             version="3.0", evidence_dir=None, protect_roofs=True, note="", mode="manual",
                             workdir=None, source_path=None, roof_policy=None) -> dict:
@@ -1864,7 +1913,7 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
     ``evidence["surface_changes"]``."""
     import os
     from . import finding_catalog as fc
-    _leave_edit_mode()
+    background_job.leave_edit_mode()
     root = _building(building_id, parts=True)
     gid, code = _gid(root), str(repair_code or "").upper()
     if code.startswith("GE_P_NON_PLANAR") and code != "GE_P_NON_PLANAR_SPLIT":
@@ -1925,7 +1974,7 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
     if folder:
         os.makedirs(folder, exist_ok=True)
         ev["before_gml"] = os.path.join(folder, "before.gml" if workdir else f"{gid}_before.gml")
-        export.__wrapped__(ev["before_gml"], version, scope="IDS", gml_ids=_export_ids([gid]), xsd=False)
+        export.__wrapped__(ev["before_gml"], version, scope="IDS", gml_ids=scope_ids([root]), xsd=False)
     fc.review_event(attempt, "REPAIR_RUNNING", who, pid=os.getpid(), before_gml=ev.get("before_gml"),
                     source_path=src, **base)
     roofs, links, ident, snap = _roof_state(root), _associations(root), _identity(root), _snapshot(root)
@@ -1972,7 +2021,7 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
                         evidence=ev, problems=problems)
         if folder:
             ev["after_gml"] = os.path.join(folder, "after.gml" if workdir else f"{gid}_after.gml")
-            export.__wrapped__(ev["after_gml"], version, scope="IDS", gml_ids=_export_ids([gid]), xsd=False)
+            export.__wrapped__(ev["after_gml"], version, scope="IDS", gml_ids=scope_ids([root]), xsd=False)
         changed = [c["gml_id"] or c["object"] for c in ev["geometry_diff"]["changed"]]
         return done(True, "APPLIED", f"{code} on {gid}: {rep['message']}; roofs, identity and window/door walls "
                     "unchanged, no check got worse; draft waits for a person's review", evidence=ev, changed=changed,
@@ -2022,7 +2071,8 @@ def autonomous_repair_building(building_id, workdir, citydoctor=False, version="
         summary.update(outcome=outcome, reason=message)
         with open(os.path.join(workdir, gid, "autonomous_summary.json"), "w", encoding="utf-8") as f:
             json.dump(summary, f, indent=1, default=str)
-        return result(True, message=f"{gid}: {outcome} - {message}", **summary)
+        kept = any(a["review_state"] == "NEEDS_HUMAN_REVIEW" for a in summary["attempts"])
+        return result(True, message=f"{gid}: {outcome} - {message}", changed=[gid] if kept else [], **summary)
 
     try:
         summary["found"] = _findings_codes(validate.__wrapped__([gid], version, citydoctor))
@@ -2134,7 +2184,7 @@ def _restore_version(it):
         raise CommandError("NOT_FOUND", f"no snapshot file for {it['attempt_id']} (before_gml {path!r})")
     root = find_object(it["building_id"])
     if root is not None:
-        for o in reversed([root, *root.children_recursive]):
+        for o in reversed([root, *descendants_of(root)]):
             mesh = o.data if o.type == 'MESH' else None
             bpy.data.objects.remove(o)
             if mesh is not None and mesh.users == 0:

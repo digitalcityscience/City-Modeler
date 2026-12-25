@@ -109,9 +109,15 @@ go takes `poll = background_job.poll_idle`. While a user's job runs, `agent_api`
 8. Never count ticks: other timers tick the job too.
 9. One C call that holds the GIL for more than 100 ms freezes the window from a thread as well: cut it up.
 10. The add-on's depsgraph, undo and load handlers return early while `background_job.in_scene_phase()`.
+11. A thread starts in the tick after the `yield`: the window shows the text first, because a redraw beside a busy worker
+    thread takes ten times as long. Panels read the scene through `registry.scene_fact`, kept while a job runs.
+12. Many lookups in one run (one per building) go inside `object_helpers.scene_maps()`; code in it that adds, removes or
+    reparents objects calls `hierarchy_changed()`. Not across a free wait.
+13. `Job(..., object_mode=True)` keeps the mode it left in `job.back`; `edit_mode_again(job.back)` returns to it. A check
+    after a repair is a second job in `job.then` (`validation.check_after`).
 
 Tests: `scripts/tests/unit/test_background_job.py` (no Blender) and `bash scripts/headless/run_windowed.sh <out_dir>`
-(a visible Blender with its own profile and its own TMP; hands off the mouse for about two minutes). Never simulate
+(a visible Blender with its own profile and its own TMP; hands off the mouse for about ten minutes). Never simulate
 `NDOF_MOTION`: Blender 5.2 crashes on it.
 
 ## Tests

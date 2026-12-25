@@ -118,7 +118,10 @@ def export_steps(job, root, path: str, srid: int, ids):
     opt = export_gml.options(srs_name=f"EPSG:{srid}" if srid else "", scope='SELECTION')
     try:
         export_gml.preflight()
-        return (yield from export_gml.write_gml_steps(job, opt, path, ids, target="db", selected=shown))
+        rec = yield from export_gml.write_gml_steps(job, opt, path, ids, target="db", selected=shown)
+        if opt.xsd:
+            yield from export_gml.xsd_steps(job, path, opt, rec, free=False)
+        return rec
     except (background_job.JobCancelled, background_job.JobFailed):
         raise
     except Exception as exc:
@@ -197,7 +200,7 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         with recorded(job, session, objectid=objectid, old_id=old_fid, mode=mode, dry_run=dry_run):
             # not free waits: an edit made meanwhile would be stamped below as if it had been written
             with export_gml.new_ids() as ids:
-                yield from export_steps(job, bpy.data.objects[root_name], path, session.srid, ids)
+                rec = yield from export_steps(job, bpy.data.objects[root_name], path, session.srid, ids)
                 problem = yield background_job.in_thread(update.export_problem, path, objectid)
                 if problem is not None:
                     raise background_job.JobFailed(problem)
@@ -212,10 +215,10 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
                 if result["log"]:
                     from ..shared.export_helpers import log_text_to_blender
                     log_text_to_blender("citydb_update", result["log"])
-            show(job, result)
+            show(job, result, export_gml.xsd_warning(rec))
             session.last_update["seconds"] = time.perf_counter() - t_start
 
-    def show(job, result):
+    def show(job, result, note):
         active: List[CatalogRow] = result["active"]
         preview: update.ImportReport = result["preview"]
         session.update_plan = {"objectid": objectid, "rows": list(active), "ids": [r.id for r in active],
@@ -225,8 +228,8 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         if not result["ok"]:
             raise background_job.JobFailed("citydb import citygml failed (see text log citydb_update)")
         if dry_run:
-            session.message = dry_run_message(mode, objectid, active, preview)
-            job.result('INFO', session.message)
+            session.message = "; ".join(filter(None, (dry_run_message(mode, objectid, active, preview), note)))
+            job.result('WARNING' if note else 'INFO', session.message)
             return
         if result["problem"]:
             raise background_job.JobFailed(result["problem"])
@@ -247,8 +250,8 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         session.last_update.update(new_id=new.id, written=True)
         verb = "terminated" if mode == 'TERMINATE' else "deleted"
         session.message = (f"Updated {objectid}: id {', '.join(str(r.id) for r in active)} {verb}, "
-                           f"new id {new.id}")
-        job.result('INFO', session.message)
+                           f"new id {new.id}" + (f"; {note}" if note else ""))
+        job.result('WARNING' if note else 'INFO', session.message)
         if reload:
             bc.set_selection_fids(session, [new.id])
             try:

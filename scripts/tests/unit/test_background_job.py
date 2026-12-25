@@ -209,6 +209,8 @@ def test_cancel_waits_for_a_thread_that_stops(bj):
             ended.append("closed")
     job = bj.Job("Downloading", steps)
     job.tick(0.0)
+    assert not job._thread_runs()   # the window shows it first
+    job.tick(0.0)
     job.cancel()
     drive(job)
     assert ended == [1, "closed"] and job.state == "cancelled"

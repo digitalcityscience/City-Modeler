@@ -19,8 +19,8 @@ bj = addon("common.background_job")
 S_GML = os.path.join(os.environ["CITY_MODELER_PERF_DATA"], "S.gml")
 OUT = tempfile.mkdtemp(prefix="cgml_exp_")
 NOTES, JOBS = [], []
-# seconds; the acceptance limit of the design is 0.15, a busy machine gets some room
-GAP_LIMIT = float(os.environ.get("CITY_MODELER_GAP_LIMIT", 0.4))
+# seconds; the design asks for 0.15, the slowest measured run (the check after Repair All) took 0.19: a third more
+GAP_LIMIT = float(os.environ.get("CITY_MODELER_GAP_LIMIT", 0.25))
 
 
 def scene_state():
