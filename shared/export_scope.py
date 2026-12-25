@@ -226,7 +226,9 @@ def skipped_text(skipped) -> str:
 
 def summary(rec: dict) -> str:
     """One line for the operator report."""
-    text = f"{rec['written_count']} feature(s) written, {rec['skipped_count']} skipped (scope {rec['scope']})"
+    text = (f"{rec['written_count']} feature(s) written"
+            + (f", {rec['skipped_count']} skipped" if rec["skipped_count"] else "")
+            + f" ({'whole scene' if rec['scope'] == 'SCENE' else 'selected'})")
     if rec["skipped"]:
         text += ": skipped " + ", ".join(rec["skipped"][:5]) + (" ..." if len(rec["skipped"]) > 5 else "")
     plain = rec.get("not_citygml") or []

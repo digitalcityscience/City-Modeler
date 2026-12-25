@@ -24,6 +24,12 @@ class ImportTooLarge(RuntimeError):
     """The file is above the Load-all limit; nothing was imported."""
 
 
+def damaged_text(exc) -> str:
+    """The user's words for a file that is no XML or JSON; the parsers' errors know the line."""
+    line = getattr(exc, "lineno", None)
+    return "the file is damaged or incomplete" + (f" (line {line})" if line else "")
+
+
 def size_notice(size_mb: float, threshold_mb: float, max_mb: float = LOAD_ALL_MAX_MB) -> str:
     """'' for a small file, a warning from ``threshold_mb`` on; raises ``ImportTooLarge`` above ``max_mb``."""
     if size_mb > max_mb:

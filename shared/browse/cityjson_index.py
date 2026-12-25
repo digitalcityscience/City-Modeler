@@ -33,7 +33,7 @@ from typing import Dict, Iterable, List, Sequence, Tuple
 from ..cityjson_open import TOO_LARGE
 from ..cityjson_reader import (_SURFACE_DEPTH, BUILDING_TYPES, INSTANCE, ROOT_TYPES, CityJSONError,
                                check_document, gml_id_for)
-from ..load_limits import LOAD_ALL_MAX_MB
+from ..load_limits import LOAD_ALL_MAX_MB, damaged_text
 from .gml_index import FeatureIndexEntry, FileIndex, GmlIndexError, IndexCancelled
 
 FORMAT_DOCUMENT = "CityJSON"      # FileIndex.root_name
@@ -77,7 +77,7 @@ def load_stepwise(text: str, beat=None, vertex_slice: int = VERTEX_SLICE) -> dic
     def members(pos: int, value):
         """The object at ``pos``; ``value(key, pos) -> (parsed value, end)`` parses each member."""
         if text[pos:pos + 1] != "{":
-            raise ValueError(f"expected an object at character {pos}")
+            raise json.JSONDecodeError("expected an object", text, pos)
         out, pos = {}, skip(pos + 1)
         if text[pos:pos + 1] == "}":
             return out, pos + 1
@@ -85,13 +85,13 @@ def load_stepwise(text: str, beat=None, vertex_slice: int = VERTEX_SLICE) -> dic
             key, pos = decode(text, pos)
             pos = skip(pos)
             if not isinstance(key, str) or text[pos:pos + 1] != ":":
-                raise ValueError(f"expected a member name and ':' at character {pos}")
+                raise json.JSONDecodeError("expected a member name and ':'", text, pos)
             out[key], pos = value(key, skip(pos + 1))
             pos = skip(pos)
             if text[pos:pos + 1] == "}":
                 return out, pos + 1
             if text[pos:pos + 1] != ",":
-                raise ValueError(f"expected ',' or '}}' at character {pos}")
+                raise json.JSONDecodeError("expected ',' or '}'", text, pos)
             pos = skip(pos + 1)
 
     def city_object(_key, pos: int):
@@ -99,26 +99,33 @@ def load_stepwise(text: str, beat=None, vertex_slice: int = VERTEX_SLICE) -> dic
             beat(pos, total)
         return decode(text, pos)
 
+    def piece(parse, pos: int, part: str):
+        """``parse`` of a piece of the array that starts at ``pos``; an error names its place in the whole text."""
+        try:
+            return parse("[" + part)
+        except json.JSONDecodeError as exc:
+            raise json.JSONDecodeError(exc.msg, text, pos + exc.pos - 1) from None
+
     def vertices(pos: int):
         """The array of [x, y, z] arrays at ``pos``: a ``]`` in it closes a vertex or the array."""
         out, pos = [], skip(pos + 1)
         while text[pos:pos + 1] != "]":
             end = text.find("]", pos + vertex_slice)
             if end < 0:             # the array ends within this slice
-                rest, stop = decode("[" + text[pos:])
+                rest, stop = piece(decode, pos, text[pos:])
                 return out + rest, pos + stop - 1
             try:
                 out += json.loads("[" + text[pos:end + 1] + "]")
             except ValueError:      # ``end`` closed the array itself
-                out += json.loads("[" + text[pos:end] + "]")
+                out += piece(json.loads, pos, text[pos:end] + "]")
                 return out, end + 1
             pos = skip(end + 1)
             if text[pos:pos + 1] == ",":
                 pos = skip(pos + 1)
                 if text[pos:pos + 1] == "]":
-                    raise ValueError(f"trailing ',' in 'vertices' at character {pos}")
+                    raise json.JSONDecodeError("trailing ',' in 'vertices'", text, pos)
             elif text[pos:pos + 1] != "]":
-                raise ValueError(f"expected ',' or ']' at character {pos}")
+                raise json.JSONDecodeError("expected ',' or ']'", text, pos)
             if beat is not None:
                 beat(pos, total)
         return out, pos + 1
@@ -132,7 +139,7 @@ def load_stepwise(text: str, beat=None, vertex_slice: int = VERTEX_SLICE) -> dic
 
     doc, pos = members(skip(0), top)
     if skip(pos) != total:
-        raise ValueError(f"extra data at character {pos}")
+        raise json.JSONDecodeError("extra data", text, pos)
     return doc
 
 
@@ -293,7 +300,7 @@ def index_cityjson(path: str, *, progress=None, on_batch=None, cancel=None,
                 with open(path, encoding="utf-8-sig") as fh:    # decoded MiB by MiB, for the same reason
                     header = load_stepwise("".join(iter(lambda: fh.read(1 << 20), "")), beat)
             except ValueError as exc:
-                raise GmlIndexError(f"Not a readable CityJSON file: {exc}") from exc
+                raise GmlIndexError(damaged_text(exc)) from exc
             if not isinstance(header, dict) or header.get("type") != "CityJSON":
                 raise GmlIndexError('Not a CityJSON file (its "type" is not "CityJSON")')
             _set_header(idx, header)

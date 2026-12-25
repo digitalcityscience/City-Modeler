@@ -24,6 +24,8 @@ import tempfile
 import threading
 import time
 import traceback
+import zlib
+from array import array
 from collections import deque
 from contextlib import nullcontext
 from typing import Any, NamedTuple, Optional
@@ -88,14 +90,15 @@ class Job:
     text)``, sets ``job.changed`` once something stays in the scene even when it is cancelled, and ``job.then`` to a
     job that follows. ``undo=False``: it changes nothing that Ctrl+Z should bring back. ``object_mode=True``: Edit
     Mode is left before the first step; ``job.back`` is for ``edit_mode_again``. ``on_panel=True``: a panel shows the
-    result, so a warning needs no popup. ``cleanup`` is called at every end, also of a job that never started."""
+    result, so a warning needs no popup. ``cleanup`` is called at every end, also of a job that never started.
+    The generator sets ``job.watched`` before its first free wait when it will ask ``job.scene_changed()``."""
 
     def __init__(self, title: str, steps, *, name: str = "", undo: bool = True, object_mode: bool = False,
                  on_panel: bool = False, cleanup=None):
         self.title, self.steps, self.name = title, steps, name
         self.undo, self.object_mode, self.on_panel, self.cleanup = undo, object_mode, on_panel, cleanup
         self.state = "waiting"          # then starting, running, and done, cancelled or failed
-        self.free = self.last = self.changed = False
+        self.free = self.last = self.changed = self.watched = False
         self.level, self.message = 'INFO', ""
         self.error: Optional[BaseException] = None
         self.then: Optional[Job] = None
@@ -141,9 +144,16 @@ class Job:
         return scene
 
     def scene_changed(self) -> bool:
-        """The user edited, added or removed an object, or used undo, since the job's first free wait began: what the
-        job read before is about an earlier state."""
+        """The city objects of the scene are not what they were when the first free wait of this ``watched`` job began:
+        what it read before is about an earlier state. An edit that was taken back is none."""
         return self._seen is not None and self._seen != _scene_state(self.scene())
+
+    def scene_print(self) -> int:
+        """``scene_print`` of the state the job read."""
+        if self._seen is not None:
+            return self._seen[0]
+        bpy.context.view_layer.update()
+        return scene_print(self.scene())
 
     def _own_scene(self):
         return next((s for s in bpy.data.scenes if s.session_uid == self._scene), None)
@@ -243,7 +253,7 @@ class Job:
             out = self._gen.throw(task.error) if task.error is not None else self._gen.send(task.result)
         if isinstance(out, in_thread):
             self._task, self.free = out, out.free
-            if out.free and not sync and self._seen is None:
+            if out.free and self.watched and not sync and self._seen is None:
                 bpy.context.view_layer.update()   # what the job itself changed is not an edit of the user
                 self._seen = _scene_state(self.scene())
             if not sync:   # starts in the next tick: a redraw beside a busy worker thread takes ten times as long
@@ -308,26 +318,78 @@ def unexpected(log_prefix: str, exc: BaseException) -> str:
 
 
 # --------------------------------------------------------------------------- did the user change the scene
-_edits = 0
+_prints: dict = {}   # scene -> ({object: its print}, {object: the object Blender reported as edited since})
+
+
+def _object_print(o) -> Optional[int]:
+    """A number for where a city object is and its mesh, the same in Edit Mode, after undo and in the reopened file;
+    None: not a city object. shortcut: what a modifier takes from other objects is not in it, add it when needed."""
+    if not (o.get("gml_id") or o.get("cgml3_feature")):
+        return None
+    parts = [v for row in o.matrix_world for v in row]
+    if o.type == 'MESH':
+        if o.data.is_editmode:
+            import bmesh
+            bm = bmesh.from_edit_mesh(o.data)
+            bm.verts.index_update()
+            arrays = (array('f', [c for v in bm.verts for c in v.co]),
+                      array('i', [v.index for f in bm.faces for v in f.verts]),
+                      array('i', [len(f.verts) for f in bm.faces]), array('i', [f.material_index for f in bm.faces]))
+        else:
+            arrays = []
+            for seq, attr, code, width in ((o.data.vertices, "co", 'f', 3), (o.data.loops, "vertex_index", 'i', 1),
+                                           (o.data.polygons, "loop_total", 'i', 1),
+                                           (o.data.polygons, "material_index", 'i', 1)):
+                arrays.append(array(code, bytes(4 * len(seq) * width)))
+                seq.foreach_get(attr, arrays[-1])
+        parts += map(zlib.crc32, arrays)
+        for m in o.modifiers:
+            values = [getattr(m, p.identifier) for p in m.bl_rna.properties if not p.is_readonly
+                      and p.type in {'BOOLEAN', 'INT', 'FLOAT', 'ENUM', 'STRING'} and not getattr(p, "is_array", False)]
+            parts.append(zlib.crc32(repr(values).encode()))
+    return hash(tuple(parts))   # of numbers only: the same in every session
+
+
+def scene_print(scene) -> int:
+    """The same number as long as the city objects of ``scene`` are the same. The first call, and the one after undo or
+    another file, reads them all (65 ms for 4,200 objects); the others only what Blender reported as edited since."""
+    known = _prints.get(scene.session_uid)
+    if known is None:
+        _prints[scene.session_uid] = known = {o.session_uid: _object_print(o) for o in scene.objects}, {}
+    prints, edited = known
+    new = [uid for uid in edited if uid not in prints]
+    for uid, obj in edited.items():
+        try:
+            prints[uid] = _object_print(obj)
+        except ReferenceError:   # removed since
+            prints.pop(uid, None)
+    edited.clear()
+    if new or len(scene.objects) != len(prints):
+        here = {o.session_uid: o for o in scene.objects}
+        for uid in prints.keys() - here.keys():
+            del prints[uid]
+        prints.update((uid, _object_print(here[uid])) for uid in here.keys() - prints.keys())
+    return sum(filter(None, prints.values())) & 0xffffffffffffffff
 
 
 def _scene_state(scene) -> tuple:
-    return _edits, frozenset((o.session_uid, str(o.get("gml_id"))) for o in scene.objects)
+    # an id is a custom property: Blender does not report its edit
+    return scene_print(scene), frozenset((o.session_uid, gid) for o in scene.objects if (gid := o.get("gml_id")))
 
 
 @bpy.app.handlers.persistent
-def _on_undone(*_args):
-    global _edits
-    _edits += 1
+def _forget_prints(*_args):
+    _prints.clear()
 
 
 @bpy.app.handlers.persistent
 def _on_depsgraph(_scene, depsgraph):
-    """Only a free wait asks. A selection has neither flag; in Edit Mode a click counts as an edit too."""
-    global _edits
-    if _current is not None and _current.free and any(u.is_updated_geometry or u.is_updated_transform
-                                                      for u in depsgraph.updates):
-        _edits += 1
+    """Collects what may be edited. A selection has neither flag; Tab, or a move that is taken back, has one."""
+    if _prints:
+        edited = {u.id.original.session_uid: u.id.original for u in depsgraph.updates
+                  if (u.is_updated_geometry or u.is_updated_transform) and isinstance(u.id, bpy.types.Object)}
+        for _known, suspects in _prints.values():
+            suspects.update(edited)
 
 
 # --------------------------------------------------------------------------- one job at a time
@@ -719,8 +781,8 @@ def _on_undo_pre(*_args):
 
 
 classes = (CGML3_OT_job_guard, JobRunner)
-_handlers = (("undo_pre", _on_undo_pre), ("undo_post", _on_undone), ("redo_post", _on_undone),
-             ("depsgraph_update_post", _on_depsgraph))
+_handlers = (("undo_pre", _on_undo_pre), ("undo_post", _forget_prints), ("redo_post", _forget_prints),
+             ("load_post", _forget_prints), ("depsgraph_update_post", _on_depsgraph))
 
 
 def register():
@@ -735,3 +797,4 @@ def unregister():
     bpy.types.STATUSBAR_HT_header.remove(_draw_status_bar)
     for name, handler in _handlers:
         getattr(bpy.app.handlers, name).remove(handler)
+    _prints.clear()

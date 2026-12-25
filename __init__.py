@@ -1624,7 +1624,7 @@ class CGML3_OT_ExportGMLFile(background_job.JobOperator, Operator):
             notes = [n for n in (no_function_text(rec), xsd) if n]
             warn = rec["skipped"] or rec.get("not_citygml") or rec["no_function"] or rec["xsd"] == "invalid"
             job.result('WARNING' if warn else 'INFO',
-                       "; ".join([f"CityGML Export finished: {filepath}: {summary(rec)}", *notes]))
+                       "; ".join([f"CityGML Export finished: {os.path.basename(filepath)}: {summary(rec)}", *notes]))
 
         return background_job.Job(f"Exporting {os.path.basename(filepath)}", steps, undo=False, object_mode=True,
                                   on_panel=asked)

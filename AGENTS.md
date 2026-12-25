@@ -103,9 +103,10 @@ go takes `poll = background_job.poll_idle`. While a user's job runs, `agent_api`
 4. Do not change scene state for the time of the job (selection, options): pass values.
 5. Keep no evaluated depsgraph and no `id(obj)` key across a `yield`; across a free wait keep no `bpy` reference at all
    (names and ids only) and ask `job.scene()` for the scene afterwards. A step always runs with the job's own scene as
-   `bpy.context.scene`, also when the window shows another one; `job.scene_changed()` says whether the user edited, added,
-   removed or undid something since the first free wait began: a result about the scene before that is no verdict
-   (`agent_api.STALE`).
+   `bpy.context.scene`, also when the window shows another one; a job with `job.watched = True` can ask
+   `job.scene_changed()`: the city objects differ from what they were when its first free wait began, so a result
+   about them is no verdict (`agent_api.STALE`). `background_job.scene_print(scene)` is the number behind it; a stored
+   check keeps it, and the panels compare it through `registry.scene_fact`.
 6. `Job(..., object_mode=True)` leaves Edit Mode once at the start; do not force the mode back.
 7. Files go into `job.temp_dir()`, the outcome into `job.result(level, text)`; an expected failure raises `JobFailed(reason)`.
    What was made before the job started goes into `Job(..., cleanup=)`: a job cancelled while it waits never starts its

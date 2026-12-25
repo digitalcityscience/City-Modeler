@@ -18,6 +18,7 @@ import bpy
 from bpy.types import Operator
 
 from ..common import background_job, temp_folders
+from ..shared.authoring_core.blender.registry import scene_fact
 from ..shared.export_scope import scope_ids, top_level_features
 from ..shared.object_helpers import scene_maps
 from ..shared.ring_opening_sync import building_ancestor
@@ -169,6 +170,7 @@ class CGML_OT_citydoctor_validate(background_job.JobOperator, Operator):
         ids = picked_ids(context)
 
         def steps(job):
+            job.watched = True
             with _journaled(job, ids, version):
                 written = yield from agent_api._written_steps(job, ids, version, xsd=False, back=job.back)
             path, rec = written["path"], written["res"]["export"]
@@ -185,7 +187,8 @@ class CGML_OT_citydoctor_validate(background_job.JobOperator, Operator):
             buildings = agent_api.merge_validation(checks, cd)
             agent_api.store_check(job.scene(), {
                 "path": path, "buildings": buildings, "summary": geometry_checks.summary(checks),
-                "citydoctor": cd["global"], "time": agent_api._now(), "stale": stale}, replace=True)
+                "citydoctor": cd["global"], "time": agent_api._now(), "stale": stale,
+                "scene": job.scene_print()}, replace=True)
             if stale:
                 job.result('WARNING', agent_api.STALE)
             else:
@@ -372,7 +375,8 @@ class CGML_OT_repair_all(background_job.JobOperator, Operator):
             done = {}
             for code, res in results:
                 done[code] = done.get(code, 0) + max(0, res["before"] - res["after"])
-            text = ", ".join(f"{REPAIR_NAMES[c]}: {n} fixed" for c, n in done.items()) or "Nothing to repair"
+            text = ", ".join(f"{REPAIR_NAMES[c]}: {n} fixed" for c, n in done.items() if n) or (
+                "Nothing fixed" if failed or any(res["before"] for _c, res in results) else "Nothing to repair")
             if failed:
                 print("[City Modeler] Repairs not done:", *failed, sep="\n  ")
                 text = f"{len(failed)} repair{'s' * (len(failed) != 1)} not done. See the Check tab. {text}"
@@ -387,7 +391,7 @@ classes = (*classes, CGML_OT_repair_all)
 MATCH_TOL_M = 0.002   # file coordinates are written with mm precision
 COLOR_RING = (1.0, 0.1, 0.1, 0.9)
 COLOR_EDGE = (1.0, 0.75, 0.0, 0.95)
-_rows_cache = {"key": None, "rows": None, "checked": 0, "stale": False, "gen": 0}
+_rows_cache = {"key": None, "rows": None, "checked": 0, "stale": False, "scene": None, "gen": 0}
 _draw_cache = {"key": None, "batches": None}
 _draw_handle = None
 
@@ -414,12 +418,21 @@ def last_rows(scene):
         # a BuildingPart is listed beside its Building: count it as that one
         owners = {str(o["gml_id"]): _top_building(o) for o in scene.objects
                   if o.get("gml_id") and o.get("cgml3_feature") in ("Building", "BuildingPart")}
-        _rows_cache["stale"] = bool(doc.get("stale"))
-        _rows_cache["checked"] = 0 if doc.get("left_out_only") or doc.get("stale") else len(
+        _rows_cache["stale"], _rows_cache["scene"] = bool(doc.get("stale")), doc.get("scene")
+        _rows_cache["checked"] = 0 if doc.get("left_out_only") else len(
             {str(owners[g].get("gml_id")) if g in owners else g for g in doc["buildings"]})
         _rows_cache["key"] = raw
         _rows_cache["gen"] += 1
     return _rows_cache["rows"]
+
+
+def outdated(scene) -> bool:
+    """The scene is no longer the one the check in ``last_rows`` read. For drawing: compared once per change."""
+    if _rows_cache["stale"]:
+        return True
+    checked = _rows_cache["scene"]   # None: a list from an export, or a check stored by an earlier version
+    return checked is not None and checked != scene_fact(
+        bpy.context, ("scene print", scene.session_uid), lambda: background_job.scene_print(scene))
 
 
 def verdict(scene) -> tuple:
@@ -427,8 +440,8 @@ def verdict(scene) -> tuple:
     rows = last_rows(scene)
     if rows is None:
         return "Not checked yet", 'INFO'
-    if _rows_cache["stale"]:
-        return "The scene changed while checking: run Check Geometry again", 'INFO'
+    if outdated(scene):
+        return "The scene changed since the check: run Check Geometry again", 'INFO'
     n, k = _rows_cache["checked"], len(rows)
     found = f"{k} finding{'s' if k != 1 else ''}" if k else "no findings"
     if not n:  # the list came from an export (cgml.list_left_out) or the check saw no building
@@ -441,6 +454,8 @@ def save_verdict(context) -> tuple:
     """``(text, icon)`` of the last check for the Save tab; says so when it covered only some buildings."""
     from .commit_citydb import features_shown
     rows, n = last_rows(context.scene), _rows_cache["checked"]
+    if rows is not None and outdated(context.scene):
+        return "changed since the check", 'INFO'
     if rows is None or not n:
         return "not checked", 'INFO'
     total = sum(t == "Building" for _gid, t in features_shown(context).values())

@@ -67,13 +67,15 @@ def _activate_first_feature(context, new_objects) -> None:
             continue
 
 
-def finish_import(context, build, *, frame: bool = True, warnings=(), not_loaded=()):
+def finish_import(context, build, *, frame: bool = True, warnings=(), not_loaded=(), file="", filtered=False):
     """Land on the objects of ``build`` (``SceneBuild``) and return ``(level, message, summary)``.
 
-    ``level`` is ``'INFO'`` or ``'WARNING'`` (no features, or warnings).
+    ``file``: the name of a file opened whole, ``filtered``: its import filters are on; both for the text of a load
+    without any feature. ``level`` is ``'INFO'`` or ``'WARNING'`` (no features, or warnings).
     """
     new_objects = build.new_objects()
-    summary = ImportSummary(seconds=build.seconds, warnings=list(warnings), not_loaded=list(not_loaded))
+    summary = ImportSummary(seconds=build.seconds, warnings=list(warnings), not_loaded=list(not_loaded),
+                            file=file, filtered=filtered)
     summary.feature_counts = count_root_features(new_objects)
     summary.origin, summary.crs = _world_origin_and_crs(context.scene)
 
@@ -105,14 +107,14 @@ def finish_import(context, build, *, frame: bool = True, warnings=(), not_loaded
 def report_import_error(operator, exc: BaseException, log_prefix: str = "citygml_import_error") -> None:
     """One-line ERROR report; the traceback of an unexpected error goes to a Text block."""
     from ..shared.georef import CrsMismatch
-    from ..shared.load_limits import ImportNotSupported, ImportTooLarge
+    from ..shared.load_limits import ImportNotSupported, ImportTooLarge, damaged_text
 
     if isinstance(exc, CrsMismatch):  # a user decision, not a bug: no traceback
         operator.report({'ERROR'}, str(exc))
         return
     refused = isinstance(exc, (ImportNotSupported, ImportTooLarge))
     if isinstance(exc, SyntaxError):   # lxml's XMLSyntaxError
-        why = f"the file is damaged or incomplete (line {exc.lineno})"
+        why = damaged_text(exc)
     else:
         why = str(exc) if refused else unexpected(log_prefix, exc)
     try:

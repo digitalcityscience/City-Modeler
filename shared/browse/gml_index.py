@@ -32,6 +32,8 @@ import xml.parsers.expat
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from ..load_limits import damaged_text
+
 INDEX_FORMAT = 2  # 2: GroundSurface footprint rings (B14)
 CHUNK_BYTES = 1 << 20
 ENVELOPE_TOLERANCE_M = 0.01
@@ -632,7 +634,7 @@ def index_file(
             try:
                 parser.Parse(chunk, not chunk)
             except xml.parsers.expat.ExpatError as exc:
-                raise GmlIndexError(f"XML error: {exc}") from exc
+                raise GmlIndexError(damaged_text(exc)) from exc
             done += len(chunk)
             if progress is not None:
                 progress(done, idx.size, len(entries))

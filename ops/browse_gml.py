@@ -628,6 +628,7 @@ def _start_pick_mode():
 
 def browse_job(context, path: str, *, use_cache: bool = True):
     """``(session, job)``: the job indexes ``path`` and shows its outlines."""
+    from ..common.builder_support.scene_build import SceneBuild
     old = _sessions.get(_key(path))
     session = BrowseSession(path)
     if old is not None:
@@ -649,6 +650,8 @@ def browse_job(context, path: str, *, use_cache: bool = True):
     if session.fixed_origin is None and not _local_import(context):
         gr.check_crs(summary.srs_name)  # the index would re-base the World (B31)
 
+    build = SceneBuild()
+
     def worker(job):
         def progress(done, total, n):
             job.set_progress(0, 0, f"{n:,} buildings found so far")
@@ -663,6 +666,9 @@ def browse_job(context, path: str, *, use_cache: bool = True):
     def on_message(msg):
         kind = msg[0]
         if kind == "origin":
+            if session.fixed_origin is None:
+                build.world = {}
+                build.commit()   # notes the World as it is
             _apply_origin(bpy.context, session, msg[1], msg[3])
             session.index.version, session.index.srs_name = msg[2], msg[3]
             _ensure_proxy(bpy.context, session)
@@ -689,10 +695,13 @@ def browse_job(context, path: str, *, use_cache: bool = True):
         _active_key = _key(path)
         _refresh_loaded(session)
         try:
-            yield background_job.in_thread(worker, job, free=True, on_message=on_message)
-            finish(job)
+            with build:   # an error or Esc puts the World back
+                yield background_job.in_thread(worker, job, free=True, on_message=on_message)
+                finish(job)
         except BaseException as exc:
             close_session(session, remove_proxy=True)
+            unused = bpy.data.materials.get(PROXY_MATERIAL), bpy.data.node_groups.get(HIDE_NODE_GROUP)
+            bpy.data.batch_remove([b for b in unused if b is not None and not b.users])
             if isinstance(exc, GmlIndexError):
                 raise background_job.JobFailed(str(exc)) from exc
             raise

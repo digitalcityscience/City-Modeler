@@ -489,7 +489,7 @@ class CGML3_OT_ExportCityJSONFile(background_job.JobOperator, Operator):
             with export_gml.told(job, path, "CityJSON Export", asked):
                 rec = yield from export_steps(job, *args)
             export_result.done(bpy.context.scene, rec["path"], asked)
-            texts = [f"CityJSON Export finished: {path} (file check: {rec['cjval']}): "
+            texts = [f"CityJSON Export finished: {os.path.basename(path)} (file check: {rec['cjval']}): "
                      f"{export_scope.summary(rec)}", export_scope.no_function_text(rec)]
             job.result('WARNING' if rec["skipped"] or rec["notes"] or texts[1] else 'INFO',
                        "; ".join(filter(None, texts)))

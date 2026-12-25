@@ -9,10 +9,11 @@ import sys
 import tempfile
 import time
 
+import bmesh
 import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import addon, check, key, main, view, windows  # noqa: E402
+from harness import addon, check, event, key, main, view, windows  # noqa: E402
 
 bj, val, api = addon("common.background_job"), addon("ops.validation"), addon("shared.agent_api")
 gc_ = addon("shared.geometry_checks")
@@ -70,12 +71,14 @@ def roofs():
 
 
 def in_the_wait(label, edit, stale):
-    """Check Geometry, ``edit()`` while the user may work: a verdict only when nothing changed."""
+    """Check Geometry, ``edit()`` (a function or the steps of one) while the user may work: a verdict only when nothing
+    changed."""
     yield from reset()
     press("cgml.check_geometry")
     yield from until(lambda job: job.free)
     yield 0.3
-    edit()
+    yield from edit() or ()
+    check(f"{label}: made in the wait", bj.running() is not None and bj.running().free)
     yield from wait()
     text, icon = val.verdict(bpy.context.scene)
     said = len(NOTES) == 1 and (NOTES[0] == ('WARNING', api.STALE)) == stale
@@ -107,6 +110,46 @@ def outdated():
     yield from in_the_wait("a deleted building", delete_broken, True)
     check("... is not listed", broken not in {r["building"] for r in val.last_rows(bpy.context.scene)})
     yield from in_the_wait("a selection", select, False)
+
+    def grab(*keys):
+        select()
+        yield 0.1
+        for k in ("G", *keys):
+            yield from key(k)
+
+    def tab(move=False, out=True):
+        select()
+        yield 0.1
+        yield from key('TAB')
+        check("... in Edit Mode", bpy.context.mode == 'EDIT_MESH')
+        if move:
+            mesh = bmesh.from_edit_mesh(roofs()[5].data)
+            mesh.verts.ensure_lookup_table()
+            mesh.verts[0].co.z += 1
+            bmesh.update_edit_mesh(roofs()[5].data)
+            yield 0.1
+        if out:
+            yield from key('TAB')
+    yield from in_the_wait("G, Esc", lambda: grab('ESC'), False)
+    yield from in_the_wait("G, X, Enter without a movement", lambda: grab('X', 'RET'), False)
+
+    def drag():
+        select()
+        yield 0.1
+        x = roofs()[5].location.x
+        yield from key('G')
+        for i in range(1, 5):
+            event('MOUSEMOVE', 'NOTHING', dx=40 * i)
+            yield 0.05
+        event('LEFTMOUSE', 'PRESS', dx=160)
+        event('LEFTMOUSE', 'RELEASE', dx=160)
+        yield 0.1
+        check("... moved", roofs()[5].location.x != x)
+    yield from in_the_wait("G and a click elsewhere", drag, True)
+    yield from in_the_wait("Tab in and out", tab, False)
+    yield from in_the_wait("Tab in", lambda: tab(out=False), False)
+    yield from in_the_wait("a moved corner, still in Edit Mode", lambda: tab(move=True, out=False), True)
+    yield from in_the_wait("a moved corner", lambda: tab(move=True), True)
 
     # from Edit Mode, which comes back when the wait begins
     yield from reset()
@@ -140,6 +183,68 @@ def after_a_repair():
     yield from wait()
     check("Esc between the repair and its check: no folder left", NOTES[-1][1].endswith("not checked again")
           and set(folders()) <= before, (NOTES, set(folders()) - before))
+
+
+def after_a_check():
+    """The verdict lasts as long as the scene is what was checked; a redraw does not read the scene."""
+    def states():
+        with bpy.context.temp_override(window=windows()[0]):
+            return val.verdict(bpy.context.scene), val.save_verdict(bpy.context)
+
+    def says(label, valid):
+        (text, icon), (save, save_icon) = states()
+        check(label, valid == (icon != 'INFO') == (save_icon != 'INFO') and valid != ("run Check Geometry again" in text)
+              and valid != (save == "changed since the check"), (text, save))
+    yield from reset()
+    bpy.context.window_manager.cgml_panel_tab = 'CHECK'
+    press("cgml.repair_all")
+    yield from wait()
+    says("repaired and checked again: a verdict", True)
+    with view():
+        bpy.ops.ed.undo_push(message="checked")
+    calls, real = [], bj._object_print
+    bj._object_print = lambda o: calls.append(o.name) or real(o)
+    try:
+        for _ in range(5):
+            bj.tag_redraw_all()
+            yield 0.2
+        check("a redraw reads no object", not calls, len(calls))
+        with view():
+            roofs()[5].location.x += 3
+            bpy.ops.ed.undo_push(message="moved")
+        yield 0.7
+        says("an edit after the check", False)
+        check("... only edited objects are read", 0 < len(calls) < 20, len(calls))
+    finally:
+        bj._object_print = real
+    yield from key('Z', ctrl=True)
+    yield 0.7
+    says("Ctrl+Z: checked again", True)
+    with bpy.context.temp_override(window=windows()[0]):
+        bpy.data.objects.remove(roofs()[5])
+    yield 0.7
+    says("a deleted roof after the check", False)
+    for label, valid in (("a changed scene, reopened", False), ("the checked scene, reopened", True)):
+        if valid:
+            press("cgml.check_geometry")
+            yield from wait()
+        path = os.path.join(OUT, "again.blend")
+        with view():
+            bpy.ops.wm.save_as_mainfile(filepath=path)
+            bpy.ops.wm.open_mainfile(filepath=path)
+        yield 0.7
+        says(label, valid)
+    t = time.perf_counter()
+    bj._prints.clear()
+    bj.scene_print(bpy.context.scene)
+    print(f"GAP reading {len(bpy.data.objects)} objects: {(time.perf_counter() - t) * 1000:.0f} ms", flush=True)
+    # what the add-on does without changing the city model
+    with view():
+        bpy.ops.cgml3.export_gml_file(filepath=os.path.join(OUT, "c.gml"))
+        bpy.ops.object.select_all(action='SELECT')
+        bpy.ops.object.camera_add()
+    yield 0.7
+    says("an export, a selection, a camera", True)
 
 
 def swallowed():
@@ -227,6 +332,29 @@ def undo_in_open():
     after = len(bpy.data.objects), len(bpy.data.meshes), len(bpy.data.collections)
     check("a damaged file: a plain sentence, nothing left", before == after and len(NOTES) == 1
           and "Import failed: the file is damaged or incomplete (line " in NOTES[0][1], (NOTES, after))
+    damaged = {cut: open(cut, "rb").read(), os.path.join(OUT, "cut.city.json"): b'{"type": "CityJSON",\n "version": "2.0"'}
+
+    def left():
+        world = bpy.context.scene.world
+        return ([len(getattr(bpy.data, k)) for k in ("objects", "meshes", "collections", "materials", "node_groups", "worlds")],
+                sorted(world.keys()) if world else None)
+    for path, data in damaged.items():
+        with open(path, "wb") as out:
+            out.write(data)
+        for op in ("cgml3.browse_gml_file", "cgml3.import_gml_file"):
+            NOTES.clear()
+            before = left()
+            press(op, filepath=path)
+            yield from wait()
+            check(f"{op} {os.path.basename(path)}: the same sentence, nothing left", before == left() and len(NOTES) == 1
+                  and " failed: the file is damaged or incomplete (line " in NOTES[0][1], (NOTES, before, left()))
+    empty = os.path.join(OUT, "empty.gml")
+    with open(empty, "w", encoding="utf-8") as out:
+        out.write('<?xml version="1.0"?><CityModel xmlns="http://www.opengis.net/citygml/3.0"/>')
+    NOTES.clear()
+    press("cgml3.import_gml_file", filepath=empty)
+    yield from wait()
+    check("a file without buildings", [t for _l, t in NOTES] == ["No buildings, roads or city furniture found in empty.gml."], NOTES)
 
 
 def other_scene():
@@ -266,7 +394,7 @@ def test():
         bpy.data.batch_remove(roofs()[::40])
         bpy.ops.object.select_all(action='DESELECT')
         bpy.ops.wm.save_as_mainfile(filepath=BASE)
-    for part in (outdated, after_a_repair, swallowed, next_key, targets, undo_in_open, other_scene):
+    for part in (outdated, after_a_repair, after_a_check, swallowed, next_key, targets, undo_in_open, other_scene):
         print(f"--- {part.__name__}", flush=True)
         yield from part()
 

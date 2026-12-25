@@ -83,7 +83,9 @@ def test_summary_single_feature_without_crs_or_origin():
 
 
 def test_summary_no_features():
-    assert format_summary(ImportSummary()) == NO_FEATURES_MESSAGE
+    assert format_summary(ImportSummary(file="a.gml", filtered=True)) == NO_FEATURES_MESSAGE
+    assert format_summary(ImportSummary(file="a.gml")) == "No buildings, roads or city furniture found in a.gml."
+    assert format_summary(ImportSummary(warnings=["no LoD2: 1"])) == "Nothing was loaded · no LoD2: 1"
     assert NO_FEATURES_MESSAGE.startswith("0 features matched filters (bbox/LoD/type)")
 
 

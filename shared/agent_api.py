@@ -18,6 +18,7 @@ import bpy
 from mathutils import Vector
 
 from ..common import background_job, temp_folders
+from .authoring_core.blender.registry import REGISTRY
 from .busy import busy
 from .export_scope import scope_ids, top_level_features
 from .facade_surface_resolver import compute_facade_frame
@@ -891,6 +892,7 @@ def store_check(scene, doc, replace=False) -> None:
     import json
     old = json.loads(scene.get(LAST_VALIDATION_KEY) or "{}").get("path")
     scene[LAST_VALIDATION_KEY] = json.dumps(doc)
+    REGISTRY.mark_dirty()  # a custom property sends no depsgraph update: the panels ask again
     if replace and old and temp_folders.ours(os.path.dirname(old)):
         drop_files([{"path": old}])
 
@@ -977,6 +979,7 @@ def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLAN
     import json
     from . import citydoctor as cdr
     from . import geometry_checks
+    job.watched = True
     ids = _ids(building_ids)
     with scene_maps():
         asked = [_building(gid, parts=True) for gid in ids]
@@ -1016,7 +1019,8 @@ def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLAN
     found = set(geometry_checks.summary(checks)) | set((cd or {}).get("global") or {})
     out = {"path": path, "xsd": res["export"].get("xsd"), "buildings": buildings,
            "summary": geometry_checks.summary(checks), "citydoctor": cd["global"] if cd else None,
-           "advice": finding_catalog.advice(sorted(found)), "time": _now(), "stale": stale}
+           "advice": finding_catalog.advice(sorted(found)), "time": _now(), "stale": stale,
+           "scene": job.scene_print()}
     store_check(job.scene(), out)
     bad = sum(1 for b in buildings.values() if b["checks"] or b["citydoctor"])
     return result(True, message=f"{len(buildings)} building(s) checked, {bad} with findings; XSD {out['xsd']}",

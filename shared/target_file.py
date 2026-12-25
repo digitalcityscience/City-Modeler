@@ -24,6 +24,8 @@ def error_text(exc: OSError, path: str) -> str:
     if code == 206 or exc.errno == errno.ENAMETOOLONG or (os.name == "nt" and len(path) >= 260
                                                           and isinstance(exc, FileNotFoundError)):
         why = "the path is too long"
+    elif os.path.isdir(path):
+        why = "a folder has this name"
     elif isinstance(exc, PermissionError):
         why = "the file is read-only or open in another program"
     elif isinstance(exc, (FileNotFoundError, FileExistsError, NotADirectoryError)):

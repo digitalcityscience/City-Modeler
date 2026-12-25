@@ -235,8 +235,17 @@ def test_not_cityjson(tmp_path):
     with pytest.raises(GmlIndexError, match="1.0"):
         cji.index_cityjson(str(path))
     path.write_text('{\n "type": "CityJSON", ', encoding="utf-8")
-    with pytest.raises(GmlIndexError, match="Not a readable"):
+    with pytest.raises(GmlIndexError, match=r"damaged or incomplete \(line 2\)"):
         cji.index_cityjson(str(path))
+
+
+@pytest.mark.parametrize("text, line", [('{"a": 1,\n "vertices": [[1, 2, 3],\n [4, 5', 3), ('{"a": 1,\n "b": 2', 2),
+                                        ('{\n"vertices": [[1, 2, 3], [1, 2, 3],\n [1, 2, 3], [x, 5, 6],\n [1, 2, 3]]}', 3)])
+def test_a_damaged_document_names_its_line(text, line):
+    for size in (4, 1000):
+        with pytest.raises(ValueError) as exc:
+            cji.load_stepwise(text, vertex_slice=size)
+        assert exc.value.lineno == line
 
 
 def test_cancel_and_progress(big):

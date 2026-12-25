@@ -36,7 +36,8 @@ from .builder_support.scene_build import SceneBuild
 from .builder_support.v3.importer import _safe_store_json_chunks
 from ..shared.citygml_reader import read_document
 from ..shared.load_limits import (  # noqa: F401  (re-exported for callers)
-    LOAD_ALL_MAX_FEATURES, LOAD_ALL_MAX_MB, ImportNotSupported, ImportTooLarge, check_feature_count, size_notice,
+    LOAD_ALL_MAX_FEATURES, LOAD_ALL_MAX_MB, ImportNotSupported, ImportTooLarge, check_feature_count, damaged_text,
+    size_notice,
 )
 from ..shared.semantic_appearance import (
     AppearanceDiagnosticsCounters,
@@ -498,7 +499,9 @@ class CityJsonSource(GmlSource):
                 self.doc = cj.load(self.path)
             warnings, skipped = [], []
             roots = cj.read_document(self.doc, warnings, skipped, lod=self.lod)
-        except (UnicodeDecodeError, json.JSONDecodeError, cj.CityJSONError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ImportNotSupported(damaged_text(exc)) from exc
+        except cj.CityJSONError as exc:
             raise ImportNotSupported(f"Not a readable CityJSON file: {exc}") from exc
         for w in warnings:
             print("[CityJSON Reader] " + w)
@@ -600,7 +603,9 @@ def open_steps(job, source, *, frame: bool, warnings=()):
         yield progress(0, 0, "adding to the scene")
         not_loaded = yield from source.landed()
         level, message, _summary = finish_import(bpy.context, build, frame=frame,
-                                                 warnings=[*warnings, *source.notices], not_loaded=not_loaded)
+                                                 warnings=[*warnings, *source.notices], not_loaded=not_loaded,
+                                                 file=os.path.basename(source.path),
+                                                 filtered=source.filters.active or bool(getattr(source, "missing", None)))
     job.result(level, message)
 
 

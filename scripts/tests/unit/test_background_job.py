@@ -331,15 +331,38 @@ def test_scene_switched_or_removed(bj):
 
 def test_an_edit_in_a_free_wait_is_seen(bj):
     bpy = sys.modules["bpy"]
-    update = lambda **flags: SimpleNamespace(updates=[SimpleNamespace(  # noqa: E731
-        **{"is_updated_geometry": False, "is_updated_transform": False, **flags})])
-    edits = {"nothing": lambda: None, "selected": lambda: bj._on_depsgraph(None, update()),
-             "moved": lambda: bj._on_depsgraph(None, update(is_updated_transform=True)), "undone": bj._on_undone,
-             "added": lambda: bpy.context.scene.objects.append(SimpleNamespace(session_uid=1, get=lambda key: None))}
+
+    class City(dict):
+        type = 'EMPTY'
+
+        def __init__(self, uid, props):
+            super().__init__(props)
+            self.session_uid, self.original, self.matrix_world = uid, self, [(1.0, 0.0)]
+
+    def update(obj):
+        return SimpleNamespace(updates=[SimpleNamespace(id=obj, is_updated_geometry=False, is_updated_transform=True)])
+    bpy.types.Object = City
+
+    def move(back=False):
+        roof = bpy.context.scene.objects[0]
+        roof.matrix_world = [(5.0, 0.0)]
+        bj._on_depsgraph(None, update(roof))
+        if back:
+            bj.scene_print(bpy.context.scene)   # a redraw in between
+            roof.matrix_world = [(1.0, 0.0)]
+            bj._on_depsgraph(None, update(roof))
+    edits = {"nothing": lambda: None, "Tab, G and Esc": lambda: bj._on_depsgraph(None, update(bpy.context.scene.objects[0])),
+             "moved and back": lambda: move(True), "a camera": lambda: bpy.context.scene.objects.append(City(3, {})),
+             "undone, the same": bj._forget_prints, "moved": move, "removed": lambda: bpy.context.scene.objects.pop(),
+             "added": lambda: bpy.context.scene.objects.append(City(3, {"gml_id": "c"})),
+             "another id": lambda: bpy.context.scene.objects[0].update(gml_id="z")}
     for name, edit in edits.items():
         go, seen = threading.Event(), []
+        bpy.context.scene.objects[:] = [City(1, {"gml_id": "a"}), City(2, {"cgml3_feature": "RoofSurface"})]
+        bj._prints.clear()
 
         def steps(job):
+            job.watched = True
             yield bj.in_thread(go.wait, 5, free=True)
             seen.append(job.scene_changed())
         job = bj._current = bj.Job("Checking", steps)
@@ -347,7 +370,7 @@ def test_an_edit_in_a_free_wait_is_seen(bj):
         edit()
         go.set()
         drive(job)
-        assert seen == [name not in ("nothing", "selected")], name
+        assert seen == [name in ("moved", "removed", "added", "another id")], name
 
 
 def test_cleanup_runs_at_every_end(bj):
