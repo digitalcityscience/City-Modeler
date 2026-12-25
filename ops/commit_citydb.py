@@ -50,6 +50,8 @@ from .browse_gml import FEATURE_ID_PROP, SOURCE_KIND_PROP, SOURCE_PATH_PROP, _re
 from ..shared import cityjson_open as co
 
 COMMIT_JOB = "citydb-commit"
+NOTHING = "Nothing to commit: the scene matches the database"
+NO_MODEL = "Connect and pick a city model first (Open > Database)"
 DETAILS = "Details: see the log"   # its name is known once it is written
 TRACKED_PROP = "cgml3_db_tracked"
 FINGERPRINT_PROP = "cgml3_db_fingerprint"
@@ -203,11 +205,22 @@ def scan(context) -> Optional[Tuple[str, List[Change]]]:
     path = update_citydb._scene_key(context)
     if not path:
         return None
-    scene = context.scene
+    steps = scan_steps(context.scene, path)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            return path, end.value
+
+
+def scan_steps(scene, path: str):
+    """The changes of the scene against the city model ``path``, a step per building."""
     known = tracked(scene, path)
     feats: Dict[str, Tuple[str, bool]] = {}
     kids = children_map()
-    for gid, obj in export_scope.top_level_feature_objects(scene).items():
+    objs = export_scope.top_level_feature_objects(scene)
+    for n, (gid, obj) in enumerate(objs.items()):
+        yield background_job.progress(n, len(objs), "buildings compared")
         if (gid not in known and obj.get(SOURCE_KIND_PROP) == "citydb" and obj.get(SOURCE_PATH_PROP) == path
                 and obj.get(bc.OBJECTID_PROP) == gid):
             # loaded before B84: the feature id is on the object, no fingerprint -> "changed"
@@ -218,7 +231,7 @@ def scan(context) -> Optional[Tuple[str, List[Change]]]:
         if is_shell(obj, kids):
             continue
         feats[gid] = (obj.name, gid in known and obj.get(FINGERPRINT_PROP) == fingerprint(obj, kids=kids))
-    return path, changes.classify(feats, known)
+    return changes.classify(feats, known)
 
 
 def scan_cached(context):
@@ -242,36 +255,41 @@ def selected_shown(context) -> List[str]:
 def commit_job(context, objectids: Optional[Iterable[str]] = None):
     """The job that writes the pending changes (all, or those of ``objectids``).
 
-    Raises ``RuntimeError`` / ``InvalidId`` / ``CityDBError`` before anything is written.
+    Raises ``RuntimeError`` / ``CityDBError`` before it starts.
     """
-    from ..citydb import client
-
-    background_job.leave_edit_mode()   # the scan reads the meshes
-    found = scan(context)
-    if found is None:
-        raise RuntimeError("Connect and pick a city model first (Open > Database)")
+    if not update_citydb._scene_key(context):
+        raise RuntimeError(NO_MODEL)
     only = None if objectids is None else set(objectids)
-    todo = [c for c in changes.pending(found[1]) if only is None or c.objectid in only]
-    if not todo:
-        raise RuntimeError("Nothing to commit: the scene matches the database")
-    for c in todo:
-        update.validate_objectid(c.objectid)
     session = bc._session_for_scene(context)
     world = gr.world()
     crs = world.get(gr.CRS) if world is not None else None
     if session.srid and crs and not gr.same_crs(crs, f"EPSG:{session.srid}"):
         # citydb-tool does not reproject on import
-        raise RuntimeError(f"The scene is in {crs}, the city model in EPSG:{session.srid}: nothing written")
+        raise background_job.JobFailed(f"the scene is in {crs}, the city model in EPSG:{session.srid}. Nothing written")
     target = session.target
     password = bc._password(target)
     prefs = bc._tool_prefs(context)
+
+    def steps(job):
+        found = yield from scan_steps(job.scene(), session.path)
+        todo = [c for c in changes.pending(found) if only is None or c.objectid in only]
+        if not todo:
+            job.result('ERROR', NOTHING)
+            raise background_job.JobFailed(NOTHING)
+        job.title = (f"Saving to database: {changes.summary(todo).replace(' · ', ', ')} "
+                     f"building{'s' if len(todo) != 1 else ''}")
+        yield from _write_steps(job, session, target, password, prefs, todo)
+
+    return background_job.Job("Saving to database", steps, name=COMMIT_JOB, object_mode=True, on_panel=True)
+
+
+def _write_steps(job, session, target, password, prefs, todo):
+    """Export ``todo``, ask the database, write."""
+    from ..citydb import client
+
     write = [c for c in todo if c.kind in (NEW, CHANGED)]
     write_ids = [c.objectid for c in write]
-    replaced = sum(1 for c in write if c.kind == CHANGED)
 
-    title = (f"Saving to database: {changes.summary(todo).replace(' · ', ', ')} "
-             f"building{'s' if len(todo) != 1 else ''}")
-    job = background_job.Job(title, lambda job: steps(job), name=COMMIT_JOB, on_panel=True)
     path = os.path.join(job.temp_dir(), "commit.gml")
     opt = export_gml.options(srs_name=f"EPSG:{session.srid}" if session.srid else "", scope='IDS',
                              scope_gml_ids=",".join(write_ids))
@@ -295,7 +313,8 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         _info, used = client.verify_target(target, password)
         before = versions(used)
         result = {"before": before, "log": "", "used": used, "tool": CityDBTool(prefs),
-                  "conflicts": changes.conflicts(todo, {oid: [r.id for r in rows] for oid, rows in before.items()})}
+                  "conflicts": changes.conflicts(todo, {oid: [r.id for r in rows] for oid, rows in before.items()},
+                                                session.accepted)}
         if result["conflicts"] or not write:
             return result
         job.set_progress(0, 0, "checking what would change")
@@ -304,11 +323,12 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
             cancelled=job.cancelled)
         result["log"] = log
         report = update.parse_import_log(log)
+        replaced = sum(len(before[c.objectid]) for c in write)
         if not ok:
             result["problem"] = "Checking the changes failed; nothing written. " + DETAILS
         elif report.duplicates != replaced:
             result["problem"] = (f"The database would replace {report.duplicates} building"
-                                 f"{'s' if report.duplicates != 1 else ''} but you changed {replaced}. Nothing written")
+                                 f"{'s' if report.duplicates != 1 else ''} instead of {replaced}. Nothing written")
         elif report.problems:
             result["problem"] = f"The database reports: {report.problems[0]}. Nothing written"
         return result
@@ -316,8 +336,9 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
     def commit(result):
         problem, log = update.write_versions(
             result["tool"], path if write else "", conn_kw,
-            lambda: client.connect(target.server, target.database, result["used"]), target.schema, write_ids,
-            [r.id for rows in result["before"].values() for r in rows], on_output=on_output)
+            lambda: client.connect(target.server, target.database, result["used"]), target.schema,
+            update.import_options('TERMINATE', preview=False), end="terminate",
+            expect=(write_ids, [r.id for rows in result["before"].values() for r in rows]), on_output=on_output)
         result["log"] += "\n" + log
         if problem:
             result["problem"] = f"{problem}; nothing written. {DETAILS}"
@@ -340,8 +361,10 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         notes.extend(filter(None, (rec["geometry_skipped"] and export_scope.skipped_text(rec["geometry_skipped"]),
                                    export_gml.xsd_warning(rec))))
 
-    def steps(job):
+    def steps():
         with update_citydb.recorded(job, session, commit=True):
+            for c in todo:
+                update.validate_objectid(c.objectid)
             # not free waits: an edit made meanwhile would be stamped below as if it had been written
             with export_gml.new_ids() as ids:
                 if write:
@@ -402,7 +425,29 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         session.message = text
         job.result('WARNING' if any("format warning" in n for n in notes) else 'INFO', text)
 
-    return job
+    yield from steps()
+
+
+def list_job(context, ids: Optional[Iterable[str]]):
+    """The job that fills the list of the commit dialog and opens it. Nothing is written."""
+    only = None if ids is None else set(ids)
+    path = update_citydb._scene_key(context)
+
+    def steps(job):
+        found = yield from scan_steps(job.scene(), path)
+        todo = [c for c in changes.pending(found) if only is None or c.objectid in only]
+        if not todo:
+            job.result('INFO', NOTHING)
+            return
+        items = bpy.context.window_manager.cgml3_db_commit_items
+        items.clear()
+        for c in sorted(todo, key=lambda c: (changes.PENDING.index(c.kind), c.name or c.objectid)):
+            item = items.add()
+            item.objectid, item.kind = c.objectid, c.kind
+            item.label = c.objectid if c.name in ("", c.objectid) else f"{c.name}  ({c.objectid})"
+        bpy.ops.cgml3.db_commit('INVOKE_DEFAULT', from_dialog=True)
+
+    return background_job.Job("Comparing the scene with the database", steps, undo=False, object_mode=True)
 
 
 # --------------------------------------------------------------------------- operators
@@ -436,22 +481,12 @@ class CGML3_OT_db_commit(background_job.JobOperator, bpy.types.Operator):
         return export_scope.parse_ids(self.objectids) or None
 
     def invoke(self, context, event):
-        found = scan(context)
-        if found is None:
-            self.report({'ERROR'}, "Connect and pick a city model first (Open > Database)")
-            return {'CANCELLED'}
-        ids = self._ids(context)
-        todo = [c for c in changes.pending(found[1]) if ids is None or c.objectid in ids]
-        if not todo:
-            self.report({'INFO'}, "Nothing to commit: the scene matches the database")
-            return {'CANCELLED'}
-        items = context.window_manager.cgml3_db_commit_items
-        items.clear()
-        for c in sorted(todo, key=lambda c: (changes.PENDING.index(c.kind), c.name or c.objectid)):
-            item = items.add()
-            item.objectid, item.kind = c.objectid, c.kind
-            item.label = c.objectid if c.name in ("", c.objectid) else f"{c.name}  ({c.objectid})"
-        self.from_dialog = True
+        if not self.from_dialog:   # the comparison takes a while with many buildings: it opens the dialog when done
+            if not update_citydb._scene_key(context):
+                self.report({'ERROR'}, NO_MODEL)
+                return {'CANCELLED'}
+            background_job.start(list_job(context, self._ids(context)))
+            return {'INTERFACE'}
         return context.window_manager.invoke_props_dialog(self, width=520, title="Commit to 3DCityDB",
                                                           confirm_text="Commit")
 
@@ -500,7 +535,7 @@ class CGML3_OT_db_keep(bpy.types.Operator):
 
 
 class CGML3_OT_db_resolve(bpy.types.Operator):
-    """Keep my version: the next commit replaces the database row of this feature with the scene's"""
+    """Keep my version: the next commit replaces what the database has of this feature with the scene's"""
     bl_idname = "cgml3.db_resolve"
     bl_label = "Keep My Version"
     bl_options = {'REGISTER', 'UNDO'}
@@ -515,9 +550,7 @@ class CGML3_OT_db_resolve(bpy.types.Operator):
             self.report({'ERROR'}, "No conflict known for this feature; commit again")
             return {'CANCELLED'}
         ids = entry["ids"]
-        if len(ids) > 1:
-            self.report({'ERROR'}, f"{len(ids)} active versions in the database: use Save > Database > Advanced > Overwrite by ID")
-            return {'CANCELLED'}
+        session.accepted[self.objectid] = ids   # more than one after a connection that broke while saving
         root = export_scope.top_level_feature_objects(context.scene).get(self.objectid)
         if ids:  # the database row becomes the base; no fingerprint -> "changed"
             track(context.scene, session.path, add={self.objectid: ids[0]})

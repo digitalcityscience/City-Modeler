@@ -2103,14 +2103,14 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         default='import_all'
     )
     pre_delete_existing_features: BoolProperty(
-        name="Remove old versions first",
-        description="Before the upload, delete or terminate the database features with the GML ids of the scene "
-                    "(separate citydb-tool delete run)",
+        name="Replace old versions",
+        description="The uploaded features replace the database features with the same GML ids. Both happens in one "
+                    "step: when the upload breaks, the old versions stay",
            default=True,
     )
     pre_delete_mode: EnumProperty(
         name="Removal",
-        description="How the old versions are removed (citydb-tool delete --delete-mode)",
+        description="What happens to the versions that are replaced",
         items=[
             ('delete', 'Delete', 'Delete the old versions'),
             ('terminate', 'Terminate', 'Terminate the old versions (history kept)'),
@@ -2363,23 +2363,17 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         _db_appearance_themes = [s.strip() for s in self.import_appearance_themes.split(",") if s.strip()] or None
 
         _import_feature_ids = _db_feature_ids
-        # B56: without explicit ids the pre-delete takes the ids written to the upload file (below),
-        # not every feature of the scene: a scoped export must not delete what it does not re-import.
-        _pre_delete_from_file = self.pre_delete_existing_features and not _db_feature_ids
         if self.pre_delete_existing_features and not self.import_feature_ids.strip():
-            # The IDs are only needed for the delete; the import GML already contains the
-            # correct feature set. Passing them through to the import command would exceed
+            # The import GML already contains the correct feature set. Passing them through to the import command would exceed
             # the Windows command-line length limit (WinError 206) for large scenes.
             _import_feature_ids = None
 
         conn = dict(host=self.db_host, port=self.db_port, db=self.db_name, user=self.db_user,
                     password=db_password, sslmode=target.server.sslmode, db_schema=(self.db_schema.strip() or None))
-        delete_kw = None
-        if self.pre_delete_existing_features:
-            delete_kw = dict(conn, delete_mode=self.pre_delete_mode, type_names=_db_type_names,
-                             feature_ids=_db_feature_ids)
+        # only what was written is replaced: a scoped or filtered upload removes nothing else (B56)
+        end = (self.pre_delete_mode if self.pre_delete_existing_features
+               else self.import_mode if self.import_mode in {'delete', 'terminate'} else "")
         import_kw = dict(
-            conn,
             config_file=(self.import_config or None),
             # Import-Optionen
             import_mode=self.import_mode if self.import_mode != 'import_all' else None,
@@ -2419,19 +2413,16 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         def progress(_line):
             """Reading the output line by line is what makes it cancellable; the lines go to the log only."""
 
-        def delete():
-            print(f"[3DCityDB] Pre-Delete: mode={delete_kw['delete_mode']}, ids={len(delete_kw['feature_ids'] or [])}")
-            return tool.delete_features_from_db(**delete_kw, on_output=progress)
-
         def write():
-            return tool.import_citygml_to_db(gml, **import_kw, on_output=progress)
+            from .citydb import client, update
+            return update.write_versions(
+                tool, gml, conn, lambda: client.connect(target.server, target.database, conn["password"]),
+                target.schema, import_kw, end=end, on_output=progress)
 
         def steps(job):
             # the target is checked before the time for the export is spent
             job.set_progress(0, 0, "connecting")
-            password = yield background_job.in_thread(_verify_db_target, target, db_password)
-            for kw in filter(None, (import_kw, delete_kw)):
-                kw["password"] = password
+            conn["password"] = yield background_job.in_thread(_verify_db_target, target, db_password)
             with export_gml.new_ids() as ids:
                 export_gml.normalize_lods(job, opt)
                 try:
@@ -2441,15 +2432,9 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
                     raise background_job.JobFailed(str(exc)) from exc
                 store_record(job.scene(), rec)
                 notes = "; ".join(filter(None, (summary(rec), no_function_text(rec))))
-                if _pre_delete_from_file:
-                    if not rec["written"]:
-                        msg = ("Nothing uploaded and nothing removed: no feature with a gml:id was written. "
-                               "Check that the objects have valid gml_id properties.")
-                        log_text_to_blender("citydb_delete", msg)
-                        job.result('ERROR', msg)
-                        raise background_job.JobFailed(msg)
-                    delete_kw["feature_ids"] = list(rec["written"])
-                    print(f"[3DCityDB] Pre-Delete: {len(rec['written'])} IDs = the features written to the upload file")
+                if end and not rec["written"]:
+                    raise background_job.JobFailed("No feature with a gml:id was written, so nothing can be replaced. "
+                                                   "Check that the objects have valid gml_id properties")
                 job.set_progress(0, 0, "checking the file format")
                 problem, warning, xsd_log = yield background_job.in_thread(_validate_citygml, gml, xsd, lenient, free=True)
                 if xsd_log:
@@ -2458,22 +2443,19 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
                     raise background_job.JobFailed(problem)
                 if warning:
                     print(f"[CityGML Export] XSD warning (tolerated): {warning}")
-            todo = [("saving to the database", write, "citydb_import", "Upload to the database failed; "
-                     "part of the buildings may be written."
-                     if delete_kw is None else "Upload failed after the old buildings were removed. Upload again.")]
-            # not cancelled half way: citydb-tool writes in batches, some buildings would be there already
-            yield background_job.last_step(todo[0][0] if delete_kw is None else "removing old versions")
-            if delete_kw is not None:
-                todo.insert(0, ("removing old versions", delete, "citydb_delete",
-                                "Removing the old buildings failed; nothing uploaded."))
-            for text, call, log_name, failed in todo:
-                job.set_progress(0, 0, text)
-                ok, log = yield background_job.in_thread(call, free=True)
-                log_name = log_text_to_blender(log_name, log)
-                if not ok:
-                    job.result('ERROR', _citydb_tool_unsupported_message(log)
-                               or f"{failed} Details: Text Editor > {log_name}")
-                    raise background_job.JobFailed(job.message)
+            # not cancelled half way: other people would see part of the buildings
+            yield background_job.last_step("saving to the database")
+            try:
+                problem, log = yield background_job.in_thread(write, free=True)
+            except Exception as exc:
+                print(f"[3DCityDB] {type(exc).__name__}: {exc}")
+                job.result('ERROR', f"{job.title} failed: the connection broke while saving. Some buildings may be "
+                                    "there twice: upload again with Replace old versions.")
+                raise background_job.JobFailed(job.message) from exc
+            log_name = log_text_to_blender("citydb_import", log)
+            if problem:
+                raise background_job.JobFailed(_citydb_tool_unsupported_message(log)
+                                               or f"{problem}; nothing written. Details: Text Editor > {log_name}")
             if warning:
                 job.result('WARNING', f"Finished with a format warning (see Text Editor > {xsd_name}). {notes}")
             else:

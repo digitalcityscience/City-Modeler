@@ -26,3 +26,9 @@ def test_conflicts():
     assert "already in the database" in got["n"]
     assert "no longer in the database" in got["c"]
     assert "now id 8" in got["b"] and "now id 3, 4" in got["d"]
+
+
+def test_keep_my_version_accepts_exactly_the_versions_it_was_shown():
+    todo = [Change(CHANGED, "two", 1)]
+    assert changes.conflicts(todo, {"two": [1, 2]}, {"two": [1, 2]}) == {}
+    assert set(changes.conflicts(todo, {"two": [1, 2, 3]}, {"two": [1, 2]})) == {"two"}

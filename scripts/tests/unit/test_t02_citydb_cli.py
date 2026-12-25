@@ -64,13 +64,12 @@ def test_export_puts_credentials_in_env_only(cli, tmp_path):
     assert "objectId IN ('DEHHALKAJ0000yAZ')" in args
 
 
-def test_import_and_delete_use_env_too(cli, tmp_path):
+def test_import_uses_env_too(cli, tmp_path):
     gml = tmp_path / "in.gml"
     gml.write_text("<x/>")
     tool = cli.CityDBTool(_prefs(citydb_exe="citydb"))
     calls = _capture(tool)
     tool.import_citygml_to_db(str(gml), **CONN)
-    tool.delete_features_from_db(**CONN, feature_ids=["a", "b"])
     for args, env in calls:
         assert SECRET not in " ".join(args)
         assert env["CITYDB_PASSWORD"] == SECRET

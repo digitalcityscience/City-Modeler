@@ -50,8 +50,10 @@ def pending(changes: Sequence[Change]) -> List[Change]:
     return [c for c in changes if c.kind in PENDING]
 
 
-def conflicts(changes: Sequence[Change], active: Mapping[str, Sequence[int]]) -> Dict[str, str]:
-    """``{objectid: why the commit must not run}``; ``active``: active feature ids per objectid now.
+def conflicts(changes: Sequence[Change], active: Mapping[str, Sequence[int]],
+              accepted: Mapping[str, Sequence[int]] = {}) -> Dict[str, str]:
+    """``{objectid: why the commit must not run}``; ``active``: active feature ids per objectid now;
+    ``accepted``: the ids the user said may be replaced (Keep My Version).
 
     A commit only replaces rows the scene was loaded from: a new feature must not
     exist yet, a changed or deleted one must still be the row that was loaded.
@@ -59,6 +61,8 @@ def conflicts(changes: Sequence[Change], active: Mapping[str, Sequence[int]]) ->
     out: Dict[str, str] = {}
     for c in changes:
         ids = sorted(int(i) for i in active.get(c.objectid, ()))
+        if ids and ids == sorted(accepted.get(c.objectid, ())):
+            continue
         now = "id " + ", ".join(str(i) for i in ids)
         if c.kind == NEW and ids:
             out[c.objectid] = f"already in the database ({now}), but not loaded from it"

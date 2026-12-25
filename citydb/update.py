@@ -89,24 +89,34 @@ class DatabaseChanged(Exception):
     """Somebody else wrote one of the features while this write was running."""
 
 
-def write_versions(tool, path: str, conn_kw: Mapping, connect, schema: str, objectids: Sequence[str],
-                   old_ids: Sequence[int], *, delete_old: bool = False, on_output=None) -> Tuple[str, str]:
-    """Replace the current rows ``old_ids`` with the features ``objectids`` of ``path``: all of it or nothing.
+def write_versions(tool, path: str, conn_kw: Mapping, connect, schema: str, options: Mapping, *, end: str = "",
+                   expect: Optional[Tuple[Sequence[str], Sequence[int]]] = None, on_output=None) -> Tuple[str, str]:
+    """Import the features of ``path`` and end the current rows they replace: all of it or nothing.
 
     The new rows are imported beside the old ones, under a reason only this write has; then one transaction ends the
-    old ones. Whatever breaks before that, the new rows are deleted again. ``path`` may be empty: only end
-    ``old_ids``. Returns ``(problem, log)``; raises when nobody can tell whether it is written (connection lost).
+    old ones (``end``: 'terminate' or 'delete' the current rows with the gml:ids that were written, '' leaves them).
+    Whatever breaks before that, the new rows are deleted again. ``expect``: the ``(objectids, feature ids)`` that
+    must be written and ended, nothing else; ids of deleted buildings are among them, and ``path`` may be empty.
+    ``options``: the other arguments of ``import_citygml_to_db``.
+    Returns ``(problem, log)``; raises when nobody can tell whether it is written (connection lost).
     """
     marker = f"{DEFAULT_REASON} {uuid.uuid4().hex[:12]}"
+    options = {**options, "reason_for_update": marker}
+    if end:
+        options["import_mode"] = "import_all"
     problem, log, swapped = "Writing to the database failed", "", False
+    try:
+        with connect() as conn:
+            since = last_id(conn, schema)
+    except Exception as exc:   # before anything is written
+        return problem, f"{type(exc).__name__}: {exc}"
     try:
         ok = True
         if path:
-            options = {**import_options('TERMINATE', preview=False, reason=marker), "import_mode": "import_all"}
             ok, log = tool.import_citygml_to_db(path, **conn_kw, **options, on_output=on_output)
         if ok:
             with connect() as conn:
-                swap_versions(conn, schema, marker, objectids, old_ids, delete_old)
+                swap_versions(conn, schema, marker, since, end, expect)
                 swapped = True
             return "", log
     except DatabaseChanged:
@@ -116,44 +126,56 @@ def write_versions(tool, path: str, conn_kw: Mapping, connect, schema: str, obje
             raise
         log += f"\n{type(exc).__name__}: {exc}"
     with connect() as conn:
-        discard_versions(conn, schema, marker)
+        discard_versions(conn, schema, marker, since)
     return problem, log
 
 
-def swap_versions(conn, schema: str, marker: str, objectids: Sequence[str], old_ids: Sequence[int],
-                  delete_old: bool) -> None:
-    """End ``old_ids``; the rows of ``marker`` are the only current ones then. In the caller's transaction."""
+def last_id(conn, schema: str) -> int:
+    """Every feature row written from now on has a higher id (so that a write finds its rows without a full scan)."""
+    from .client import _psycopg
+    _, sql = _psycopg()
+    return conn.execute(sql.SQL("SELECT coalesce(max(id), 0) FROM {}").format(sql.Identifier(schema, "feature"))).fetchone()[0]
+
+
+def swap_versions(conn, schema: str, marker: str, since: int, end: str,
+                  expect: Optional[Tuple[Sequence[str], Sequence[int]]]) -> None:
+    """End the old rows; those of ``marker`` are the only current ones then. In the caller's transaction."""
     from .client import _psycopg
     _, sql = _psycopg()
     conn.read_only = False
-    feature = sql.Identifier(schema, "feature")
-    old = sorted(old_ids)
-    new = conn.execute(sql.SQL("SELECT id, objectid, creation_date FROM {} WHERE objectid = ANY(%s) AND reason_for_update = %s "
-                               "AND termination_date IS NULL").format(feature), [list(objectids), marker]).fetchall()
-    if sorted(r[1] for r in new) != sorted(objectids):
-        raise RuntimeError(f"{len(new)} of {len(objectids)} buildings were written")
-    # locked, so that two commits of the same building cannot both end the old row
-    current = conn.execute(sql.SQL(
-        "SELECT id FROM {} WHERE (id = ANY(%s) OR objectid = ANY(%s)) AND termination_date IS NULL "
-        "AND reason_for_update IS DISTINCT FROM %s ORDER BY id FOR UPDATE").format(feature),
-        [old, list(objectids), marker]).fetchall()
-    if [r[0] for r in current] != old:
+    tables = {"f": sql.Identifier(schema, "feature"), "c": sql.Identifier(schema, "objectclass")}
+    new = conn.execute(sql.SQL(
+        "SELECT f.objectid, f.creation_date FROM {f} f JOIN {c} c ON c.id = f.objectclass_id AND c.is_toplevel = 1 "
+        "WHERE f.id > %s AND f.reason_for_update = %s").format(**tables), [since, marker]).fetchall()
+    ids = sorted(r[0] for r in new)
+    if expect is not None and ids != sorted(expect[0]):
+        raise RuntimeError(f"{len(new)} of {len(expect[0])} buildings were written")
+    if not end:
+        return
+    # locked, so that two writes of the same building cannot both end the old row
+    old = [r[0] for r in conn.execute(sql.SQL(
+        "SELECT f.id FROM {f} f JOIN {c} c ON c.id = f.objectclass_id AND c.is_toplevel = 1 "
+        "WHERE (f.id = ANY(%s) OR f.objectid = ANY(%s)) AND f.termination_date IS NULL "
+        "AND f.reason_for_update IS DISTINCT FROM %s ORDER BY f.id FOR UPDATE OF f").format(**tables),
+        [list(expect[1]) if expect else [], ids, marker]).fetchall()]
+    if expect is not None and old != sorted(expect[1]):
         raise DatabaseChanged()
-    if old and delete_old:
+    if old and end == "delete":
         conn.execute("SELECT count(*) FROM citydb_pkg.delete_feature(%s::bigint[], %s::text)", [old, schema])
     elif old:
-        # the old version ends when the new one starts
+        # a commit writes "now" as the creation date: the old version ends when the new one starts
+        started = min((r[1] for r in new if r[1]), default=None) if expect else None
         conn.execute("SELECT count(*) FROM citydb_pkg.terminate_feature(%s::bigint[], %s::text, "
                      "jsonb_strip_nulls(jsonb_build_object('termination_date', %s::timestamptz)))",
-                     [old, schema, min((r[2] for r in new if r[2]), default=None)])
+                     [old, schema, started])
 
 
-def discard_versions(conn, schema: str, marker: str) -> None:
+def discard_versions(conn, schema: str, marker: str, since: int) -> None:
     from .client import _psycopg
     _, sql = _psycopg()
     conn.read_only = False
-    ids = [r[0] for r in conn.execute(sql.SQL("SELECT id FROM {} WHERE reason_for_update = %s").format(
-        sql.Identifier(schema, "feature")), [marker]).fetchall()]
+    ids = [r[0] for r in conn.execute(sql.SQL("SELECT id FROM {} WHERE id > %s AND reason_for_update = %s").format(
+        sql.Identifier(schema, "feature")), [since, marker]).fetchall()]
     if ids:
         conn.execute("SELECT count(*) FROM citydb_pkg.delete_feature(%s::bigint[], %s::text)", [ids, schema])
 

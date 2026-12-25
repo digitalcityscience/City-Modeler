@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import zipfile
+from contextlib import contextmanager
 
 import bpy
 
@@ -59,7 +60,7 @@ def buildings(schema=LIVE):
 def checksum(schema=LIVE):
     return psql("SELECT md5(" + " || ".join(
         f"coalesce((SELECT string_agg(t::text, '|' ORDER BY id) FROM {schema}.{t} t), '')"
-        for t in ("feature", "property", "geometry_data", "appearance")) + ")")
+        for t in ("feature", "property", "geometry_data", "appearance", "surface_data", "tex_image", "address", "implicit_geometry")) + ")")
 
 
 def refuse(when, schema=LIVE):
@@ -86,13 +87,13 @@ def beat():
     return 0.02
 
 
-def press(idname, **kw):
-    """The button as if its dialog had just been confirmed."""
+def press(idname, dialog=False, **kw):
+    """The button as if its dialog had just been confirmed (``dialog``: the button itself)."""
     cat, name = idname.split(".")
     op = getattr(getattr(bpy.ops, cat), name)
     rna = getattr(bpy.types, op.idname())
     own = rna.__dict__.get("invoke")
-    if own:
+    if own and not dialog:
         rna.invoke = lambda self, context, event: self.execute(context)
     try:
         with view():
@@ -101,7 +102,7 @@ def press(idname, **kw):
             except RuntimeError as exc:   # refused before anything started
                 NOTES.append(('ERROR', str(exc).strip()))
     finally:
-        if own:
+        if own and not dialog:
             rna.invoke = own
 
 
@@ -139,6 +140,7 @@ def go(label, idname, esc=None, words=(), level='INFO', limit=GAP_S, **kw):
         print(f"     status: {text}")
     print(f"     result: {said}", flush=True)
     check(f"{label}: the result", NOTES and NOTES[-1][0] == level and all(w in said for w in words), said)
+    check(f"{label}: said once", said.lower().count("nothing w") <= 1, said)
     check(f"{label}: no jargon", not [w for w in JARGON if w in said or any(w in t for t in seen)], said)
     if not os.environ.get("CITY_MODELER_NO_TIMES"):
         check(f"{label}: the window stays alive", gap <= limit and last <= LAST_S, f"{gap:.2f} s, {last:.2f} s")
@@ -224,6 +226,7 @@ def load():
 def commit(ids):
     a, b, c, d = ids[:4]
     yield from go("Commit, nothing changed", "cgml3.db_commit", level='ERROR', words=["Nothing to commit"])
+    yield from go("Commit button, nothing changed", "cgml3.db_commit", dialog=True, words=["Nothing to commit"])
     lift(a)
     before = checksum()
     # the first export of a session loads the writer; without .pyc files (this test's profile) that is 0.2 to 0.26 s
@@ -259,7 +262,7 @@ def commit(ids):
     assert ok, log
     before = checksum()
     yield from go("Commit, changed by someone else", "cgml3.db_commit", level='ERROR',
-                  words=["1 of the buildings changed in the database too", "Nothing written"])
+                  words=["1 of the buildings changed in the database too (see the Save tab). Nothing written."])
     check("... not even the building without a conflict", checksum() == before and rows(a)[-1][0] != old
           and set(kinds()) == {a, b}, kinds())
     with view():
@@ -295,13 +298,74 @@ def many(ids):
         lift(i)
     before = checksum()
     refuse(f"INSERT NEW.objectid = '{ids[19 + MANY]}'")
-    # pressing the button compares every loaded building with what was loaded: 0.2 s for 140, 0.26 s on a busy machine
-    yield from go(f"Commit {MANY} changed, the last one is refused", "cgml3.db_commit", limit=0.35, level='ERROR',
+    yield from go(f"Commit {MANY} changed, the last one is refused", "cgml3.db_commit", level='ERROR',
                   words=["Writing to the database failed"])
     accept()
     check("... none is written", checksum() == before)
-    yield from go(f"Commit {MANY} changed", "cgml3.db_commit", limit=0.35, words=[f"{MANY} updated"])
+    yield from go(f"Commit {MANY} changed", "cgml3.db_commit", words=[f"{MANY} updated"])
     check("... every one once", buildings() == 299 and not kinds(), (buildings(), len(kinds())))
+
+
+def dialog(ids):
+    """The Commit button with every building loaded: the list, nothing written; then OK in the dialog."""
+    pick(ids[20 + MANY:])
+    yield from go("Load the rest", "cgml3.db_browse_load", words=["Imported "])
+    n = len(bc.active_session(bpy.context).loaded)
+    check("nearly all 300 are loaded", n > 290, n)
+    a = ids[200]
+    lift(a)
+    before = checksum()
+    NOTES.clear()
+    t0, seen = time.perf_counter(), []
+    press("cgml3.db_commit", dialog=True)
+    pressed = time.perf_counter() - t0
+    while bj.running() is not None:
+        seen.append(bj.status_text())
+        yield 0.02
+    t1 = time.perf_counter()
+    draws = [t for t, _s in DRAWS if t0 <= t <= t1]
+    gap = max(b - a for a, b in zip([t0, *draws], [*draws, t1]))
+    print(f"TIME Commit button to its dialog, {n} loaded: {t1 - t0:.2f} s, pressing the button {pressed * 1000:.0f} ms, "
+          f"longest without a frame {gap * 1000:.0f} ms; {seen[-1]}", flush=True)
+    items = [(i.kind, i.objectid) for i in bpy.context.window_manager.cgml3_db_commit_items]
+    check("the dialog lists the change, nothing is written", items == [("changed", a)] and not NOTES and checksum() == before, items)
+    check("the comparison leaves the window alive", gap <= GAP_S, gap)
+    yield 0.5
+    yield from key('RET')   # OK
+    end = time.perf_counter() + 60
+    while (bj.running() is not None or not NOTES) and time.perf_counter() < end:
+        yield 0.05
+    check("OK writes it", NOTES and "0 added, 1 updated, 0 removed" in NOTES[-1][1] and not kinds(), NOTES)
+
+
+@contextmanager
+def no_connection():
+    """Lost between the import and the swap."""
+    up = addon("citydb.update")
+    real = up.swap_versions, up.discard_versions
+
+    def gone(*_a, **_k):
+        raise OSError("connection lost")
+    up.swap_versions = up.discard_versions = gone
+    try:
+        yield
+    finally:
+        up.swap_versions, up.discard_versions = real
+
+
+def lost(ids):
+    """The connection is lost in the middle of a commit: both versions are there; how to get out."""
+    a = ids[200]
+    lift(a)
+    with no_connection():
+        yield from go("Commit, the connection is lost", "cgml3.db_commit", level='ERROR',
+                      words=["It may be written: compare with the database"])
+    check("... both versions are there", [t for _i, t in rows(a)].count(False) == 2, rows(a))
+    yield from go("Commit again after that", "cgml3.db_commit", level='ERROR', words=["changed in the database too"])
+    with view():
+        bpy.ops.cgml3.db_resolve(objectid=a)
+    yield from go("Commit after Keep My Version", "cgml3.db_commit", words=["0 added, 1 updated, 0 removed"])
+    check("... one current version", [t for _i, t in rows(a)].count(False) == 1 and not kinds(), rows(a))
 
 
 def update(ids):
@@ -363,10 +427,18 @@ def upload_and_import():
     yield from go("Upload again", "cgml3.export_to_db", db_schema=UP, words=["Uploaded to the database: 3 "], **kw)
     check("... still 3 buildings", buildings(UP) == 3, buildings(UP))
     refuse("INSERT NEW.objectid = 'DEHHALKAJ000179L'", UP)
-    yield from go("Upload breaks after the removal", "cgml3.export_to_db", db_schema=UP, level='ERROR',
-                  words=["Upload failed after the old buildings were removed. Upload again."], **kw)
+    before = checksum(UP)
+    yield from go("Upload, the database refuses a building", "cgml3.export_to_db", db_schema=UP, level='ERROR',
+                  words=["Writing to the database failed; nothing written. Details: Text Editor > "], **kw)
     accept(UP)
+    check("... the old buildings are as they were", checksum(UP) == before and buildings(UP) == 3, buildings(UP))
+    with no_connection():
+        yield from go("Upload, the connection is lost", "cgml3.export_to_db", db_schema=UP, level='ERROR',
+                      words=["the connection broke while saving", "upload again with Replace old versions"], **kw)
+    check("... both versions are there", buildings(UP) == 6, buildings(UP))
     yield from go("Upload once more", "cgml3.export_to_db", db_schema=UP, words=["Uploaded to the database: 3 "], **kw)
+
+    check("... 3 buildings again", buildings(UP) == 3, buildings(UP))
 
     new_file()
     yield 0.3
@@ -383,6 +455,28 @@ def upload_and_import():
     yield 0.2
     check("... one Ctrl+Z takes it back", not scope.top_level_feature_objects(bpy.context.scene))
     check("... the database is not changed", checksum(UP) == before)
+
+
+def upload_many(ids):
+    new_file()
+    yield 0.3
+    with view():
+        bpy.ops.cgml3.import_gml_file(filepath=sd.S_GML, load_mode='ALL')
+    ids = ids[20:20 + MANY]
+    kw = dict(db_host=HOST, db_port=str(PORT), db_name="citydb", db_user=USER, db_schema=UP, scope='IDS',
+              scope_gml_ids=",".join(ids))
+    there = buildings(UP)
+    # a warning: the other buildings of the scene are named as left out. First export of a new scene: up to 0.25 s
+    yield from go(f"Upload {MANY}", "cgml3.export_to_db", level='WARNING', limit=0.35, words=[f"Uploaded to the database: {MANY} "], **kw)
+    check("... they are there", buildings(UP) == there + MANY, buildings(UP))
+    before = checksum(UP)
+    refuse(f"INSERT NEW.objectid = '{ids[-1]}'", UP)
+    yield from go(f"Upload {MANY}, the last one is refused", "cgml3.export_to_db", level='ERROR',
+                  words=["nothing written"], **kw)
+    accept(UP)
+    check("... the database is as it was", checksum(UP) == before and buildings(UP) == there + MANY, buildings(UP))
+    yield from go(f"Upload {MANY} again", "cgml3.export_to_db", level='WARNING', words=[f"Uploaded to the database: {MANY} "], **kw)
+    check("... every one once", checksum(UP) != before and buildings(UP) == there + MANY, buildings(UP))
 
 
 def no_password():
@@ -441,10 +535,13 @@ def test():
         ids = yield from load()
         yield from commit(ids)
         yield from many(ids)
+        yield from dialog(ids)
+        yield from lost(ids)
         yield from update(ids)
         yield from unload()
         TEXTS = "\n".join(t.as_string() for t in bpy.data.texts)
         yield from upload_and_import()
+        yield from upload_many(ids)
         no_password()
     finally:
         for schema in (LIVE, UP):

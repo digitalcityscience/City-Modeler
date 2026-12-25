@@ -191,15 +191,13 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
     def write(result):
         def connect():
             return client.connect(target.server, target.database, result["used"])
-        if mode == 'SKIP':
-            ok, log = result["tool"].import_citygml_to_db(path, **conn_kw, **update.import_options(mode, preview=False),
-                                                          on_output=on_output)
-        else:
-            problem, log = update.write_versions(result["tool"], path, conn_kw, connect, target.schema, [objectid],
-                                                 [r.id for r in result["active"]], delete_old=mode == 'DELETE',
-                                                 on_output=on_output)
-            ok, result["write_problem"] = not problem, f"{problem}; nothing written. "
-        result.update(ok=ok, log=result["log"] + "\n" + log, report=update.parse_import_log(log))
+        skip = mode == 'SKIP'
+        problem, log = update.write_versions(
+            result["tool"], path, conn_kw, connect, target.schema, update.import_options(mode, preview=False),
+            end="" if skip else update.TOOL_MODES[mode],
+            expect=None if skip else ([objectid], [r.id for r in result["active"]]), on_output=on_output)
+        result["write_problem"] = f"{problem}; nothing written. "
+        result.update(ok=not problem, log=result["log"] + "\n" + log, report=update.parse_import_log(log))
         with connect() as conn:
             result["after"] = catalog.active_versions(conn, target.schema, objectid)
 
@@ -234,7 +232,7 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
                                    counts=dict(preview.counts))
         if not result["ok"]:
             raise background_job.JobFailed(("Checking the update failed; nothing written. " if "after" not in result
-                                            else result.get("write_problem", "Writing to the database failed. "))
+                                            else result["write_problem"])
                                            + f"Details: Text Editor > {result.get('log_name', 'none')}")
         if dry_run:
             session.message = " · ".join(filter(None, (dry_run_message(mode, objectid, active, preview), note)))
@@ -281,8 +279,8 @@ def recorded(job, session, **facts):
     except background_job.JobFailed as exc:
         session.last_update["error"] = session.message
         if job.last and exc.__cause__ is not None:  # it broke during or after the write, not a refusal
-            job.result('ERROR', f"{job.title} failed: {session.message}. It may be written: compare with the database "
-                                "before the next try")
+            job.result('ERROR', f"{job.title} failed: {session.message.rstrip('.')}. It may be written: compare with the database "
+                                "before the next try.")
         raise
     finally:
         session.last_update["message"] = session.message

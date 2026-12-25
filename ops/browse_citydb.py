@@ -144,6 +144,7 @@ class DBBrowseSession(BrowseSession):
         # T10 write back: last dry run / update of a loaded feature (ops.update_citydb)
         self.update_plan: Dict[str, object] = {}
         self.last_update: Dict[str, object] = {}
+        self.accepted: Dict[str, List[int]] = {}   # objectid -> the rows "Keep My Version" may replace
 
     @property
     def stem(self) -> str:

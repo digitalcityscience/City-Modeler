@@ -294,14 +294,16 @@ class Job:
         if self.cleanup is not None:
             self.cleanup()
         if self.state != "done" and not self.message:
-            kept = "What was finished stays; Ctrl+Z removes it." if self.changed else "Nothing was changed."
+            kept = " What was finished stays; Ctrl+Z removes it." if self.changed else " Nothing was changed."
             if self.state == "cancelled":
-                self.result('WARNING', f"Cancelled: {self.title}. {kept}")
+                self.result('WARNING', f"Cancelled: {self.title}.{kept}")
             elif isinstance(self.error, JobFailed):
                 why = (str(self.error).strip().splitlines() or [""])[-1][:300].rstrip(".")
-                self.result('ERROR', f"{self.title} failed: {why or 'no reason given'}. {kept}")
+                if "nothing written" in why.lower() and not self.changed:   # it says so itself
+                    kept = ""
+                self.result('ERROR', f"{self.title} failed: {why or 'no reason given'}.{kept}")
             else:
-                self.result('ERROR', f"{self.title} failed: {unexpected('city_modeler_error', self.error)}. {kept}")
+                self.result('ERROR', f"{self.title} failed: {unexpected('city_modeler_error', self.error)}.{kept}")
         if push and self.undo and (self.state == "done" or self.changed):
             try:
                 bpy.ops.ed.undo_push(message=self.title)

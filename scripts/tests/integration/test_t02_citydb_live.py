@@ -155,8 +155,8 @@ def _command_lines_of_java():
     return [line for line in out.splitlines() if "org.citydb.cli" in line]
 
 
-@pytest.mark.skipif(not _java(), reason="needs Java for citydb-tool")
-def test_citydb_tool_connects_with_env_only_and_argv_stays_clean(server, special_role, tmp_path, hamburg):
+def citydb_tool():
+    """The add-on's own wrapper, without Blender."""
     import importlib
     import types
 
@@ -167,8 +167,12 @@ def test_citydb_tool_connects_with_env_only_and_argv_stays_clean(server, special
         sys.modules[name] = mod
     cli = importlib.import_module(f"{pkg}.ops.citydb_cli")
     launcher = ROOT / "citydb-tool-1.3.0" / ("citydb.bat" if os.name == "nt" else "citydb")
-    tool = cli.CityDBTool(types.SimpleNamespace(use_docker=False, docker_image="", citydb_exe=str(launcher)))
+    return cli.CityDBTool(types.SimpleNamespace(use_docker=False, docker_image="", citydb_exe=str(launcher)))
 
+
+@pytest.mark.skipif(not _java(), reason="needs Java for citydb-tool")
+def test_citydb_tool_connects_with_env_only_and_argv_stays_clean(server, special_role, tmp_path, hamburg):
+    tool = citydb_tool()
     seen = []
     stop = threading.Event()
 

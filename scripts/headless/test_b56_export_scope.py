@@ -5,7 +5,7 @@ Three authored buildings, a wall of the second one left selected:
 - scope SELECTION writes 1, the report says "1 feature(s) written, 2 skipped"
 - scope IDS writes the listed one; an unknown id cancels and writes nothing
 - scene["cgml_last_export"] is JSON with the written/skipped ids
-- DB export (citydb-tool faked, no database): the pre-delete ids are exactly the written ids,
+- DB export (citydb-tool faked, no database): only the selected building is written and replaced,
   not every feature of the scene
 
 Old code: no ``scope`` property (TypeError), the selection exports 1 building silently.
@@ -19,6 +19,7 @@ import os
 import sys
 import tempfile
 from importlib import import_module
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -108,15 +109,18 @@ def main():
     addon = sys.modules[ADDON]
     cli = import_module(ADDON + ".ops.citydb_cli")
     seen = {}
-    addon._resolve_db_target = lambda op, ctx: (SimpleNamespace(server=SimpleNamespace(sslmode="disable")), "x")
+    addon._resolve_db_target = lambda op, ctx: (SimpleNamespace(server=SimpleNamespace(sslmode="disable"), database="d", schema="s"), "x")
     addon._verify_db_target = lambda target, password: password
-    cli.CityDBTool.delete_features_from_db = lambda self, **kw: (seen.setdefault("delete", kw["feature_ids"]), (True, ""))[1]
+    update = import_module(ADDON + ".citydb.update")
+    import_module(ADDON + ".citydb.client").connect = lambda *a: nullcontext()
+    update.last_id = lambda conn, schema: 0
+    update.swap_versions = lambda conn, schema, marker, since, end, expect: seen.setdefault("end", (end, expect))
     cli.CityDBTool.import_citygml_to_db = lambda self, gml, **kw: (seen.setdefault("import", ids_in(gml)), (True, ""))[1]
     wall.select_set(True)
     r = bpy.ops.cgml3.export_to_db(db_host="h", db_port="1", db_name="d", db_user="u", scope='SELECTION')
     expect(r == {'FINISHED'}, f"DB export finished ({r})")
-    expect(seen.get("delete") == [bids[1]] == seen.get("import"),
-          f"DB pre-delete ids = written ids ({seen.get('delete')} / {seen.get('import')})")
+    expect(seen.get("import") == [bids[1]] and seen.get("end") == ("delete", None),
+           f"only the selected building is written, and only what is written is replaced ({seen})")
     expect(es.last_export(bpy.context.scene)["target"] == "db", "record target db")
 
     print("ALL PASS" if not FAILURES else f"FAILED: {len(FAILURES)}")

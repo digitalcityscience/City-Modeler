@@ -31,6 +31,7 @@ def main():
     client, catalog, update, cli = mod("citydb.client"), mod("citydb.catalog"), mod("citydb.update"), mod("ops.citydb_cli")
     row = catalog.CatalogRow
     ids = iter(range(100, 1000))
+    written = []   # the ids of the last import
 
     def write(self, path, preview=False, on_output=None, cancelled=None, **_kw):
         members, _internal = update.inspect_export(path)
@@ -45,41 +46,33 @@ def main():
             raise OSError("connection lost")
         if HOOK.get("refuse"):
             return False, "tool says no"
-        if "reason_for_update" not in _kw:   # Upload; Commit and Update swap afterwards
-            DB.update({m: [next(ids)] for m in members})
+        written[:] = members
         return True, ""
 
-    def swap(conn, schema, marker, objectids, old_ids, delete_old):
+    def swap(conn, schema, marker, since, end, expect):
         CALLS.append("swap")
         if HOOK.get("swap fails"):
             raise RuntimeError("no")
-        for m in [m for m, have in DB.items() if set(have) & set(old_ids)]:
+        objectids, old = expect or (written, [i for m in written for i in DB.get(m, ())])
+        for m in [m for m, have in DB.items() if set(have) & set(old)]:
             del DB[m]
         DB.update({m: [next(ids)] for m in objectids})
 
-    def discard(conn, schema, marker):
+    def discard(conn, schema, marker, since):
         CALLS.append("discard")
         if HOOK.get("break"):
             raise OSError("connection lost")
 
-    def delete(self, feature_ids=(), on_output=None, **_kw):
-        CALLS.append("delete")
-        if HOOK.get("delete fails"):
-            return False, "no"
-        for m in feature_ids:
-            DB.pop(m)
-        return True, ""
-
     def export(self, output, **_kw):
         shutil.copy2(HOOK["reload"], output)
         return True, "1 features exported"
-    update.swap_versions, update.discard_versions = swap, discard
+    update.swap_versions, update.discard_versions, update.last_id = swap, discard, lambda conn, schema: 0
     client.verify_target = lambda target, password: (None, password)
     client.connect = lambda *a, **k: nullcontext()
     catalog.active_versions = lambda conn, schema, oid: [row(i, oid, "Building", (0, 0, 0, 9, 9, 9), ("lod2Solid",))
                                                          for i in DB.get(oid, [])]
     tool = cli.CityDBTool
-    tool.import_citygml_to_db, tool.delete_features_from_db, tool.export_db_to_citygml = write, delete, export
+    tool.import_citygml_to_db, tool.export_db_to_citygml = write, export
 
     for o in list(bpy.data.objects):
         bpy.data.objects.remove(o)
@@ -191,12 +184,14 @@ def main():
     CALLS.clear()
     DB[a] = [old]
     res = bpy.ops.cgml3.export_to_db(pre_delete_existing_features=True, import_mode='import_all')
-    check("Export to 3DCityDB: delete, then import", res == {'FINISHED'} and CALLS == ["delete", "import"] and DB[a] != [old],
+    check("Export to 3DCityDB: import, then swap", res == {'FINISHED'} and CALLS == ["import", "swap"] and DB[a] != [old],
           f"{res} {CALLS}")
-    HOOK["delete fails"] = True
     CALLS.clear()
-    check("... no import after a failed delete", refused(bpy.ops.cgml3.export_to_db, "nothing uploaded",
-          pre_delete_existing_features=True, import_mode='import_all') and CALLS == ["delete"], str(CALLS))
+    HOOK["swap fails"], before = True, dict(DB)
+    check("... a failed swap: taken back", refused(bpy.ops.cgml3.export_to_db, "nothing written")
+          and CALLS == ["import", "swap", "discard"] and DB == before, str(CALLS))
+    HOOK["break"] = True
+    check("... the connection breaks: said, and what to do", refused(bpy.ops.cgml3.export_to_db, "upload again with Replace old versions"))
     bpy.data.batch_remove(list(bpy.data.objects))
     res = bpy.ops.cgml3.import_from_db()
     check("Import from 3DCityDB", res == {'FINISHED'} and list(mod("shared.export_scope").top_level_feature_objects(
