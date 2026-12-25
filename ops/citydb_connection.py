@@ -345,10 +345,6 @@ class CGML3_OT_DBDiscover(background_job.JobOperator, Operator):
         if not server.host:
             self.report({'ERROR'}, "Enter a host name")
             return None
-        if not client.available():
-            self.report({'ERROR'}, db_errors.user_message(db_errors.DRIVER_MISSING))
-            return None
-
         password, _source = credentials.lookup(server.key)
 
         databases = profile.database_filter() or None

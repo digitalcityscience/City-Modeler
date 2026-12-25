@@ -12,10 +12,10 @@ editing, adding and deleting objects in Blender never changes the database.
    temporary CityGML 3.0 file (export scope IDS).
 2. Background job: the active rows of every objectid are read. A new feature
    that already exists, or a changed / deleted one whose row is no longer the
-   loaded one, is a conflict: nothing is written. Otherwise ``citydb import
-   citygml --import-mode=terminate`` runs (preview first; it must replace
-   exactly the changed rows), then ``citydb delete --delete-mode=terminate``
-   for the deleted features. Old versions stay in the database as history.
+   loaded one, is a conflict: nothing is written. Otherwise a preview of
+   ``citydb import citygml --import-mode=terminate`` runs (it must replace
+   exactly the changed rows), then ``update.write_versions`` writes all of it
+   or nothing. Old versions stay in the database as history.
 3. Main thread: the written roots get their new feature.id and fingerprint,
    deleted features are no longer tracked, the browse boxes follow.
 
@@ -294,7 +294,7 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         from .citydb_cli import CityDBTool
         _info, used = client.verify_target(target, password)
         before = versions(used)
-        result = {"before": before, "log": "", "written": False, "used": used, "tool": CityDBTool(prefs),
+        result = {"before": before, "log": "", "used": used, "tool": CityDBTool(prefs),
                   "conflicts": changes.conflicts(todo, {oid: [r.id for r in rows] for oid, rows in before.items()})}
         if result["conflicts"] or not write:
             return result
@@ -314,23 +314,14 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         return result
 
     def commit(result):
-        tool = result["tool"]
-        if write:
-            ok, log = tool.import_citygml_to_db(path, **conn_kw, **update.import_options('TERMINATE', preview=False),
-                                                on_output=on_output)
-            result["log"] += "\n" + log
-            if not ok:
-                result["problem"] = "Writing to the database failed; nothing written. " + DETAILS
-                return
-            result["written"] = True
-        gone = [c.objectid for c in todo if c.kind == DELETED and result["before"][c.objectid]]
-        if gone:
-            job.set_progress(0, 0, "removing old versions")
-            ok, log = tool.delete_features_from_db(**conn_kw, delete_mode="terminate", feature_ids=gone,
-                                                   on_output=on_output)
-            result["log"] += "\n" + log
-            if not ok:
-                result["problem"] = "Removing the deleted buildings from the database failed. " + DETAILS
+        problem, log = update.write_versions(
+            result["tool"], path if write else "", conn_kw,
+            lambda: client.connect(target.server, target.database, result["used"]), target.schema, write_ids,
+            [r.id for rows in result["before"].values() for r in rows], on_output=on_output)
+        result["log"] += "\n" + log
+        if problem:
+            result["problem"] = f"{problem}; nothing written. {DETAILS}"
+            return
         result["after"] = versions(result["used"])
 
     def export(job, ids):
@@ -358,7 +349,6 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
                 result = yield background_job.in_thread(preview)
             try:
                 if not result["conflicts"] and "problem" not in result:
-                    # not cancelled half way: citydb-tool writes one transaction
                     yield background_job.last_step("saving to the database")
                     yield background_job.in_thread(commit, result)
             finally:
@@ -394,7 +384,7 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
                     untrack.append(c.objectid)
                     old_ids += was
                     done[DELETED] += 1
-            elif result["written"] and rows:
+            elif rows:
                 row = max(rows, key=lambda r: r.id)
                 stamps[c.objectid] = (roots.get(c.objectid), row.id)
                 old_ids += was
@@ -410,11 +400,6 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
                 f"{done[DELETED]} removed")
         text = " · ".join([text, *notes])
         session.message = text
-        if result.get("problem"):
-            job.changed = True
-            job.result('ERROR', f"{'Only partly saved to the database: ' if result['written'] else ''}{result['problem']}")
-            session.message = job.message
-            raise background_job.JobFailed(job.message)
         job.result('WARNING' if any("format warning" in n for n in notes) else 'INFO', text)
 
     return job

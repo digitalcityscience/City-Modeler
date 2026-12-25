@@ -45,9 +45,22 @@ def main():
             raise OSError("connection lost")
         if HOOK.get("refuse"):
             return False, "tool says no"
-        for m in members:
-            DB[m] = [next(ids)]
+        if "reason_for_update" not in _kw:   # Upload; Commit and Update swap afterwards
+            DB.update({m: [next(ids)] for m in members})
         return True, ""
+
+    def swap(conn, schema, marker, objectids, old_ids, delete_old):
+        CALLS.append("swap")
+        if HOOK.get("swap fails"):
+            raise RuntimeError("no")
+        for m in [m for m, have in DB.items() if set(have) & set(old_ids)]:
+            del DB[m]
+        DB.update({m: [next(ids)] for m in objectids})
+
+    def discard(conn, schema, marker):
+        CALLS.append("discard")
+        if HOOK.get("break"):
+            raise OSError("connection lost")
 
     def delete(self, feature_ids=(), on_output=None, **_kw):
         CALLS.append("delete")
@@ -60,6 +73,7 @@ def main():
     def export(self, output, **_kw):
         shutil.copy2(HOOK["reload"], output)
         return True, "1 features exported"
+    update.swap_versions, update.discard_versions = swap, discard
     client.verify_target = lambda target, password: (None, password)
     client.connect = lambda *a, **k: nullcontext()
     catalog.active_versions = lambda conn, schema, oid: [row(i, oid, "Building", (0, 0, 0, 9, 9, 9), ("lod2Solid",))
@@ -130,11 +144,12 @@ def main():
     check("conflict: nothing written", job.state == "failed" and not CALLS and list(s.last_update["conflicts"]) == [a]
           and "1 of the buildings changed in the database too" in job.message, job.message)
     DB[a] = mine
-    job, s = commit(**{"delete fails": True})
-    check("the delete fails after the write: both are said", CALLS == ["import", "delete"] and job.message.startswith("Only partly saved to the database: Removing")
-          and kinds() == {a: "synced", b: "deleted"}, f"{job.message} {kinds()}")
+    job, s = commit(**{"swap fails": True})
+    check("the last step fails: the new rows are taken back", CALLS == ["import", "swap", "discard"]
+          and "nothing written" in job.message and kinds() == {a: "changed", b: "deleted"}, f"{job.message} {kinds()}")
     job, s = commit()
-    check("the rest", kinds() == {a: "synced"} and b not in DB and "1 removed" in job.message, job.message)
+    check("both in one step", CALLS == ["import", "swap"] and kinds() == {a: "synced"} and b not in DB
+          and "1 updated, 1 removed" in job.message, job.message)
 
     # --- one feature, by id
     root(a)["bldg:storeysAboveGround"] = 4
@@ -152,7 +167,7 @@ def main():
     res = bpy.ops.cgml3.db_update_feature(dry_run=False, confirmed=True, expected_ids=str(old))
     r = root(a)
     check("XSD off: not checked", "format warning" not in s.message, s.message)
-    check("update writes, and the building is loaded again", res == {'FINISHED'} and CALLS == ["import"] and DB[a] != [old]
+    check("update writes, and the building is loaded again", res == {'FINISHED'} and CALLS == ["import", "swap"] and DB[a] != [old]
           and int(r[bc.DB_FEATURE_ID_PROP]) == DB[a][0] and kinds() == {a: "synced"}, f"{s.message} {kinds()}")
 
     # --- the XSD option: a warning in the result, not a refusal

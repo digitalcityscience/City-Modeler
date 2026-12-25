@@ -19,6 +19,7 @@ import os
 import sys
 import tempfile
 from importlib import import_module
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tests"))
@@ -107,7 +108,8 @@ def main():
     addon = sys.modules[ADDON]
     cli = import_module(ADDON + ".ops.citydb_cli")
     seen = {}
-    addon._resolve_db_target = lambda op, ctx: ("x", "disable")
+    addon._resolve_db_target = lambda op, ctx: (SimpleNamespace(server=SimpleNamespace(sslmode="disable")), "x")
+    addon._verify_db_target = lambda target, password: password
     cli.CityDBTool.delete_features_from_db = lambda self, **kw: (seen.setdefault("delete", kw["feature_ids"]), (True, ""))[1]
     cli.CityDBTool.import_citygml_to_db = lambda self, gml, **kw: (seen.setdefault("import", ids_in(gml)), (True, ""))[1]
     wall.select_set(True)

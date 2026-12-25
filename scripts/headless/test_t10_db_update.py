@@ -34,6 +34,7 @@ import bpy  # noqa: E402
 from addon_test_utils import ensure_addon_enabled  # noqa: E402
 
 FAILURES = []
+tempfile.tempdir = tempfile.mkdtemp()   # run_regression.sh runs other jobs beside this one
 ADDON = None
 CONTAINER = "citydb-v5-dev"
 SECRET = os.environ.get("CGML3_TEST_DB_PASSWORD") or os.environ.get("CITYDB_PASSWORD", "")
@@ -152,7 +153,7 @@ def set_target():
         p.name = "T10 local"
     p.host, p.port, p.user = HOST, PORT, USER
     prefs.db_active_profile = p.name
-    mod("citydb.credentials").store(p.server().key, SECRET)
+    mod("citydb.credentials")._session[p.server().key] = SECRET   # store() would touch the keychain
     sc = bpy.context.scene.cgml3
     sc.db_profile = p.name
     sc.db_host, sc.db_port, sc.db_user, sc.db_sslmode = HOST, str(PORT), USER, "prefer"
@@ -245,7 +246,7 @@ def case_dry_run_and_refusals(uc, bc, s):
     before = checksum()
     activate(root)
     res = call(bpy.ops.cgml3.db_update_feature, dry_run=True, mode='TERMINATE')
-    check(res == {'FINISHED'} and "would replace 1 row(s)" in s.message and "nothing written" in s.message,
+    check(res == {'FINISHED'} and s.message == f"Preview: would replace {B1}. Nothing written.",
           "dry run reports the rows it would replace", s.message)
     check(s.update_plan.get("ids") == [fid], "dry run lists the active row", str(s.update_plan.get("ids")))
     check(checksum() == before, "dry run: database unchanged (count + md5)")
@@ -335,9 +336,9 @@ def case_two_versions(uc, bc, s, buildings_dir, compose_dir):
     uc_rows = uc.known_versions(s, root)
     check(sorted(r.id for r in uc_rows) == active, "dialog lists both rows", str([r.id for r in uc_rows]))
     lines = mod("citydb.update").confirm_lines('TERMINATE', B1, uc_rows, "x")
-    check("2 active rows" in " ".join(lines) and "ALL of them" in " ".join(lines), "dialog warns: all are replaced")
+    check("2 current versions" in " ".join(lines) and "ALL of them" in " ".join(lines), "dialog warns: all are replaced")
     res = call(bpy.ops.cgml3.db_update_feature, dry_run=True)
-    check("would replace 2 row(s)" in s.message and "all 2 versions" in s.message, "dry run warns", s.message)
+    check("All 2 versions in the database would be replaced" in s.message, "dry run warns", s.message)
     before = checksum()
     lod2 = int(root["cgml3_db_feature_id"])
     res = call(bpy.ops.cgml3.db_update_feature, dry_run=False, mode='TERMINATE', confirmed=True,

@@ -998,21 +998,34 @@ def _db_target_from_scene(op, ctx):
 
 
 def _resolve_db_target(op, ctx):
-    """(password, sslmode) for a DB operator, or None after reporting the error."""
+    """``(target, password)`` for a DB operator, or None after reporting the error. Does not connect."""
     from .citydb.errors import CityDBError
 
     try:
-        target, password, info = citydb_connection.resolve_target(
-            op.db_host, op.db_port, op.db_name, op.db_user, op.db_schema, op.db_sslmode,
-        )
+        target, password, _info = citydb_connection.resolve_target(
+            op.db_host, op.db_port, op.db_name, op.db_user, op.db_schema, op.db_sslmode, verify=False)
     except CityDBError as exc:
         op.report({'ERROR'}, citydb_connection.describe_error(exc))
+        return None
+    return target, password
+
+
+def _verify_db_target(target, password):
+    """Worker thread (a server that does not answer takes seconds): the password libpq used, or ``JobFailed``."""
+    from .citydb import client
+    from .citydb.errors import CityDBError
+
+    if not client.available():
+        return password
+    try:
+        info, password = client.verify_target(target, password)
+    except CityDBError as exc:
         if exc.detail:
             print(f"[3DCityDB] {exc.message} - {exc.detail}")
-        return None
+        raise background_job.JobFailed(citydb_connection.describe_error(exc)) from exc
     if info is not None:
         print(f"[3DCityDB] Target verified: {target.label} - 3DCityDB {info.version}, EPSG:{info.srid}")
-    return password, target.server.sslmode
+    return password
 
 # ---------------- Operator: BBox String Parser ----------------
 class CGML3_OT_ParseBBoxString(Operator):
@@ -1633,7 +1646,7 @@ class CGML3_OT_ExportGMLFile(background_job.JobOperator, Operator):
 class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
     bl_idname = "cgml3.import_from_db"
     bl_label = "Import from 3DCityDB"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'REGISTER'}
 
     # Connection (defaults: the scene's 3DCityDB target; no password property)
     db_host: StringProperty(name="Host", default="")
@@ -1826,7 +1839,7 @@ class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
         resolved = _resolve_db_target(self, ctx)
         if resolved is None:
             return None
-        db_password, db_sslmode = resolved
+        target, db_password = resolved
 
         type_names = [s.strip() for s in self.type_names.split(",") if s.strip()] or None
         lod = [s.strip() for s in self.lod.split(",") if s.strip()] or None
@@ -1893,7 +1906,7 @@ class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
 
         export_kw = dict(
             host=self.db_host, port=self.db_port, db=self.db_name,
-            user=self.db_user, password=db_password, sslmode=db_sslmode,
+            user=self.db_user, password=db_password, sslmode=target.server.sslmode,
             db_schema=schema,
             citygml_version="3.0",
             config_file=(self.export_config or None),
@@ -1925,13 +1938,14 @@ class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
             no_pretty_print=self.no_pretty_print,
             xsl_transform=(self.xsl_transform or None)
         )
-        tool = CityDBTool(_get_citydb_prefs(ctx))
+        tool = CityDBTool(browse_citydb._tool_prefs(ctx))
         xsd, lenient = ctx.scene.cgml3.xsd_validate, ctx.scene.cgml3.xsd_lenient_validation
         t0 = time.time()
 
         # citydb-tool and the XML checks in a thread; only the scene build runs on the main thread
         def worker(job, out_gml):
             job.set_progress(0, 0, "reading from the database")
+            export_kw["password"] = _verify_db_target(target, db_password)
             ok, log = tool.export_db_to_citygml(
                 output=out_gml, **export_kw, cancelled=job.cancelled,
                 on_output=lambda _line: None)   # line by line: cancellable
@@ -2290,12 +2304,11 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         from .shared.export_scope import no_function_text, store_record, summary
         from .shared.lod_helpers import LOD_EXPORT_POLICY_NAME
 
-        # Check the target and the options before spending time on the GML export.
         _db_target_from_scene(self, ctx)
         resolved = _resolve_db_target(self, ctx)
         if resolved is None:
             return None
-        db_password, db_sslmode = resolved
+        target, db_password = resolved
 
         if self.pre_delete_existing_features and self.import_mode in {'delete', 'terminate'}:
             msg = (
@@ -2360,7 +2373,7 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
             _import_feature_ids = None
 
         conn = dict(host=self.db_host, port=self.db_port, db=self.db_name, user=self.db_user,
-                    password=db_password, sslmode=db_sslmode, db_schema=(self.db_schema.strip() or None))
+                    password=db_password, sslmode=target.server.sslmode, db_schema=(self.db_schema.strip() or None))
         delete_kw = None
         if self.pre_delete_existing_features:
             delete_kw = dict(conn, delete_mode=self.pre_delete_mode, type_names=_db_type_names,
@@ -2397,7 +2410,7 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         print(f"[CityGML] citygml_version={self.citygml_version}")
         print(f"[CityGML] lod_export_policy={LOD_EXPORT_POLICY_NAME}")
 
-        tool = CityDBTool(_get_citydb_prefs(ctx))
+        tool = CityDBTool(browse_citydb._tool_prefs(ctx))
         opt, lenient = export_gml.options(self), ctx.scene.cgml3.xsd_lenient_validation
         xsd = opt.xsd
         job = background_job.Job("Uploading to the database", lambda job: steps(job), undo=False, object_mode=True)
@@ -2411,10 +2424,14 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
             return tool.delete_features_from_db(**delete_kw, on_output=progress)
 
         def write():
-            return tool.import_citygml_to_db(gml, **import_kw, on_output=progress,
-                                             cancelled=None if delete_kw is not None else job.cancelled)
+            return tool.import_citygml_to_db(gml, **import_kw, on_output=progress)
 
         def steps(job):
+            # the target is checked before the time for the export is spent
+            job.set_progress(0, 0, "connecting")
+            password = yield background_job.in_thread(_verify_db_target, target, db_password)
+            for kw in filter(None, (import_kw, delete_kw)):
+                kw["password"] = password
             with export_gml.new_ids() as ids:
                 export_gml.normalize_lods(job, opt)
                 try:
@@ -2441,11 +2458,12 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
                     raise background_job.JobFailed(problem)
                 if warning:
                     print(f"[CityGML Export] XSD warning (tolerated): {warning}")
-            todo = [("saving to the database", write, "citydb_import", "Upload to the database failed."
+            todo = [("saving to the database", write, "citydb_import", "Upload to the database failed; "
+                     "part of the buildings may be written."
                      if delete_kw is None else "Upload failed after the old buildings were removed. Upload again.")]
+            # not cancelled half way: citydb-tool writes in batches, some buildings would be there already
+            yield background_job.last_step(todo[0][0] if delete_kw is None else "removing old versions")
             if delete_kw is not None:
-                # not cancelled half way: the old rows would be gone without the new ones
-                yield background_job.last_step("removing old versions")
                 todo.insert(0, ("removing old versions", delete, "citydb_delete",
                                 "Removing the old buildings failed; nothing uploaded."))
             for text, call, log_name, failed in todo:

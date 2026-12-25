@@ -15,8 +15,8 @@ and comes from the scene's 3DCityDB target.
    stops here; nothing is written.
 3. A real run (terminate / delete need an explicit confirmation listing the
    rows) starts only when the database still has the confirmed rows and the
-   preview replaces exactly those; then the same import runs without
-   ``--preview`` and the new active row is read back.
+   preview replaces exactly those; then ``update.write_versions`` replaces
+   them (all or nothing) and the new active row is read back.
 4. Main thread: the root gets the new feature.id, the boxes of the replaced
    rows are swapped for the new row and the feature is loaded again from the
    database (``ops.browse_citydb.load_job``).
@@ -189,10 +189,18 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         return result
 
     def write(result):
-        ok, log = result["tool"].import_citygml_to_db(path, **conn_kw, **update.import_options(mode, preview=False),
-                                                      on_output=on_output)
+        def connect():
+            return client.connect(target.server, target.database, result["used"])
+        if mode == 'SKIP':
+            ok, log = result["tool"].import_citygml_to_db(path, **conn_kw, **update.import_options(mode, preview=False),
+                                                          on_output=on_output)
+        else:
+            problem, log = update.write_versions(result["tool"], path, conn_kw, connect, target.schema, [objectid],
+                                                 [r.id for r in result["active"]], delete_old=mode == 'DELETE',
+                                                 on_output=on_output)
+            ok, result["write_problem"] = not problem, f"{problem}; nothing written. "
         result.update(ok=ok, log=result["log"] + "\n" + log, report=update.parse_import_log(log))
-        with client.connect(target.server, target.database, result["used"]) as conn:
+        with connect() as conn:
             result["after"] = catalog.active_versions(conn, target.schema, objectid)
 
     def steps(job):
@@ -208,7 +216,6 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
                 result = yield background_job.in_thread(ask)
             try:
                 if result["ok"] and not dry_run and not result["problem"]:
-                    # not cancelled half way: citydb-tool writes one transaction
                     yield background_job.last_step("saving to the database")
                     yield background_job.in_thread(write, result)
             finally:
@@ -227,7 +234,7 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
                                    counts=dict(preview.counts))
         if not result["ok"]:
             raise background_job.JobFailed(("Checking the update failed; nothing written. " if "after" not in result
-                                            else "Writing to the database failed. ")
+                                            else result.get("write_problem", "Writing to the database failed. "))
                                            + f"Details: Text Editor > {result.get('log_name', 'none')}")
         if dry_run:
             session.message = " · ".join(filter(None, (dry_run_message(mode, objectid, active, preview), note)))

@@ -134,7 +134,7 @@ def set_target():
         p.name = "T06 local"
     p.host, p.port, p.user = HOST, PORT, USER
     prefs.db_active_profile = p.name
-    mod("citydb.credentials").store(p.server().key, SECRET)
+    mod("citydb.credentials")._session[p.server().key] = SECRET   # store() would touch the keychain
     sc = bpy.context.scene.cgml3
     sc.db_profile = p.name
     sc.db_host, sc.db_port, sc.db_user, sc.db_sslmode = HOST, str(PORT), USER, "prefer"

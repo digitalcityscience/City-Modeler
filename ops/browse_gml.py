@@ -653,6 +653,8 @@ def browse_job(context, path: str, *, use_cache: bool = True):
     build = SceneBuild()
 
     def worker(job):
+        import numpy  # noqa: F401  the outlines are drawn with it; its first import takes 0.5 s
+
         def progress(done, total, n):
             job.set_progress(0, 0, f"{n:,} buildings found so far")
         try:

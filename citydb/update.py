@@ -14,6 +14,10 @@ see tickets/T10-selected-feature-update.md):
   their sub-features) and inserts the file as a new feature.id; ``delete``
   removes them physically; ``skip`` leaves the file out when they exist, so it
   never changes an existing feature.
+- An import is not one transaction (measured 2026-12-25): the duplicates are
+  terminated and committed first, then the features in batches from several
+  threads. An import that breaks leaves buildings without a current version, so
+  a real run goes through ``write_versions``.
 - The envelope is taken from the file's ``gml:boundedBy`` unless
   ``--compute-extent`` is given, and ``creationDate`` from the file unless
   ``--creation-date`` is given.
@@ -22,6 +26,7 @@ see tickets/T10-selected-feature-update.md):
 from __future__ import annotations
 
 import re
+import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -78,6 +83,79 @@ def import_options(mode: str, *, preview: bool, reason: str = DEFAULT_REASON,
     if person:
         opts["updating_person"] = person
     return opts
+
+
+class DatabaseChanged(Exception):
+    """Somebody else wrote one of the features while this write was running."""
+
+
+def write_versions(tool, path: str, conn_kw: Mapping, connect, schema: str, objectids: Sequence[str],
+                   old_ids: Sequence[int], *, delete_old: bool = False, on_output=None) -> Tuple[str, str]:
+    """Replace the current rows ``old_ids`` with the features ``objectids`` of ``path``: all of it or nothing.
+
+    The new rows are imported beside the old ones, under a reason only this write has; then one transaction ends the
+    old ones. Whatever breaks before that, the new rows are deleted again. ``path`` may be empty: only end
+    ``old_ids``. Returns ``(problem, log)``; raises when nobody can tell whether it is written (connection lost).
+    """
+    marker = f"{DEFAULT_REASON} {uuid.uuid4().hex[:12]}"
+    problem, log, swapped = "Writing to the database failed", "", False
+    try:
+        ok = True
+        if path:
+            options = {**import_options('TERMINATE', preview=False, reason=marker), "import_mode": "import_all"}
+            ok, log = tool.import_citygml_to_db(path, **conn_kw, **options, on_output=on_output)
+        if ok:
+            with connect() as conn:
+                swap_versions(conn, schema, marker, objectids, old_ids, delete_old)
+                swapped = True
+            return "", log
+    except DatabaseChanged:
+        problem = "Somebody else changed these buildings in the database just now"
+    except Exception as exc:
+        if swapped:   # the commit itself broke: it may have arrived
+            raise
+        log += f"\n{type(exc).__name__}: {exc}"
+    with connect() as conn:
+        discard_versions(conn, schema, marker)
+    return problem, log
+
+
+def swap_versions(conn, schema: str, marker: str, objectids: Sequence[str], old_ids: Sequence[int],
+                  delete_old: bool) -> None:
+    """End ``old_ids``; the rows of ``marker`` are the only current ones then. In the caller's transaction."""
+    from .client import _psycopg
+    _, sql = _psycopg()
+    conn.read_only = False
+    feature = sql.Identifier(schema, "feature")
+    old = sorted(old_ids)
+    new = conn.execute(sql.SQL("SELECT id, objectid, creation_date FROM {} WHERE objectid = ANY(%s) AND reason_for_update = %s "
+                               "AND termination_date IS NULL").format(feature), [list(objectids), marker]).fetchall()
+    if sorted(r[1] for r in new) != sorted(objectids):
+        raise RuntimeError(f"{len(new)} of {len(objectids)} buildings were written")
+    # locked, so that two commits of the same building cannot both end the old row
+    current = conn.execute(sql.SQL(
+        "SELECT id FROM {} WHERE (id = ANY(%s) OR objectid = ANY(%s)) AND termination_date IS NULL "
+        "AND reason_for_update IS DISTINCT FROM %s ORDER BY id FOR UPDATE").format(feature),
+        [old, list(objectids), marker]).fetchall()
+    if [r[0] for r in current] != old:
+        raise DatabaseChanged()
+    if old and delete_old:
+        conn.execute("SELECT count(*) FROM citydb_pkg.delete_feature(%s::bigint[], %s::text)", [old, schema])
+    elif old:
+        # the old version ends when the new one starts
+        conn.execute("SELECT count(*) FROM citydb_pkg.terminate_feature(%s::bigint[], %s::text, "
+                     "jsonb_strip_nulls(jsonb_build_object('termination_date', %s::timestamptz)))",
+                     [old, schema, min((r[2] for r in new if r[2]), default=None)])
+
+
+def discard_versions(conn, schema: str, marker: str) -> None:
+    from .client import _psycopg
+    _, sql = _psycopg()
+    conn.read_only = False
+    ids = [r[0] for r in conn.execute(sql.SQL("SELECT id FROM {} WHERE reason_for_update = %s").format(
+        sql.Identifier(schema, "feature")), [marker]).fetchall()]
+    if ids:
+        conn.execute("SELECT count(*) FROM citydb_pkg.delete_feature(%s::bigint[], %s::text)", [ids, schema])
 
 
 @dataclass

@@ -114,7 +114,7 @@ def set_target(schema, label):
         p.name = "T09 local"
     p.host, p.port, p.user = HOST, PORT, USER
     prefs.db_active_profile = p.name
-    mod("citydb.credentials").store(p.server().key, SECRET)
+    mod("citydb.credentials")._session[p.server().key] = SECRET   # store() would touch the keychain
     sc = bpy.context.scene.cgml3
     sc.db_profile = p.name
     sc.db_host, sc.db_port, sc.db_user, sc.db_sslmode = HOST, str(PORT), USER, "prefer"
@@ -124,6 +124,7 @@ def set_target(schema, label):
 
 
 GAPS = []  # main-thread gaps of the last run_manual (5 ms sleeps between ticks)
+WAIT_TICKS = []  # its ticks before the last step (adding to the scene) was announced
 
 
 def run_manual(start):
@@ -137,10 +138,13 @@ def run_manual(start):
         drv = drv[1]
     ticks = []
     GAPS.clear()
+    WAIT_TICKS.clear()
     while True:
         t = time.perf_counter()
         done = drv.tick()
         ticks.append(time.perf_counter() - t)
+        if not drv.last:
+            WAIT_TICKS.append((ticks[-1], drv.what()))
         if done:
             break
         t = time.perf_counter()
@@ -308,16 +312,20 @@ def case_load_six(s):
     io_dir = os.path.join(os.path.dirname(sys.modules[ADDON].__file__), "common", "builder_support")
     io_src = [os.path.join(d, f) for d, _sub, files in os.walk(io_dir) for f in files if f.endswith(".py")]
     stale = [p for p in io_src if not bc._pyc_current(p)]
-    check(io_src and not stale, "the importer's .pyc were written by the precompile process",
-          f"{len(io_src) - len(stale)}/{len(io_src)} in common/builder_support/")
+    try:
+        os.makedirs(os.path.join(io_dir, "__pycache__"), exist_ok=True)
+        check(io_src and not stale, "the importer's .pyc were written by the precompile process",
+              f"{len(io_src) - len(stale)}/{len(io_src)} in common/builder_support/")
+    except OSError as exc:   # Windows can refuse to create anything through the runner's junction
+        print(f"  [SKIP] the importer's .pyc: {exc}")
     ll = s.last_load
     RESULTS["export_s"] = ll.get("export_s", 0.0)
     RESULTS["import_s"] = ll.get("import_s", 0.0)
-    RESULTS["load_wait_max_tick_ms"] = max(ticks[:-1] or [0]) * 1000
+    RESULTS["load_wait_max_tick_ms"] = max(WAIT_TICKS)[0] * 1000
     check(ll.get("members") == 6, "export GML holds 6 top-level features", str(ll.get("members")))
     check(ll.get("features") == 6, "6 buildings imported and tagged", str(ll))
-    check(max(ticks[:-1] or [0]) < 0.1, "main thread free while citydb-tool exports (< 100 ms ticks)",
-          f"{RESULTS['load_wait_max_tick_ms']:.1f} ms over {len(ticks) - 1} ticks; export {ll.get('export_s', 0):.1f} s")
+    check(max(WAIT_TICKS)[0] < 0.1, "main thread free while citydb-tool exports (< 100 ms ticks)",
+          f"{RESULTS['load_wait_max_tick_ms']:.1f} ms over {len(WAIT_TICKS)} ticks ({max(WAIT_TICKS)[1]}); export {ll.get('export_s', 0):.1f} s")
     roots = db_roots()
     check(sorted(int(o["cgml3_db_feature_id"]) for o in roots) == sorted(pick), "roots carry their feature.id")
     r0 = roots[0]

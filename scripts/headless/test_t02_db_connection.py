@@ -88,15 +88,18 @@ def main():
     res, msg = run_op(bpy.ops.cgml3.db_discover)
     check(res == {"CANCELLED"} and "Password required" in msg, "Discovery without password asks for it", msg.strip())
 
-    credentials.store(p.server().key, SECRET)
+    credentials._session[p.server().key] = SECRET   # store() would touch the keychain
     res, msg = run_op(bpy.ops.cgml3.db_discover)
     check(res == {"FINISHED"}, "Discovery finished", wm.cgml3_db_message)
     items = {f"{i.database}/{i.schema}": i for i in wm.cgml3_db_models}
     check({"citydb/citydb", "citydb/hamburg_lod2", "citydb_demo/citydb"} <= set(items), "City models listed", ", ".join(items))
     hh = items.get("citydb/hamburg_lod2")
+    with client.connect(p.server(), "citydb", SECRET) as conn:   # the fixture is a working database: people commit to it
+        live = conn.execute("SELECT count(*) FROM hamburg_lod2.feature f JOIN hamburg_lod2.objectclass c ON c.id = "
+                            "f.objectclass_id WHERE c.classname = 'Building' AND f.termination_date IS NULL").fetchone()[0]
     check(hh is not None and hh.label == "Hamburg HafenCity (LoD2 only)", "Schema comment used as label",
           hh.label if hh else "")
-    check(hh is not None and hh.counts_text == "3 Building" and hh.srid == 25832, "Facts per city model",
+    check(hh is not None and hh.counts_text == f"{live} Building" and hh.srid == 25832, "Facts per city model",
           f"{hh.counts_text} EPSG:{hh.srid} {hh.extent_text} {hh.lonlat_text}" if hh else "")
     check("postgres (no 3DCityDB)" in wm.cgml3_db_other, "Databases without 3DCityDB reported", wm.cgml3_db_other)
     sc = bpy.context.scene.cgml3
@@ -122,7 +125,7 @@ def main():
     new = [o for o in bpy.data.objects if o.as_pointer() not in before]
     roots = [o for o in new if o.parent is None and o.get("cgml3_feature") == "Building"]
     check(res == {"FINISHED"}, "DB import finished", msg.strip())
-    check(len(roots) == 3, "3 buildings imported from citydb/hamburg_lod2", str(len(roots)))
+    check(len(roots) == live > 0, "every building of citydb/hamburg_lod2 imported", f"{len(roots)} of {live}")
     w = bpy.context.scene.world
     origin = (float(w.get("cgml_X-Origin", 0)), float(w.get("cgml_Y-Origin", 0)))
     xs = [(o.matrix_world @ v.co).x for o in new if o.type == 'MESH' for v in o.data.vertices]
@@ -139,11 +142,11 @@ def main():
     check(res == {"CANCELLED"} and "is not a 3DCityDB schema" in msg, "Unknown schema rejected", msg.strip())
     res, msg = run_op(bpy.ops.cgml3.import_from_db, "EXEC_DEFAULT", db_name="postgres")
     check(res == {"CANCELLED"} and "not a 3DCityDB schema" in msg, "Non-3DCityDB database rejected", msg.strip())
-    credentials.store(p.server().key, "wrong-password")
+    credentials._session[p.server().key] = "wrong-password"
     res, msg = run_op(bpy.ops.cgml3.import_from_db, "EXEC_DEFAULT")
     check(res == {"CANCELLED"} and "Wrong user name or password" in msg and "wrong-password" not in msg,
           "Wrong password reported without echoing it", msg.strip())
-    credentials.store(p.server().key, SECRET)
+    credentials._session[p.server().key] = SECRET   # store() would touch the keychain
 
     print("\n[T02] --- .blend files never contain the password ---")
     legacy_ok = False

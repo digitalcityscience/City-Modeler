@@ -5,7 +5,8 @@ local 3DCityDB v5 (docker compose):
 
     CGML3_TEST_DB_HOST=127.0.0.1 CGML3_TEST_DB_PORT=55433 CGML3_TEST_DB_USER=citydb
     CGML3_TEST_DB_PASSWORD=...   (environment only)
-    PYTHONPATH=<repo> python -m pytest -q scripts/tests/integration --import-mode=importlib
+    PYTHONPATH=<repo> python -m pytest -q scripts/tests/integration -p no:cacheprovider
+        --rootdir scripts/tests/integration --confcutdir scripts/tests/integration
 
 Expects the fixtures described in citydb-v5/README.md: database ``citydb`` with
 schemas ``citydb`` (6 buildings) and ``hamburg_lod2`` (3 buildings, schema
@@ -43,6 +44,16 @@ def server():
 
 
 @pytest.fixture(scope="module")
+def hamburg(server):
+    """Current buildings of ``hamburg_lod2``: 3 when it was made, but people commit to it."""
+    with client.connect(server, "citydb", PASSWORD) as conn:
+        n = conn.execute("SELECT count(*) FROM hamburg_lod2.feature f JOIN hamburg_lod2.objectclass c ON c.id = "
+                         "f.objectclass_id WHERE c.classname = 'Building' AND f.termination_date IS NULL").fetchone()[0]
+    assert n
+    return n
+
+
+@pytest.fixture(scope="module")
 def discovery(server):
     result, used = client.discover(server, PASSWORD)
     return result
@@ -52,13 +63,13 @@ def _by_key(result):
     return {s.key: s for s in result.schemas}
 
 
-def test_discovery_lists_city_models_across_databases(discovery):
+def test_discovery_lists_city_models_across_databases(discovery, hamburg):
     found = _by_key(discovery)
     assert {"citydb/citydb", "citydb/hamburg_lod2", "citydb_demo/citydb"} <= set(found)
     hh = found["citydb/hamburg_lod2"]
     assert hh.status == models.OK and hh.version.startswith("5.")
     assert hh.srid == 25832 and hh.crs_name == "ETRS89 / UTM zone 32N"
-    assert hh.feature_counts == {"Building": 3}
+    assert hh.feature_counts == {"Building": hamburg}
     assert hh.display_label() == "Hamburg HafenCity (LoD2 only)"
     lon, lat = hh.center_lonlat
     assert 9.9 < lon < 10.1 and 53.5 < lat < 53.6  # Hamburg
@@ -145,7 +156,7 @@ def _command_lines_of_java():
 
 
 @pytest.mark.skipif(not _java(), reason="needs Java for citydb-tool")
-def test_citydb_tool_connects_with_env_only_and_argv_stays_clean(server, special_role, tmp_path):
+def test_citydb_tool_connects_with_env_only_and_argv_stays_clean(server, special_role, tmp_path, hamburg):
     import importlib
     import types
 
@@ -181,7 +192,7 @@ def test_citydb_tool_connects_with_env_only_and_argv_stays_clean(server, special
     assert ok, log
     assert SPECIAL_PASSWORD not in log
     text = out.read_text(encoding="utf-8")
-    assert text.count("<bldg:Building ") == 3
+    assert text.count("<bldg:Building ") == hamburg
     assert seen, "java process was not observed"
     assert not any(SPECIAL_PASSWORD in line for line in seen)
     assert not any(" -p " in f" {line} " or "--db-password" in line for line in seen)

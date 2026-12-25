@@ -245,8 +245,6 @@ def query_job(context, *, local_extent=None, crs_extent=None, classname: str = "
     """
     from ..citydb import client
 
-    if not client.available():
-        raise db_errors.CityDBError(db_errors.DRIVER_MISSING, db_errors.user_message(db_errors.DRIVER_MISSING))
     classname = catalog.validate_classname(classname)
     if local_extent is None and crs_extent is None:
         raise RuntimeError("No 3D view to take the area from")
@@ -268,6 +266,7 @@ def query_job(context, *, local_extent=None, crs_extent=None, classname: str = "
     lock = None if browse_gml._local_import(context) else scene_crs_lock()
 
     def worker(job):
+        import numpy  # noqa: F401  the outlines are drawn with it; its first import takes 0.5 s
         t0 = time.perf_counter()
         info, used = client.verify_target(target, password)
         srid = int(info.srid or 0)

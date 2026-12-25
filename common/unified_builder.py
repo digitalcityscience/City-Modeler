@@ -317,6 +317,7 @@ class GmlSource:
 
     def read(self) -> None:
         self.read_roots()
+        gr.horizontal_epsg(self.crs)   # imports pyproj (0.2 s the first time) here and not on the main thread
         self.skip, self.reasons = bp.skipped_features(self.roots, self.v.schema, self.filters)
         # a child kept below a filtered-out root is not counted
         check_feature_count(sum(1 for r in self.roots if id(r) not in self.skip and self.filters.passes(r)),
