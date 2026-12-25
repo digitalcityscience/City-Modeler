@@ -51,7 +51,7 @@ def main():
     rec = json.loads(bpy.context.scene["cgml_last_export"])
     check("record says XSD valid", rec.get("xsd") == "valid", str(rec.get("xsd")))
     check("record says geometry not checked", rec.get("geometry_checked") is False)
-    src = inspect.getsource(sys.modules[addon].CGML3_OT_ExportGMLFile.execute)
+    src = inspect.getsource(sys.modules[addon].CGML3_OT_ExportGMLFile.build_job)
     check("no 'successfully validated' claim", "successfully validated" not in src)
     check("message names what was not checked", "geometry not checked" in src)
 

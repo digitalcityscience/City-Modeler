@@ -93,6 +93,11 @@ def _report_findings(report, buildings, summary_codes, cd_global):
                         "(details in the citygml_geometry_check text block)")
 
 
+def _edit_mode(context):
+    obj = context.view_layer.objects.active
+    return (obj.name, obj.mode) if obj is not None and context.mode != 'OBJECT' else None
+
+
 @contextmanager
 def _journaled(job, ids, version):
     """A check that fails goes to the error journal, as ``agent_api.validate`` does."""
@@ -117,12 +122,12 @@ class CGML_OT_check_geometry(background_job.JobOperator, Operator):
     bl_options = {'REGISTER'}
 
     def build_job(self, context):
-        ids, version = _building_ids(context) or None, _version(context)
+        ids, version, back = _building_ids(context) or None, _version(context), _edit_mode(context)
 
         def steps(job):
             from ..shared import agent_api
             with _journaled(job, ids, version):
-                res = yield from agent_api.check_steps(job, ids, version)
+                res = yield from agent_api.check_steps(job, ids, version, back=back)
             _report_findings(lambda level, text: job.result(next(iter(level)), text), res["buildings"],
                              res["summary"], None)
             bpy.context.window_manager.cgml_panel_tab = 'CHECK'  # also pressed in the right-click menu
@@ -147,11 +152,11 @@ class CGML_OT_citydoctor_validate(background_job.JobOperator, Operator):
     def build_job(self, context):
         from ..shared import agent_api, citydoctor, geometry_checks
         validator, version = agent_api.citydoctor_validator(), _version(context)
-        ids = _building_ids(context)
+        ids, back = _building_ids(context), _edit_mode(context)
 
         def steps(job):
             with _journaled(job, ids, version):
-                written = yield from agent_api._written_steps(job, ids, version, xsd=False)
+                written = yield from agent_api._written_steps(job, ids, version, xsd=False, back=back)
             path, rec = written["path"], written["res"]["export"]
 
             def worker():

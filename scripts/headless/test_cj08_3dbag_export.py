@@ -162,12 +162,9 @@ class Layout:
 
 def save_tab(addon, out):
     """The Save tab: result with the left-out polygons, their list on the Check tab, and a refused export."""
-    from types import SimpleNamespace
     er = import_module(f"{addon}.ui.export_result")
     vf = import_module(f"{addon}.shared.validation_findings")
     ctx, scene, wm = bpy.context, bpy.context.scene, bpy.context.window_manager
-    said = []
-    op = SimpleNamespace(asked=True, report=lambda level, text: said.append((level, text)))
 
     def drawn():
         lay = Layout()
@@ -175,7 +172,7 @@ def save_tab(addon, out):
         return " ".join(lay.seen)
     left_out = json.loads(scene["cgml_last_export"])["geometry_skipped"]
     check("Save tab: silent about an export made by a script", drawn() == "", drawn())
-    er.done(op, scene, json.loads(scene["cgml_last_export"])["path"])
+    er.done(scene, json.loads(scene["cgml_last_export"])["path"], True)
     check("Save tab: names the file and the left-out polygons", "Exported: a2.gml" in drawn()
           and f"{len(left_out)} polygon(s) without area" in drawn() and "cgml.list_left_out" in drawn(), drawn())
     found = er.faces_without_area(scene)
@@ -191,9 +188,9 @@ def save_tab(addon, out):
     val = import_module(f"{addon}.ops.validation")
     check("a list of left-out polygons is not a check", val.save_verdict(ctx)[0] == "not checked"
           and "left out" in val.verdict(scene)[0], val.verdict(scene))
-    er.failed(op, scene, os.path.join(out, "x.gml"), "the reason in full", "CityGML Export")
+    said = er.failed(scene, os.path.join(out, "x.gml"), "the reason in full", "CityGML Export", True)
     check("Save tab: a refused export says why, no popup", "Not exported: x.gml" in drawn() and "the reason in full" in drawn()
-          and said == [({'WARNING'}, "CityGML Export cancelled: see the Save tab")] and wm.cgml_panel_tab == 'SAVE',
+          and said == ('WARNING', "CityGML Export cancelled: see the Save tab") and wm.cgml_panel_tab == 'SAVE',
           f"{drawn()} {said}")
     bpy.ops.cgml.clear_export_result()
     check("Save tab: the message can be closed", drawn() == "", drawn())

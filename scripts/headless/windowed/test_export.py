@@ -160,6 +160,19 @@ def geometry_check():
           any("you can keep working" in text for _n, text in seen), {t for _n, t in seen if "of" not in t})
     check("Check Geometry: the scene is as before", scene_state() == before)
     report("check", sync_s, job)
+    wall = next(o for o in bpy.data.objects if o.get("cgml3_feature") == "WallSurface")
+    with view():
+        bpy.ops.object.select_all(action='DESELECT')
+        bpy.context.view_layer.objects.active = wall
+        wall.select_set(True)
+        bpy.ops.object.mode_set(mode='EDIT')
+    yield 0.3
+    button("cgml.check_geometry")
+    yield from wait()
+    check("Check Geometry from Edit Mode: back on the wall (B85)", JOBS[-1].state == "done"
+          and bpy.context.mode == 'EDIT_MESH' and bpy.context.view_layer.objects.active == wall, bpy.context.mode)
+    with view():
+        bpy.ops.object.mode_set(mode='OBJECT')
     button("cgml.check_geometry")
     yield 0.3
     folders = set(glob.glob(os.path.join(tempfile.gettempdir(), "cgml_validate_*")))

@@ -36,8 +36,8 @@ def main():
     bj, eg, helpers = m("common.background_job"), m("ops.export_gml"), m("shared.object_helpers")
     for i in range(3):
         bpy.ops.cgml.building_new(points=footprint(centre=(30.0 * i, 0.0, 0.0)))
-    wall = next(o for o in bpy.data.objects if o.get("cgml3_feature") == "WallSurface")
-    del wall["gml_id"]   # the writer gives it one
+    bldg = next(o for o in bpy.data.objects if o.get("cgml3_feature") == "Building")
+    del bldg["gml_id"]   # the writer gives it one
     before = state()
 
     for version in ("3.0", "2.0"):
@@ -66,8 +66,8 @@ def main():
     target = os.path.join(tempfile.mkdtemp(), "o.gml")
     bpy.ops.cgml3.export_gml_file(filepath=target)
     after = state()
-    check("a finished export keeps the id it wrote", wall.get("gml_id") and wall["gml_id"] in open(target).read())
-    before[0][wall.name] = after[0][wall.name]
+    check("a finished export keeps the id it wrote", bldg.get("gml_id") and bldg["gml_id"] in open(target).read())
+    before[0][bldg.name] = after[0][bldg.name]
     check("... and changes nothing else", after == before)
 
     print("ALL PASS" if not FAILURES else f"{len(FAILURES)} FAIL: {FAILURES}")

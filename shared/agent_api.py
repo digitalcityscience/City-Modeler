@@ -862,9 +862,10 @@ def _written(gml_ids, version, only=True) -> dict:
     return export_gml.run_now("Checking geometry", lambda job: _written_steps(job, gml_ids, version, only))
 
 
-def _written_steps(job, gml_ids, version, only=True, xsd=True):
+def _written_steps(job, gml_ids, version, only=True, xsd=True, back=None):
     """A temporary CityGML file of these buildings (none: the scene): ``{"path", "res": the export's result, "state":
-    geometry_checks.read_buildings once asked for}``. ``only=False``: the file may hold other buildings too."""
+    geometry_checks.read_buildings once asked for}``. ``only=False``: the file may hold other buildings too.
+    ``back``: (object name, mode) to return to once the scene is read (B85)."""
     import os
     import shutil
     import tempfile
@@ -892,8 +893,13 @@ def _written_steps(job, gml_ids, version, only=True, xsd=True):
     path = os.path.join(tempfile.mkdtemp(prefix="cgml_validate_"), "validate.gml")
     try:
         with export_gml.new_ids() as made:
-            export_gml.preflight()
-            rec = yield from export_gml.write_gml_steps(job, opt, path, made)
+            try:
+                export_gml.preflight()
+                rec = yield from export_gml.write_gml_steps(job, opt, path, made)
+            finally:   # before the user may go on working
+                active = bpy.context.view_layer.objects.active
+                if back and active is not None and active.name == back[0] and bpy.context.mode == 'OBJECT':
+                    bpy.ops.object.mode_set(mode=back[1])
             if xsd:
                 yield from export_gml.xsd_steps(job, path, opt, rec)
     except BaseException as e:
@@ -921,7 +927,7 @@ def validate(building_ids=None, version="3.0", citydoctor=False, tolerance=NON_P
                                                                            tolerance))
 
 
-def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLANAR_TOL):
+def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLANAR_TOL, back=None):
     """``validate`` as the steps of a job; the user can go on working once the file is written."""
     import json
     from . import citydoctor as cdr
@@ -933,7 +939,7 @@ def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLAN
         keep = {_gid(m) for o in asked for m in [o, *o.children_recursive]
                 if m.get("cgml3_feature") in BUILDING_TYPES}
     tolerance = _number("tolerance", tolerance, positive=True)
-    written = yield from _written_steps(job, ids, version)
+    written = yield from _written_steps(job, ids, version, back=back)
     path, res = written["path"], written["res"]
     job.set_progress(0, 0, "checking the geometry in the file")
     checks = geometry_checks.add_left_out(
