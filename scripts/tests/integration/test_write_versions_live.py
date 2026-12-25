@@ -102,8 +102,8 @@ def test_a_broken_write_leaves_no_row_in_any_table(server, connect, gml, shared)
     path, tool = gml(shared), citydb_tool()
     kw = dict(host=server.host, port=str(server.port), db="citydb", user=server.user, password=PASSWORD, db_schema=SCHEMA)
 
-    def write(end="terminate"):
-        return update.write_versions(tool, path, kw, connect, SCHEMA, {}, end=end)
+    def write(end="terminate", ends=None):
+        return update.write_versions(tool, path, kw, connect, SCHEMA, {}, end=end, ends=ends)
 
     def broken(table, when, before):
         refuse(connect, table, when)
@@ -129,6 +129,10 @@ def test_a_broken_write_leaves_no_row_in_any_table(server, connect, gml, shared)
                         ("surface_data_mapping", "NEW.geometry_data_id % 100 = 0"),
                         ("address", "NEW.id % 50 = 0"), ("tex_image", "true")):
         broken(table, when, full)
+
+    # current versions the user was not told about: nothing is written
+    assert write(ends=[1])[0].startswith("Somebody else changed these buildings")
+    assert tables(connect) == full
 
     # the swap: every old row ended, or gone with all it had
     assert write()[::2] == ("", {"written": 2 * N, "ended": 2 * N})

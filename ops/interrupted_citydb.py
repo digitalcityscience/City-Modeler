@@ -59,6 +59,15 @@ def _look(target, password):
     return None
 
 
+def _gone(found) -> set:
+    """The buildings the save was to remove. They are still current: the old versions end at the very end."""
+    return {oid for _fid, oid in found["old"]} - set(found["new"]) - set(found["rec"]["objectids"])
+
+
+def _buildings(n: int) -> str:
+    return f"{n} building{'s' if n != 1 else ''}"
+
+
 def question(found) -> list:
     """The lines of the dialog."""
     rec, new = found["rec"], found["new"]
@@ -66,6 +75,8 @@ def question(found) -> list:
     n, what = (two, "two versions") if two else (len(new), "been added")
     lines = [f"A save to this database was interrupted: {n} building{'s have' if n != 1 else ' has'} {what}.",
              "It started on " + time.strftime("%Y-%m-%d at %H:%M", time.localtime(rec["time"])) + "."]
+    if _gone(found):
+        lines.append(f"{_buildings(len(_gone(found)))} you deleted will be removed too when you finish it (ended, kept as history).")
     total = int(rec.get("total") or 0)
     if total > len(new):
         lines.append(f"{len(new)} of {total} buildings were written before it stopped.")
@@ -117,7 +128,7 @@ def resolve_job(context, choice: str):
             if finish:
                 expect = (rec["objectids"], rec["old"]) if rec["objectids"] or rec["old"] else None
                 update.swap_versions(conn, schema, rec["marker"], rec["since"], rec["end"], expect,
-                                     part=len(found["new"]) < len(rec["objectids"]))
+                                     part=len(found["new"]) < len(rec["objectids"]), ends=rec.get("ends"))
             else:
                 update.discard_versions(conn, schema, rec["marker"], rec["since"], stopped=True)
         interrupted.forget(rec["path"])
@@ -155,7 +166,10 @@ def _show(job, session, found, rows, finish):
     rec, new, scene = found["rec"], found["new"], job.scene()
     REGISTRY.mark_dirty()
     if not finish:
-        text = "Taken back: the database is as it was before that save. Commit again to write your changes"
+        n = len(_gone(found))
+        text = ("Taken back: the database is as it was before that save"
+                + (f", {_buildings(n)} you deleted {'are' if n != 1 else 'is'} still in it" if n else "")
+                + ". Commit again to write your changes")
     else:
         roots = export_scope.top_level_feature_objects(scene)
         same = {}
@@ -166,13 +180,15 @@ def _show(job, session, found, rows, finish):
         if session is not None:
             session.last_update = {}
             cc.stamp(scene, session, same, own=True)
-            gone = {oid for _fid, oid in found["old"]} - set(new)
+            gone = _gone(found)
             cc.track(scene, session.path, remove=gone)
             cc.remove_shells(scene, gone)
         if session is not None and session.rows:
             bc.replace_rows(session, [fid for fid, _oid in found["old"]], rows)
         total = int(rec.get("total") or 0)
         text = f"Finished: {len(new)} building{'s are' if len(new) != 1 else ' is'} saved"
+        if _gone(found):
+            text += f", {len(_gone(found))} removed (ended)"
         if total > len(new):
             text += f", the other {total - len(new)} were not written. Save them again"
     if session is not None:

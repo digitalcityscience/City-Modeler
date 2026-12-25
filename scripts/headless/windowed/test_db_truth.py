@@ -2,17 +2,21 @@
 # Year: 2026
 """What a save to the real local 3DCityDB v5 says and what it does, compared with SQL: textures kept, what the new
 version does not have, attribute types, edits a load would throw away, copies with the same id, another CRS, an
-upload with a filter. Own schema ``db_truth``, dropped at the end; skips like test_db_live.py."""
+upload with a filter, an upload over what somebody else changed. Own schema ``db_truth``, dropped at the end; skips like test_db_live.py."""
+import json
 import os
 import re
 import shutil
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests"))
+import rich_building  # noqa: E402
 import test_db_live as live  # noqa: E402
 from test_db_live import (HOST, PORT, ROOT, SMALL, USER, NOTES, buildings, check, checksum, go, key, kinds,  # noqa: E402
                           lift, main, new_file, pick, pick_model, press, psql, root_of, rows, view)
@@ -145,7 +149,7 @@ def losses():
     press("cgml3.db_commit", dialog=True)
     yield from wait_dialog()
     (item,) = bpy.context.window_manager.cgml3_db_commit_items
-    said = live.addon("citydb.losses").lines([(a, __import__("json").loads(item.lost))])
+    said = live.addon("citydb.losses").lines([(a, json.loads(item.lost))])
     print("NOTE dialog", said)
     check("comparing writes nothing", checksum(S) == before and not NOTES, NOTES)
     yield from key('ESC')
@@ -252,6 +256,170 @@ def upload():
     check("... nothing written", before == after, after)
 
 
+def facts(fid):
+    """Every property of a version and what belongs to it: (class, name, type, value, unit, code list)."""
+    own = "', '".join(("creationDate", "terminationDate", "boundary", "address", "appearance", "lod2Solid", "lod2MultiSurface"))
+    return Counter(psql(
+        TREE.format(s=S, fid=fid) + f"SELECT CASE WHEN f.id = {fid} THEN '' ELSE c.classname END, concat_ws('/', pp.name, p.name), d.typename, "
+        "coalesce(p.val_string, p.val_int::text, p.val_double::text, p.val_timestamp::text, p.val_uri, p.val_array::text), p.val_uom, "
+        f"p.val_codespace FROM t JOIN {S}.feature f ON f.id = t.id JOIN {S}.objectclass c ON c.id = f.objectclass_id JOIN {S}.property p "
+        f"ON p.feature_id = f.id LEFT JOIN {S}.property pp ON pp.id = p.parent_id LEFT JOIN {S}.datatype d ON d.id = p.datatype_id "
+        f"WHERE p.name NOT IN ('{own}') UNION ALL SELECT '', 'identifier', '', identifier, '', identifier_codespace FROM {S}.feature "
+        f"WHERE id = {fid} UNION ALL SELECT '', 'validTo', '', valid_to::text, '', '' FROM {S}.feature WHERE id = {fid}").splitlines())
+
+
+def dialog():
+    """What the dialog of Commit says is lost; it is closed again."""
+    NOTES.clear()
+    press("cgml3.db_commit", dialog=True)
+    yield from wait_dialog()
+    lines = live.addon("citydb.losses").lines(
+        [(i.objectid, json.loads(i.lost)) for i in bpy.context.window_manager.cgml3_db_commit_items])
+    yield from key('ESC')
+    yield 0.4
+    print("NOTE dialog", lines)
+    return lines
+
+
+def rich():
+    """Whatever a building says beyond what the scene holds is in the new version, or named."""
+    path = os.path.join(tempfile.mkdtemp(), "rich.gml")
+    a, _b = rich_building.write(SMALL, path, '<bldg:storeyHeightsAboveGround uom="m">4 3 3 3 3</bldg:storeyHeightsAboveGround>')
+    live.schema(S, path)
+    new_file()
+    yield 0.4
+    yield from find()
+    pick([a])
+    yield from go("Load a rich building", "cgml3.db_browse_load", mode='HIGHEST', words=["Imported 1 feature"])
+    was = facts(current(a)[0])
+    lift(a, 0.5)
+    said = " ".join((yield from dialog()))
+    yield from go("Commit it", "cgml3.db_commit", limit=0.6, words=["1 updated"])
+    now = facts(current(a)[0])
+    gone = [line.split("|") for line in was - now]
+    missing = {name for _cls, name, *_ in gone}
+    print("NOTE missing by SQL", sorted((was - now).elements()), "| new", sorted((now - was).elements()))
+    kept = {"function", "name", "identifier", "RoofArea", "Protection", "Permit", "storeyHeightsAboveGround", "class", "usage", "Inspected"}
+    check("names, codes, units and lists are kept (SQL)", not kept & {name for cls, name, *_ in gone if not cls}, gone)
+    check("the dialog names what SQL misses", missing and all(
+        any(w in said for w in (m, m.split("/")[0], {"externalReference": "external reference"}.get(m, m))) for m in missing
+        if "Terrain" not in m), (missing, said))
+    check("... and the name of the appearance", "appearance theme name heat" in said, said)
+    lift(a, 0.5)
+    was = facts(current(a)[0])
+    said = yield from dialog()
+    yield from go("Commit it again", "cgml3.db_commit", limit=0.6, words=["1 updated"])
+    check("the second time nothing is lost, and nothing said", not was - facts(current(a)[0]) and not said, (was - facts(current(a)[0]), said))
+
+    # the check itself fails
+    root_of(a)["bldg:storeyHeightsAboveGround"] = "<bpy id property array [5]>"
+    lift(a, 0.5)
+    yield from go("Commit when the check fails", "cgml3.db_commit", limit=0.6, level='ERROR',
+                  words=[f"Checking the changes failed for {a}; nothing written. Details: Text Editor > citydb_"])
+    check("... no Java", "java" not in str(NOTES).lower() and "Exception" not in str(NOTES), NOTES)
+
+
+def whole_model():
+    """An LoD3 building loaded as LoD2 loses its LoD3 model: said first, with the numbers of the database."""
+    live.schema(S, textured_file(1))
+    new_file()
+    yield 0.4
+    yield from find()
+    (b,) = [r.objectid for r in live.bc.active_session(bpy.context).rows]
+    pick([b])
+    yield from go("Load LoD3 as LoD2", "cgml3.db_browse_load", words=["Imported 1 feature"])
+
+    def count(classes):
+        return int(psql(TREE.format(s=S, fid=current(b)[0]) + f"SELECT count(DISTINCT t.id) FROM t JOIN {S}.feature f ON f.id = t.id JOIN "
+                        f"{S}.objectclass c ON c.id = f.objectclass_id JOIN {S}.property p ON p.feature_id = t.id "
+                        f"WHERE c.classname ~ '{classes}' AND p.name ~ '^lod3'"))
+    surfaces, openings = count("(Roof|Wall|Ground)Surface"), count("Window|Door")
+    meshes = [o for o in root_of(b).children_recursive if o.type == 'MESH']
+    meshes[0].data.vertices[0].co.z += 0.3
+    meshes[0].data.update()
+    live.reg.mark_dirty()
+    lines = yield from dialog()
+    check("the lost model is named first, as SQL counts it", lines and surfaces and lines[0].startswith(
+        f"Not kept in the new version: LoD3 model: {surfaces} surfaces, {openings} opening"), (surfaces, openings, lines))
+
+
+def upload_rules():
+    kw = dict(KW, db_name="citydb", db_schema=S)
+    live.schema(S, SMALL)
+    new_file()
+    yield 0.4
+    yield from find()
+    ids = a, b, c = sorted(r.objectid for r in live.bc.active_session(bpy.context).rows)
+    pick(ids)
+    yield from go("Load", "cgml3.db_browse_load", words=["Imported 3 features"])
+    lift(b)
+    yield from go("Upload", "cgml3.export_to_db", limit=0.4, words=["3 buildings written, 3 old versions ended"], **kw)
+    check("what was uploaded is the base now", not kinds(), kinds())
+    lift(b)
+    yield from go("Upload once more", "cgml3.export_to_db", limit=0.4, words=["3 buildings written"], **kw)
+
+    # somebody else
+    ok, log = live.tool.import_citygml_to_db(SMALL, **live.conn(S), import_mode="terminate", feature_ids=[a])
+    assert ok, log
+    yield from go("Commit with nothing changed", "cgml3.db_commit", level='ERROR', words=[
+        "Nothing to commit. 1 building is newer in the database than in this scene: load it again"])
+    check("... the list knows it", getattr(live.bc.active_session(bpy.context), "newer", None) == {a})
+    lift(a)
+    before = checksum(S)
+    refusal = ["1 of the buildings changed in the database too", "Nothing written"]
+    yield from go("Upload over it", "cgml3.export_to_db", limit=0.4, level='ERROR', words=refusal, **kw)
+    check("... nothing written (SQL)", checksum(S) == before)
+    s = live.bc.active_session(bpy.context)
+    check("... with the choices of Commit", list(s.last_update.get("conflicts", {})) == [a], s.last_update)
+    s.accepted[a] = current(a)
+    yield from go("Upload after Keep My Version", "cgml3.export_to_db", limit=0.4, words=["3 buildings written"], **kw)
+    check("... one current version each", [len(current(i)) for i in ids] == [1, 1, 1])
+
+    src = root_of(a)
+    with view():
+        bpy.ops.object.select_all(action='DESELECT')
+        for o in (src, *src.children_recursive):
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = src
+        bpy.ops.object.duplicate()
+    live.reg.mark_dirty()
+    before = checksum(S)
+    yield from go("Upload with a copy", "cgml3.export_to_db", level='ERROR', words=[f"Two buildings share the id {a}: ", "Nothing written"], **kw)
+    check("... nothing written (SQL)", checksum(S) == before)
+
+    # from a file: the button keeps its meaning, and says it before
+    new_file()
+    yield 0.4
+    with view():
+        bpy.ops.cgml3.import_gml_file(filepath=SMALL, load_mode='ALL')
+    yield 0.5
+    psql(f"UPDATE {S}.property SET val_string = val_string || 'x', name = 'colleague' WHERE feature_id = {current(b)[0]} AND name = 'roofType'")
+    before = checksum(S)
+    op, seen = bpy.types.CGML3_OT_export_to_db, []
+    invoke = op.invoke
+
+    def confirmed(self, context, event):   # OK in the first dialog; the second one stays open
+        if getattr(self, "from_dialog", False):
+            seen.extend(getattr(self, "replaces", ()))
+            return invoke(self, context, event)
+        self.asks = True
+        return self.execute(context)
+    op.invoke = confirmed
+    try:
+        NOTES.clear()
+        press("cgml3.export_to_db", dialog=True, **kw)
+        yield from wait_dialog()
+        yield from key('ESC')
+        yield 0.4
+    finally:
+        op.invoke = invoke
+    print("NOTE upload dialog", seen)
+    check("the dialog says what is ended", seen and seen[0] == "3 current versions in the database will be ended (they stay as history).", seen)
+    check("... and what is not kept", any("colleague" in line for line in seen), seen)
+    check("... nothing is written before OK (SQL)", checksum(S) == before)
+    yield from go("Upload of a file", "cgml3.export_to_db", limit=0.4, words=["3 buildings written, 3 old versions ended"], **kw)
+
+
 def current_ids():
     return sorted(live.scope.top_level_feature_objects(bpy.context.scene))
 
@@ -263,6 +431,9 @@ def test():
         yield from textures()
         yield from losses()
         yield from upload()
+        yield from rich()
+        yield from whole_model()
+        yield from upload_rules()
         live.no_password()
     finally:
         psql(f"DROP SCHEMA IF EXISTS {S} CASCADE")

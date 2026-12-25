@@ -233,7 +233,8 @@ def test_values_the_importer_writes_for_a_building():
         "bldg:function": "1010", "bldg:usage": "2000", "bldg:roofType": "",
         "bldg:yearOfConstruction": 1999, "bldg:storeysAboveGround": 5,
         "bldg:storeyHeightsAboveGround": [2.5, 3.0], "bldg:storeyHeightsAboveGround:uom": "m",
-        "Quelle": "amtlich", "N": 7, "A": 2.5}
+        "Quelle": "amtlich", "N": 7, "A": 2.5,
+        "cgml3_source_values": '{"bldg:function": [["1010", ""], ["1020", ""]]}'}
 
 
 def test_sort_key_that_is_not_a_number_stays_text():

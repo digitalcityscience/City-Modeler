@@ -31,7 +31,8 @@ import hashlib
 import json
 import os
 from array import array
-from typing import Dict, Iterable, List, Mapping, Optional, Tuple
+from types import SimpleNamespace
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, StringProperty
@@ -180,6 +181,7 @@ def settled(session, objectids: Iterable[str]) -> None:
     """A conflict the user was told about is over: the building was loaded, written or unloaded."""
     if session is None:
         return
+    session.newer.difference_update(objectids)
     conflicts = session.last_update.get("conflicts")
     for oid in objectids:
         session.accepted.pop(oid, None)
@@ -302,8 +304,9 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         todo = [c for c in changes.pending(found) if only is None or c.objectid in only]
         refuse_same_ids(job.scene(), only)
         if not todo:
-            job.result('ERROR', NOTHING)
-            raise background_job.JobFailed(NOTHING)
+            text = yield from nothing_steps(job, session, target, password)
+            job.result('ERROR', text)
+            raise background_job.JobFailed(text)
         job.title = (f"Saving to database: {changes.summary(todo).replace(' · ', ', ')} "
                      f"building{'s' if len(todo) != 1 else ''}")
         yield from _write_steps(job, session, target, password, prefs, todo)
@@ -318,40 +321,80 @@ def refuse_same_ids(scene, only=None) -> None:
             raise background_job.JobFailed(f"{export_scope.same_id_text(gid, objs)}. Nothing written")
 
 
-def compare_steps(job, target, password, changed: List[str]):
+def current(target, password, objectids: Iterable[str]) -> Dict[str, List[int]]:
+    """Worker thread: ``{objectid: feature ids}`` of the current versions the database has."""
+    from ..citydb import client
+    _info, used = client.verify_target(target, password)
+    out: Dict[str, List[int]] = {}
+    with client.connect(target.server, target.database, used) as conn:
+        for fid, oid in update.replaced_rows(conn, target.schema, "", list(objectids), (), ()):
+            out.setdefault(oid, []).append(fid)
+    return out
+
+
+def nothing_steps(job, session, target, password):
+    """Nothing differs from what was loaded. What to say depends on whether the database still has that."""
+    known = tracked(job.scene(), session.path)
+    if not known:
+        return NOTHING
+    try:
+        live = yield background_job.in_thread(current, target, password, known)
+    except Exception as exc:
+        raise background_job.JobFailed(f"Nothing in the scene changed. {bc._error_text(exc)}") from exc
+    gone = len(set(known) - set(live))
+    session.newer = {oid for oid, ids in live.items() if ids != [known[oid]]}
+    REGISTRY.mark_dirty()
+    n = len(session.newer)
+    if not n and not gone:
+        return NOTHING
+    out = ["Nothing to commit"]
+    if n:
+        out.append(f"{n} building{'s are' if n != 1 else ' is'} newer in the database than in this scene: "
+                   f"load {'them' if n != 1 else 'it'} again")
+    if gone:
+        out.append(f"{gone} building{'s are' if gone != 1 else ' is'} no longer in the database")
+    return ". ".join(out)
+
+
+def compare_steps(job, target, password, changed: List[str], opt=None):
     """``{objectid: [what]}``: what the new versions of the ``changed`` buildings will not have although the current ones
-    in the database have it."""
+    in the database have it. With ``opt`` (export options) of what they write, and ``changed`` gets the current rows:
+    ``{objectid: feature ids}``."""
     from ..citydb import client
     path = os.path.join(job.temp_dir(), "compare.gml")
-    opt = export_gml.options(scope='IDS', scope_gml_ids=",".join(changed), textures=True, xsd=False)
+    scope = opt or export_gml.options(scope='IDS', scope_gml_ids=",".join(changed), textures=True, xsd=False)
 
     def work():
+        live = current(target, password, changed or losses.in_file(path))
+        if opt is not None:
+            changed.update(live)
         _info, used = client.verify_target(target, password)
         with client.connect(target.server, target.database, used) as conn:
-            rows = {oid: catalog.active_versions(conn, target.schema, oid) for oid in changed}
-            return lost_in(conn, target.schema, path, rows)
+            return lost_in(conn, target.schema, path, live)
 
-    if not changed:
+    if not changed and opt is None:
         return {}
     # not kept: the ids are for this file only
     with export_gml.new_ids(keep=False) as ids:
-        yield from export_gml.write_gml_steps(job, opt, path, ids, target="db", record=False)
+        yield from export_gml.write_gml_steps(job, scope, path, ids, target="db", record=False)
         job.set_progress(0, 0, "comparing with the database")
         return (yield background_job.in_thread(work))
 
 
-def lost_in(conn, schema: str, path: str, rows: Mapping[str, list]) -> Dict[str, List[str]]:
-    """``{objectid: what the file does not have}`` against the newest of the current ``rows``."""
-    old = losses.in_database(conn, schema, {oid: max(r.id for r in have) for oid, have in rows.items() if have})
+def lost_in(conn, schema: str, path: str, live: Mapping[str, Sequence[int]]) -> Dict[str, List[str]]:
+    """``{objectid: what the file does not have}`` against the newest of the ``live`` rows."""
+    old = losses.in_database(conn, schema, {oid: max(have) for oid, have in live.items() if have})
     new = losses.in_file(path) if old else {}
     return {oid: losses.lost(old[oid], new[oid]) for oid in old if oid in new}
 
 
-def conflict_failed(session, why: Mapping[str, str], rows: Mapping[str, list]) -> background_job.JobFailed:
-    """The refusal of a write to buildings somebody else changed; the Save tab offers the choices."""
-    session.last_update["conflicts"] = {oid: {"why": text, "ids": [r.id for r in rows[oid]]} for oid, text in why.items()}
-    return background_job.JobFailed(f"{len(why)} of the buildings changed in the database too (see the Save tab). "
-                                    "Nothing written")
+def conflict_failed(session, why: Mapping[str, str], live: Mapping[str, Sequence[int]]) -> background_job.JobFailed:
+    """The refusal of a write to buildings somebody else changed; the Save tab offers the choices. ``session``: None when
+    it is not the scene's city model."""
+    if session is not None:
+        session.last_update["conflicts"] = {oid: {"why": text, "ids": list(live.get(oid, ()))} for oid, text in why.items()}
+    return background_job.JobFailed(f"{len(why)} of the buildings changed in the database too"
+                                    + (" (see the Save tab)" if session is not None else "") + ". Nothing written")
 
 
 def _write_steps(job, session, target, password, prefs, todo):
@@ -385,14 +428,14 @@ def _write_steps(job, session, target, password, prefs, todo):
         info, used = client.verify_target(target, password)
         bc.check_same_crs(crs, info.srid if info is not None else 0)
         before = versions(used)
+        live = {oid: [r.id for r in rows] for oid, rows in before.items()}
         result = {"before": before, "log": "", "used": used, "tool": CityDBTool(prefs),
-                  "conflicts": changes.conflicts(todo, {oid: [r.id for r in rows] for oid, rows in before.items()},
-                                                session.accepted)}
+                  "conflicts": changes.conflicts(todo, live, session.accepted), "live": live}
         if result["conflicts"] or not write:
             return result
         job.set_progress(0, 0, "checking what would change")
         with client.connect(target.server, target.database, used) as conn:
-            result["lost"] = lost_in(conn, target.schema, path, {c.objectid: before[c.objectid] for c in write})
+            result["lost"] = lost_in(conn, target.schema, path, {oid: live[oid] for oid in write_ids})
         ok, log = result["tool"].import_citygml_to_db(
             path, **conn_kw, **update.import_options('TERMINATE', preview=True), on_output=on_output,
             cancelled=job.cancelled)
@@ -400,7 +443,7 @@ def _write_steps(job, session, target, password, prefs, todo):
         report = update.parse_import_log(log)
         replaced = sum(len(before[c.objectid]) for c in write)
         if not ok:
-            result["problem"] = "Checking the changes failed; nothing written. " + DETAILS
+            result["problem"] = update.failed_check(log, write_ids) + DETAILS
         elif report.duplicates != replaced:
             result["problem"] = (f"The database would replace {report.duplicates} building"
                                  f"{'s' if report.duplicates != 1 else ''} instead of {replaced}. Nothing written")
@@ -469,7 +512,7 @@ def _write_steps(job, session, target, password, prefs, todo):
     def show(job, result):
         REGISTRY.mark_dirty()
         if result["conflicts"]:
-            raise conflict_failed(session, result["conflicts"], result["before"])
+            raise conflict_failed(session, result["conflicts"], result["live"])
         if "after" not in result:
             raise background_job.JobFailed(result["problem"])
         scene = job.scene()
@@ -509,6 +552,58 @@ def _write_steps(job, session, target, password, prefs, todo):
     yield from steps()
 
 
+# --------------------------------------------------------------------------- upload (Export to 3DCityDB)
+def upload_session(context, target):
+    """The session of the city model an upload goes to, None when it is neither the scene's nor browsed."""
+    if update_citydb._scene_key(context) == bc.target_key(target):
+        return bc._session_for_scene(context)
+    return bc.get_session(target)
+
+
+def refuse_replacing(scene, target, session, live: Mapping[str, Sequence[int]], written: Iterable[str]) -> None:
+    """The rule of a commit for those of ``written`` that were loaded from this city model: only what was loaded, or what
+    the user said, is replaced. ``live``: the current feature ids."""
+    known = tracked(scene, bc.target_key(target))
+    why = changes.conflicts([Change(CHANGED, oid, known[oid]) for oid in written if oid in known], live,
+                            session.accepted if session is not None else {})
+    if why:
+        raise conflict_failed(session, why, live)
+
+
+def upload_notes(job, target, password, session, opt, end: str, filtered: bool):
+    """The lines about what an upload with ``opt`` replaces. Nothing is written."""
+    live: Dict[str, List[int]] = {}
+    try:
+        lost = yield from compare_steps(job, target, password, live, SimpleNamespace(
+            **{**vars(opt), "citygml_version": '3.0', "textures": True, "xsd": False}))
+    except (background_job.JobCancelled, background_job.JobFailed):
+        raise
+    except Exception as exc:
+        raise background_job.JobFailed(str(exc) if isinstance(exc, ValueError) else bc._error_text(exc)) from exc
+    refuse_replacing(job.scene(), target, session, live, live)
+    n = sum(map(len, live.values()))
+    if not n:
+        return ["Nothing in the database has one of these ids: no version is replaced."]
+    lines = [f"{'Up to ' if filtered else ''}{n} current version{'s' if n != 1 else ''} in the database will be "
+             + ("deleted for good." if end == "delete" else "ended (they stay as history)."),
+             *losses.lines(list(lost.items()), kept=end != "delete")]
+    if opt.citygml_version == '2.0':
+        lines.append("The upload is CityGML 2.0, which may keep less than this.")
+    no_image = no_image_text(name for oid, name in missing_textures(job.scene()).items() if oid in live)
+    return lines + ([no_image] if no_image else [])
+
+
+def uploaded(scene, target, session, prints: Mapping[str, str], before: Mapping[str, Sequence[int]],
+             after: Mapping[str, Sequence[int]]) -> None:
+    """What was loaded from this city model and written again is the current version now, as after a commit."""
+    roots = export_scope.top_level_feature_objects(scene)
+    done = {oid: (roots[oid], ids[0]) for oid, ids in after.items()
+            if oid in prints and oid in roots and len(ids) == 1 and list(ids) != list(before.get(oid, ()))}
+    if session is not None and done:
+        stamp(scene, session, done, own=True, prints=prints)
+        REGISTRY.mark_dirty()
+
+
 def list_job(context, ids: Optional[Iterable[str]]):
     """The job that fills the list of the commit dialog and opens it. Nothing is written."""
     only = None if ids is None else set(ids)
@@ -522,7 +617,8 @@ def list_job(context, ids: Optional[Iterable[str]]):
         todo = [c for c in changes.pending(found) if only is None or c.objectid in only]
         refuse_same_ids(job.scene(), only)
         if not todo:
-            job.result('INFO', NOTHING)
+            text = yield from nothing_steps(job, session, target, password)
+            job.result('INFO' if text == NOTHING else 'WARNING', text)
             return
         try:
             lost = yield from compare_steps(job, target, password, [

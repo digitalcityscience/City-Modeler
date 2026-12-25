@@ -31,7 +31,7 @@ from bpy.props import EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy.types import Operator, Panel
 
 from ..shared import codelists
-from ..shared.attribute_utils import CODE_SPACE_PREFIX, DATE, TEXT_ATTRIBUTES, text_attributes
+from ..shared.attribute_utils import CODE_SPACE_PREFIX, DATE, TEXT_ATTRIBUTES, TYPED_ATTRIBUTES, _json, text_attributes
 from ..shared.authoring_core.blender.registry import REGISTRY, scene_fact
 from .header_panel import hidden_key
 
@@ -681,7 +681,7 @@ def generics(t):
     """``{name: value}`` of ``t``'s generic attributes (the 3.0 store, else flat props)."""
     store = t.get(GENERIC_STORE)
     if store is not None:
-        return {k: store[k] for k in store.keys() if k != TEXT_ATTRIBUTES}
+        return {k: store[k] for k in store.keys() if not k.startswith("cgml3_")}
     return {k: t[k] for k in t.keys()
             if ":" not in k and k not in _NOT_GENERIC and not k.startswith(("cgml", "apt_", "_", "x3d_"))
             and isinstance(t[k], (str, int, float))}
@@ -710,6 +710,13 @@ def set_generic(t, name, value):
 
 GENERIC_TYPES = (('STRING', "Text", ""), ('INT', "Integer", ""), ('DOUBLE', "Number", ""),
                  ('DATE', "Date (YYYY-MM-DD)", ""))
+
+
+def forget_type(t, name):
+    """``name`` is no measure, code or URI any more."""
+    typed = _json(t, TYPED_ATTRIBUTES)
+    if typed.pop(name, None):
+        set_generic(t, TYPED_ATTRIBUTES, json.dumps(typed, sort_keys=True, ensure_ascii=False))
 
 
 def parse_generic(kind_, text):
@@ -756,6 +763,8 @@ class CGML_OT_attr_generic_set(Operator):
         ts = targets(context)
         for t in ts:
             set_generic(t, name, value)
+            if self.kind != 'STRING':
+                forget_type(t, name)
             texts = [n for n in text_attributes(t) if n != name]   # "Text" stays text, also when it looks like a date
             if self.kind == 'STRING' and DATE.match(str(value)):
                 texts.append(name)
@@ -776,6 +785,7 @@ class CGML_OT_attr_generic_remove(Operator):
     def execute(self, context):
         for t in targets(context):
             set_generic(t, self.name, None)
+            forget_type(t, self.name)
         return {'FINISHED'}
 
 

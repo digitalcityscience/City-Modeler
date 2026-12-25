@@ -9,6 +9,82 @@ TEXT_ATTRIBUTES = "cgml3_text_attributes"
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}$")
 
 
+# what a custom property cannot say (JSON): {name: [measure | code | uri, uom or codeSpace]} of generic attributes, and
+# {"gml:name": [[text, codeSpace], ...]} of a feature's further names, functions and the like (first one included)
+TYPED_ATTRIBUTES = "cgml3_typed_attributes"
+SOURCE_VALUES = "cgml3_source_values"
+_TYPED = {"measure": "MeasureAttribute", "code": "CodeAttribute", "uri": "UriAttribute"}
+
+
+def _json(owner, key) -> dict:
+    try:
+        found = json.loads(owner.get(key) or "{}")
+        return found if isinstance(found, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def plain(value):
+    """An array in a custom property is an IDPropertyArray: not a list, and ``str`` gives its repr."""
+    return value.to_list() if hasattr(value, "to_list") else value
+
+
+def attribute_text(value) -> str:
+    value = plain(value)
+    if hasattr(value, "to_dict"):
+        return json.dumps(value.to_dict(), ensure_ascii=False, default=str)
+    return " ".join(str(v) for v in value) if isinstance(value, (list, tuple)) else str(value)
+
+
+def _local(el) -> str:
+    return el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else ""
+
+
+def restore_attribute_types(el, owner) -> None:
+    """CityGML 3.0: the generic attributes of ``el`` that were read as measure, code or URI are written as such again,
+    with their unit or codeSpace. The user may have changed the value."""
+    typed = _json(owner, TYPED_ATTRIBUTES)
+    for prop in el if typed else ():
+        if _local(prop) != "genericAttribute" or not len(prop) or _local(prop[0]) not in ("StringAttribute", "DateAttribute"):
+            continue
+        attr = prop[0]
+        name, value = (next((c for c in attr if _local(c) == n), None) for n in ("name", "value"))
+        if name is None or value is None or name.text not in typed:
+            continue
+        kind, more = typed[name.text]
+        if kind == "measure":
+            try:
+                float(value.text)
+            except (TypeError, ValueError):   # the user wrote something else
+                continue
+        attr.tag = attr.tag.replace(_local(attr), _TYPED[kind])
+        if more:
+            value.set("uom" if kind == "measure" else "codeSpace", more)
+
+
+def restore_source_values(el, owner, Q) -> None:
+    """CityGML 3.0: description, identifier, the codeSpace of the name and the second and further names, classes,
+    functions and usages. What the user changed stays changed; without a first value there are no further ones."""
+    for key, items in _json(owner, SOURCE_VALUES).items():
+        tag = Q(*key.split(":", 1))
+        have = [c for c in el if c.tag == tag]
+        if key in ("gml:description", "gml:identifier"):
+            if have:
+                continue
+            at = sum(1 for c in el if _local(c) in ("description", "descriptionReference"))
+        elif not have:
+            continue
+        else:
+            if have[0].text == items[0][0] and items[0][1]:
+                have[0].set("codeSpace", items[0][1])
+            at, there = list(el).index(have[-1]) + 1, {c.text for c in have}
+            items = [i for i in items[1:] if i[0] not in there]
+        for text, code_space in reversed(items):
+            new = Element(tag, {"codeSpace": code_space} if code_space else {})
+            new.text = text
+            el.insert(at, new)
+
+
 def text_attributes(owner) -> list:
     try:
         return list(json.loads(owner.get(TEXT_ATTRIBUTES) or "[]"))
@@ -56,7 +132,7 @@ This module provides common functions for handling feature-type-specific attribu
 that are similar across CityGML versions but may have different namespaces or formats.
 """
 
-from xml.etree.ElementTree import SubElement
+from xml.etree.ElementTree import Element, SubElement
 
 # Namespace mappings for CityGML 2.0 and 3.0
 NAMESPACE_MAP = {
@@ -176,6 +252,7 @@ def write_simple_attributes(feature_el, obj_, namespace, attributes, version="3.
         if val is None:
             continue
         # Werte können Listen/Strings sein
+        val = plain(val)
         if isinstance(val, (list, tuple)):
             vals = val
         else:

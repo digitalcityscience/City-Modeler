@@ -310,7 +310,8 @@ class _Reader:
                        for m in _elements(c) if _split(m)[2] in _ATTRIBUTE_TYPES_3]
         else:
             return None
-        code_space = el.get("codeSpace", "") or _text(_child(el, "codeSpace"))
+        code_space = (el.get("codeSpace", "") or _text(_child(el, "codeSpace"))
+                      or (value_el.get("codeSpace", "") if value_el is not None else ""))
         if kind == "set":
             return GenericAttribute(name=name, type="set", code_space=code_space,
                                     members=tuple(a for a in (self.generic_attribute(m, where)
@@ -416,7 +417,7 @@ class _Reader:
             envelope = _first_envelope(el)
             if envelope:
                 extra["envelope"] = envelope
-        names, description, dates = [], "", {}
+        names, name_spaces, description, dates = [], [], "", {}
         generic, refs, addresses, unknown = [], [], [], []
         geometries, boundaries, openings, spaces, constructive = {}, [], [], [], []
         feature_hrefs, thematic, nested_appearances = [], {}, []
@@ -428,6 +429,7 @@ class _Reader:
             target = kids[0] if len(kids) == 1 and _is_feature(kids[0]) else None
             if cns in GML_NAMESPACES and clocal == "name":
                 names.append(_text(child))
+                name_spaces.append(child.get("codeSpace", ""))
             elif cns in GML_NAMESPACES and clocal == "description":
                 description = _text(child)
             elif _LOD_PROPERTY.match(clocal) and cns.startswith(_CITYGML):
@@ -483,7 +485,8 @@ class _Reader:
                                 creation_date=dates.get("creationDate", ""),
                                 termination_date=dates.get("terminationDate", ""),
                                 generic_attributes=tuple(generic),
-                                external_references=tuple(refs), addresses=tuple(addresses))
+                                external_references=tuple(refs), addresses=tuple(addresses),
+                                extra={"name_code_spaces": name_spaces} if any(name_spaces) else {})
         common = dict(gml_id=gml_id, geometries=geometries, boundaries=tuple(boundaries),
                       schema_version=_version(ns), source_element=local, parent_id=parent_id,
                       attrs=attrs, extra=extra)

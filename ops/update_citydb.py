@@ -184,7 +184,7 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         bc.check_same_crs(crs, info.srid if info is not None else 0)
         with client.connect(target.server, target.database, used) as conn:
             active = catalog.active_versions(conn, target.schema, objectid)
-            lost = commit_citydb.lost_in(conn, target.schema, path, {objectid: active}).get(objectid, [])
+            lost = commit_citydb.lost_in(conn, target.schema, path, {objectid: [r.id for r in active]}).get(objectid, [])
         # the same rule as a commit: only what was loaded, or what the user said, is replaced
         why = changes.conflicts([changes.Change(changes.CHANGED, objectid, old_fid)],
                                 {objectid: [r.id for r in active]}, session.accepted)
@@ -250,9 +250,9 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         session.last_update.update(active=[r.id for r in active], duplicates=preview.duplicates,
                                    counts=dict(preview.counts))
         if result["conflicts"]:
-            raise commit_citydb.conflict_failed(session, result["conflicts"], {objectid: active})
+            raise commit_citydb.conflict_failed(session, result["conflicts"], {objectid: [r.id for r in active]})
         if not result["ok"]:
-            raise background_job.JobFailed(("Checking the update failed; nothing written. " if "after" not in result
+            raise background_job.JobFailed((update.failed_check(result["log"], [objectid], "Checking the update") if "after" not in result
                                             else result["write_problem"])
                                            + f"Details: Text Editor > {result.get('log_name', 'none')}")
         if dry_run:

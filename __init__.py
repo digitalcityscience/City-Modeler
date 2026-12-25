@@ -2193,7 +2193,14 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         description="Map CityGML 2.0/1.0 LoD1 multi-surfaces onto generic thematic surfaces "
                     "(citydb-tool --map-lod1-surface)")
 
+    from_dialog: BoolProperty(default=False, options={'SKIP_SAVE', 'HIDDEN'})
+    asks = False     # it was started from its dialog: a second one says what it replaces
+    replaces = ()    # the lines of that one
+
     def invoke(self, ctx, evt):
+        if self.from_dialog:
+            return ctx.window_manager.invoke_props_dialog(self, width=520, title="Upload to 3DCityDB", confirm_text="Upload")
+        self.asks = True
         _db_target_from_scene(self, ctx)
 
         # Automatically detect CityGML version from the top-level collection
@@ -2220,6 +2227,11 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
     def draw(self, ctx):
         from .shared.lod_helpers import LOD_EXPORT_POLICY_NAME
 
+        if self.from_dialog:
+            self.layout.label(text=f"To: {self.db_name} / {self.db_schema}", icon='NETWORK_DRIVE')
+            for i, line in enumerate(self.replaces):
+                update_citydb.wrapped(self.layout, line, 'ERROR' if i else 'INFO')
+            return
         ui_state = ctx.scene.cgml3
         col = self.layout.column(align=True)
 
@@ -2305,6 +2317,7 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         from .ops.citydb_cli import CityDBTool
         from .shared.export_helpers import log_text_to_blender
         from .ops import export_gml
+        from .shared import export_scope
         from .shared.export_scope import no_function_text, store_record, upload_summary
         from .shared.writer_texio import missing_textures, no_image_text
         from .shared.lod_helpers import LOD_EXPORT_POLICY_NAME
@@ -2413,26 +2426,45 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         # the textures of the scene always go with it: the database would lose them without a word
         opt, lenient = export_gml.options(self, textures=True), ctx.scene.cgml3.xsd_lenient_validation
         xsd = opt.xsd
-        job = background_job.Job("Uploading to the database", lambda job: steps(job), undo=False, object_mode=True)
-        gml = os.path.join(job.temp_dir(), "upload.gml")
         crs, folder, profile = opt.srs_name or browse_citydb.world_crs(), interrupted_citydb.folder(), ctx.scene.cgml3.db_profile
         filtered = any(import_kw[k] for k in ("type_names", "feature_ids", "bbox", "limit", "start_index"))
+        session = commit_citydb.upload_session(ctx, target)
+        in_scope = None if opt.scope == 'SCENE' else set(
+            export_scope.parse_ids(opt.scope_gml_ids) if opt.scope == 'IDS' else export_scope.scope_ids(ctx.selected_objects))
+        if self.asks and end:
+            kw = self.as_keywords(ignore=("from_dialog",))
+
+            def ask(job):
+                password = yield background_job.in_thread(_verify_db_target, target, db_password, crs)
+                yield from interrupted_citydb.ask_steps(job, target, password)
+                commit_citydb.refuse_same_ids(job.scene(), in_scope)
+                lines = yield from commit_citydb.upload_notes(job, target, password, session, opt, end, filtered)
+                CGML3_OT_ExportToDB.replaces = lines
+                bpy.ops.cgml3.export_to_db('INVOKE_DEFAULT', from_dialog=True, **kw)
+
+            return background_job.Job("Comparing with the database", ask, undo=False, object_mode=True)
+
+        job = background_job.Job("Uploading to the database", lambda job: steps(job), undo=False, object_mode=True)
+        gml = os.path.join(job.temp_dir(), "upload.gml")
 
         def progress(_line):
             """Reading the output line by line is what makes it cancellable; the lines go to the log only."""
 
-        def write(total):
+        def write(total, live):
             from .citydb import client, update
             return update.write_versions(
                 tool, gml, conn, lambda: client.connect(target.server, target.database, conn["password"]),
                 target.schema, import_kw, end=end, on_output=progress, closing=job.closing.is_set, folder=folder,
-                about=interrupted_citydb.about(target, profile, 0 if filtered else total))
+                about=interrupted_citydb.about(target, profile, 0 if filtered else total),
+                ends=[fid for ids in live.values() for fid in ids])
 
         def steps(job):
             # the target is checked before the time for the export is spent
             job.set_progress(0, 0, "connecting")
             conn["password"] = yield background_job.in_thread(_verify_db_target, target, db_password, crs)
             yield from interrupted_citydb.ask_steps(job, target, conn["password"])
+            commit_citydb.refuse_same_ids(job.scene(), in_scope)
+            live, prints = {}, {}
             with export_gml.new_ids() as ids:
                 export_gml.normalize_lods(job, opt)
                 try:
@@ -2454,10 +2486,17 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
                     raise background_job.JobFailed(problem)
                 if warning:
                     print(f"[CityGML Export] XSD warning (tolerated): {warning}")
+                if end:
+                    live = yield background_job.in_thread(commit_citydb.current, target, conn["password"], rec["written"])
+                    commit_citydb.refuse_replacing(job.scene(), target, session, live, rec["written"])
+                    loaded = commit_citydb.tracked(job.scene(), browse_citydb.target_key(target))
+                    roots = export_scope.top_level_feature_objects(job.scene())
+                    prints = {oid: commit_citydb.fingerprint(roots[oid]) for oid in rec["written"]
+                              if oid in loaded and oid in roots}
             # not cancelled half way: other people would see part of the buildings
             yield background_job.last_step("saving to the database")
             try:
-                problem, log, done = yield background_job.in_thread(write, rec["written_count"], free=True)
+                problem, log, done = yield background_job.in_thread(write, rec["written_count"], live, free=not prints)
             except Exception as exc:
                 print(f"[3DCityDB] {type(exc).__name__}: {exc}")
                 job.result('ERROR', f"{job.title} failed: the connection broke while saving. Some buildings may be "
@@ -2467,6 +2506,12 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
             if problem:
                 raise background_job.JobFailed(_citydb_tool_unsupported_message(log)
                                                or f"{problem}; nothing written. Details: Text Editor > {log_name}")
+            if prints:
+                try:
+                    after = yield background_job.in_thread(commit_citydb.current, target, conn["password"], prints)
+                    commit_citydb.uploaded(job.scene(), target, session, prints, live, after)
+                except Exception as exc:   # it is written all the same
+                    print(f"[3DCityDB] {type(exc).__name__}: {exc}")
             notes = "; ".join(filter(None, (upload_summary(rec, done, end), no_function_text(rec), no_image)))
             if warning:
                 job.result('WARNING', f"Finished with a format warning (see Text Editor > {xsd_name}). {notes}")

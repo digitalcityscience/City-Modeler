@@ -34,12 +34,12 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from .attribute_utils import DATE, TEXT_ATTRIBUTES
+    from .attribute_utils import DATE, SOURCE_VALUES, TEXT_ATTRIBUTES, TYPED_ATTRIBUTES
     from .citygml_ir import SpaceNode
     from .semantic_types import resolve_semantic_type
     from .xal_parser import parse_xal_address
 except ImportError:  # Direct-file loading used by pure-Python unit tests.
-    from shared.attribute_utils import DATE, TEXT_ATTRIBUTES
+    from shared.attribute_utils import DATE, SOURCE_VALUES, TEXT_ATTRIBUTES, TYPED_ATTRIBUTES
     from shared.citygml_ir import SpaceNode
     from shared.semantic_types import resolve_semantic_type
     from shared.xal_parser import parse_xal_address
@@ -382,10 +382,10 @@ def _has_curves_or_points(node) -> bool:
 def flat_generic_attributes(attrs) -> Dict[str, Any]:
     """``{name: value}`` as ``attribute_utils._parse_generic_attributes_common_impl``
     returns it: double -> float, int -> int, everything else text. The names of texts a writer would take for a date
-    are in ``TEXT_ATTRIBUTES``."""
+    are in ``TEXT_ATTRIBUTES``, the measures, codes and URIs in ``TYPED_ATTRIBUTES``."""
 
     out: Dict[str, Any] = {}
-    texts = []
+    texts, typed = [], {}
     for a in attrs.generic_attributes:
         if not a.name or a.type == "set":
             continue
@@ -397,6 +397,10 @@ def flat_generic_attributes(attrs) -> Dict[str, Any]:
             out[a.name] = "" if a.value is None else str(a.value).strip()
             if a.type == "string" and DATE.match(out[a.name]):
                 texts.append(a.name)
+            if a.type in ("code", "uri") or a.type == "measure" and a.uom:
+                typed[a.name] = [a.type, a.uom if a.type == "measure" else a.code_space]
+    if typed:
+        out[TYPED_ATTRIBUTES] = json.dumps(typed, sort_keys=True, ensure_ascii=False)
     if texts:
         out[TEXT_ATTRIBUTES] = json.dumps(sorted(texts), ensure_ascii=False)
     return out
@@ -679,6 +683,26 @@ def _keep_code_spaces(props: dict, thematic: dict) -> None:
             props[CODE_SPACE_PREFIX + key] = str(entry["code_space"]).strip()
 
 
+def _source_values(node, thematic: dict) -> dict:
+    """What ``gml:name``, ``bldg:function`` ... of the source say beyond the one value a custom property holds."""
+    names = [n for n in node.attrs.names if n.strip()]
+    spaces = node.attrs.extra.get("name_code_spaces") or [""] * len(names)
+    out = {}
+    if (len(names) > 1 or any(spaces)) and len(names) == len(spaces):
+        out["gml:name"] = [[n.strip(), s] for n, s in zip(names, spaces)]
+    if node.attrs.description.strip():
+        out["gml:description"] = [[node.attrs.description.strip(), ""]]
+    for raw in node.extra.get("unknown_elements", ()):
+        if "identifier" in raw[:200] and (el := ET.fromstring(raw)).tag in (
+                "{http://www.opengis.net/gml/3.2}identifier", "{http://www.opengis.net/gml}identifier") and _text({"value": el.text or ""}):
+            out["gml:identifier"] = [[el.text.strip(), el.get("codeSpace", "")]]
+    for key in CODED_KEYS:
+        values = [[_text(e), str(e.get("code_space") or "").strip()] for e in thematic.get(key, ()) if _text(e)]
+        if len(values) > 1:
+            out[key] = values
+    return out
+
+
 # Properties the importer writes only for some feature types: (prefix, types).
 _CLASS_FUNCTION_USAGE = (
     ("bldg", ("Building", "BuildingPart", "BuildingInstallation", "IntBuildingInstallation",
@@ -781,6 +805,9 @@ def importer_properties(node, thematic: Optional[dict] = None, schema: str = "2.
                           "con:height:highReference": "highestRoofEdge",
                           "con:height:lowReference": "lowestGroundPoint", "con:height:status": "measured"})
     props.update(flat_generic_attributes(node.attrs))
+    more = _source_values(node, thematic)
+    if more:
+        props[SOURCE_VALUES] = json.dumps(more, sort_keys=True, ensure_ascii=False)
     # B48: the LoDs whose geometry was a Solid in the source; the writers keep that solid on
     # round-trip even where our edge-based closure check is stricter than ISO 19107 (T-junctions)
     solid_lods = sorted({k[3] for k, g in node.geometries.items()

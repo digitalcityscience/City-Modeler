@@ -46,7 +46,7 @@ File import/export and the drawing tools need nothing else; all Python packages 
 
 - **Open:** *File → Import → City Model: Pick Buildings…* or *Whole File…*, the **Open** tab, or drag the file into the viewport. The same entries open CityJSON (`.city.json`) and CityJSONSeq (`.city.jsonl`): the file content decides the reader, not the menu name or the extension.
 - **Export:** *File → Export → CityGML*, *CityJSON*, or **Save → File**: pick the **Format** (CityGML 3.0 / 2.0, CityJSON 2.0, CityJSONSeq), then export. It writes the selected buildings, or the whole scene when nothing is selected; the line above the button says which. A scene opened from a CityJSON file also shows **Save into <file>**.
-- **Database:** **Open → Database**: connect, pick a city model, load buildings. Blender is a working copy; **Save → Database → Commit** writes your new, changed and deleted buildings to the database.
+- **Database:** **Open → Database**: connect, pick a city model, load buildings. Blender is a working copy; **Save → Database → Commit** writes your new, changed and deleted buildings to the database. It refuses to replace a building somebody else has saved a newer version of. It cannot see a building that was changed in place, with an SQL `UPDATE` of its rows instead of a new version: such a change is overwritten without a word (it stays in the old version).
 - **Panels:** the right panel has four tabs. **Open** (choose the source: File, Database or Online), **Edit** (selection, semantics, attributes), **Check** (find geometry problems, repair them, review changes) and **Save** (choose the target: File or Database).
 
 ## File formats: how CityGML and CityJSON are handled

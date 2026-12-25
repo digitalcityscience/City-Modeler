@@ -158,6 +158,7 @@ class DBBrowseSession(BrowseSession):
         self.update_plan: Dict[str, object] = {}
         self.last_update: Dict[str, object] = {}
         self.accepted: Dict[str, List[int]] = {}   # objectid -> the rows "Keep My Version" may replace
+        self.newer: Set[str] = set()               # objectids the database has a newer version of, as far as it was asked
 
     @property
     def stem(self) -> str:
