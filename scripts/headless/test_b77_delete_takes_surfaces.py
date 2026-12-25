@@ -56,6 +56,33 @@ def many_at_once():
     check("one undo brings all back", {o.name for o in bpy.data.objects} == before)
 
 
+def like_blenders_own():
+    """What else uses an object decides what Delete leaves: the same as ``object.delete``, however it is done."""
+    def left(delete, op):
+        bpy.data.batch_remove(list(bpy.data.objects))
+        scene = bpy.context.scene
+        other, loose = bpy.data.scenes.new("Other"), bpy.data.collections.new("Loose")
+        objs = {n: bpy.data.objects.new(n, bpy.data.meshes.new(n)) for n in
+                ("plain", "two scenes", "fake user", "in a loose collection", "pointed at", "child of plain")}
+        for o in objs.values():
+            scene.collection.objects.link(o)
+            o.select_set(o.name in op)
+        other.collection.objects.link(objs["two scenes"])
+        objs["fake user"].use_fake_user = True
+        loose.objects.link(objs["in a loose collection"])
+        scene["points"] = objs["pointed at"]
+        objs["child of plain"].parent = objs["plain"]
+        delete()
+        out = sorted((o.name, o.parent and o.parent.name, o.users, sorted(s.name for s in o.users_scene)) for o in bpy.data.objects)
+        meshes = sorted((m.name, m.users) for m in bpy.data.meshes if m.name in objs)
+        del scene["points"]
+        bpy.data.batch_remove([other, loose, *(m for m in bpy.data.meshes if m.name in objs)])
+        return out, meshes
+    for op in (["plain"], ["plain", "two scenes"], ["fake user"], ["in a loose collection"], ["pointed at", "plain"]):
+        ours, native = left(bpy.ops.cgml.guarded_delete, op), left(bpy.ops.object.delete, op)
+        check(f"Delete {op} leaves what Blender leaves", ours == native, f"{ours} / {native}" if ours != native else "")
+
+
 def main():
     ok, addon = ensure_addon_enabled()
     if not ok:
@@ -84,6 +111,7 @@ def main():
     ids = re.findall(r"<bldg:Building gml:id=\"([^\"]+)\"", txt)
     check("export has only the kept building", ids == [keep["gml_id"]], f"{ids} keep={keep['gml_id']} gone={gone_id}")
     many_at_once()
+    like_blenders_own()
     if FAILURES:
         raise SystemExit(f"FAILED: {FAILURES}")
     print("ALL OK")
