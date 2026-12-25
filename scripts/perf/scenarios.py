@@ -253,7 +253,8 @@ class Ctx:
         cat, name = idname.split(".")
         bj, op = addon("common.background_job"), getattr(getattr(bpy.ops, cat), name)
         rna = getattr(bpy.types, op.idname(), None)
-        button = self.run.live and rna is not None and issubclass(rna, bj.JobOperator)
+        button = (self.run.live and rna is not None and issubclass(rna, bj.JobOperator)
+                  and name != "browse_unload")   # it asks first, and nobody clicks the dialog here
         self.result = op('INVOKE_DEFAULT' if button else 'EXEC_DEFAULT', **kw)
         self.job = bj.running() if button else None
         return self.result

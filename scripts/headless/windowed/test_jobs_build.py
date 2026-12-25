@@ -15,7 +15,7 @@ from harness import addon, check, key, main, view  # noqa: E402
 import scene_dump as sd  # noqa: E402
 
 bj = addon("common.background_job")
-NOTES, DRAWS, TEXTS = [], [], []
+NOTES, DRAWS = [], []
 SLICE_S, COMMIT_S, FACTOR = 0.15, 2.0, 1.7   # the acceptance list
 TMP = tempfile.mkdtemp()
 
@@ -23,7 +23,6 @@ TMP = tempfile.mkdtemp()
 def drawn():
     job = bj.running()
     DRAWS.append((time.perf_counter(), None if job is None else job.last))
-    TEXTS.append(bj.status_text())
 
 
 def beat():
@@ -105,9 +104,6 @@ def one(label, prepare, op, kw, esc=True):
     check(f"{label}: progress", len(counts) > 3 or len(before) > 100, sorted(seen)[:3])
     check(f"{label}: one result", len(NOTES) == 1 and NOTES[0][0] in {'INFO', 'WARNING'}, NOTES)
     free, last = gaps(t0, t1)
-    top = sorted(((b[0] - a[0], a[0] - t0, TEXTS[i], TEXTS[i + 1]) for i, (a, b) in enumerate(zip(DRAWS, DRAWS[1:]))
-                  if a[0] >= t0 - 1 and b[0] <= t1 + 1), reverse=True)[:6]
-    print("GAPS", *top, sep="\n  GAP ")
     print(f"TIME {label}: script {sync:.2f} s, background {t1 - t0:.2f} s ({(t1 - t0) / sync:.2f}x), longest without a frame "
           f"{free * 1000:.0f} ms, last step {last * 1000:.0f} ms, ticks {job.stats}", flush=True)
     slow = os.environ.get("CITY_MODELER_NO_TIMES")   # a busy machine: only print
@@ -177,6 +173,14 @@ def test():
     yield from key('ESC')
     yield from wait()
     check("replacing loaded buildings is not cancelled", len(s.loaded) == 3 and len(NOTES) == 2, NOTES)
+    prepared = len(NOTES)
+    with view():
+        bj.start(bg.unload_job(1, lambda: f"{bg.unload_features(s, [0])} objects removed"))
+    yield from wait()
+    check("unload as a job", len(s.loaded) == 2 and "objects removed" in NOTES[-1][1] and len(NOTES) == prepared + 1, NOTES)
+    undo()
+    bg._refresh_loaded(s)   # the session does not notice an undo by itself
+    check("... is one undo step", len([o for o in bpy.data.objects if o.get("cgml3_feature") == "Building"]) == 3, names()[:5])
     with view():
         ops.browse_unload(all=True)
     check("a script unloads at once", not s.loaded and names() == ["CityGML Index: S", "Mine"], names()[:5])
