@@ -29,7 +29,9 @@ import bmesh
 import bpy
 from mathutils import Vector
 
-from .object_helpers import descendants_of, hierarchy_changed
+from . import object_helpers
+from ..common.builder_support.scene_build import held_build
+from .object_helpers import descendants_of, face_material, hierarchy_changed
 from .planarity import best_fit_plane, deviation
 
 PLANAR_TOL_M = 0.01      # CityDoctor's planarity distance
@@ -162,8 +164,7 @@ def _take_needles(P, inl):
 
 # ------------------------------------------------------------------ what is broken
 def _mat(obj, poly):
-    ms = obj.data.materials
-    return ms[poly.material_index] if 0 <= poly.material_index < len(ms) else None
+    return face_material(obj.data, poly)
 
 
 def _ring_face(obj, poly):
@@ -306,6 +307,7 @@ def fix_flipped(objs) -> int:
     return sum(len(v) for v in flip.values())
 
 
+@held_build()
 def split_non_planar(objs, tol=PLANAR_TOL_M, bent=REDRAW_BENT_M * 4):
     """GE_P_NON_PLANAR_SPLIT: every polygon off its plane by more than ``tol`` (and at most ``bent``) is replaced, IN
     ITS OWN OBJECT (same surface, same gml surface id), by ``planar_pieces`` on its own corners: no corner moves, so no
@@ -345,11 +347,12 @@ def split_non_planar(objs, tol=PLANAR_TOL_M, bent=REDRAW_BENT_M * 4):
         face_layers = [lay for coll in (bm.faces.layers.int, bm.faces.layers.float, bm.faces.layers.string,
                                         bm.faces.layers.bool if hasattr(bm.faces.layers, "bool") else ())
                        for lay in coll.values()]
+        slots = object_helpers.held.slots_of(o.data)
         dead = []
         for f, pieces in [(bm.faces[fi], pieces) for fi, pieces in todo]:  # resolve before adding faces (CM-014)
             verts = list(f.verts)
             uvs = {lp.vert: [lp[L].uv.copy() for L in uv_layers] for lp in f.loops}
-            mat = o.data.materials[f.material_index] if 0 <= f.material_index < len(o.data.materials) else None
+            mat = slots[f.material_index] if 0 <= f.material_index < len(slots) else None
             for k, piece in enumerate(pieces):
                 try:
                     nf = bm.faces.new([verts[i] for i in piece])
@@ -369,8 +372,8 @@ def split_non_planar(objs, tol=PLANAR_TOL_M, bent=REDRAW_BENT_M * 4):
                     for key in ("gml_polygon_id", "gml_ring_id"):
                         if m2.get(key):
                             m2[key] = f"{mat[key]}_p{k}"
-                    o.data.materials.append(m2)
-                    nf.material_index = len(o.data.materials) - 1
+                    slots.append(m2)
+                    nf.material_index = len(slots) - 1
                 pieces_n += 1
             dead.append(f)
             split += 1
@@ -416,20 +419,13 @@ def remove_needle_holes(objs, width=NEEDLE_HOLE_M):
 def remove_auto_closures(root) -> int:
     """Delete the closure objects an earlier automatic closing made (fans of triangles, needles); they are drawn
     again, planar. Closure surfaces that came with the data stay. Returns how many objects were deleted."""
-    gone = 0
-    for o in [o for o in descendants_of(root) if o.type == 'MESH']:
-        note = str(o.get(NOTE_KEY) or o.get("hdh_note") or "")
-        if note.startswith(AUTO_CLOSURE_NOTES):
-            mesh, mats = o.data, [m for m in o.data.materials if m]
-            bpy.data.objects.remove(o)
-            if mesh.users == 0:
-                bpy.data.meshes.remove(mesh)
-            for m in mats:
-                if m.users == 0:
-                    bpy.data.materials.remove(m)
-            gone += 1
+    gone = [o for o in descendants_of(root) if o.type == 'MESH'
+            and str(o.get(NOTE_KEY) or o.get("hdh_note") or "").startswith(AUTO_CLOSURE_NOTES)]
+    if gone:
+        with held_build() as build:
+            build.removed.update(dict.fromkeys(gone))
             hierarchy_changed()
-    return gone
+    return len(gone)
 
 
 def redraw_broken(owner, objs, offset, bent=REDRAW_BENT_M):

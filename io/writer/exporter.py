@@ -34,7 +34,7 @@ from ...common.builder_support.v3.xml_utils import get_attr
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
 from ...shared.attribute_utils import set_code_space
 from ...shared.facade_placement import exported_opening_faces, flatten_synthetic_opening
-from ...shared.object_helpers import children_of, descendants_of
+from ...shared.object_helpers import children_of, descendants_of, held_slots
 from ...shared.export_helpers import (is_export_helper, object_is_viewport_visible,
                                       with_child_map)
 from ...shared.export_scope import is_plain_blender_object
@@ -1036,15 +1036,15 @@ def export_steps(
         building_mw = building_obj.matrix_world
         building_mw_inv = building_mw.inverted()
 
-        def _append(src_mesh, rel_matrix):
+        def _append(src_mesh, rel_matrix, materials):
             if src_mesh is None or not src_mesh.polygons:
                 return
             mat_offset = len(mats)
-            for m in src_mesh.materials:
+            for m in materials:
                 # B38: the evaluated mesh carries the depsgraph's material copies, which miss
                 # custom properties set since the last evaluation (the opening's LoD 3)
                 mats.append(m.original if m is not None else None)
-            if not src_mesh.materials:
+            if not materials:
                 # an empty slot: without it these faces point at the next child's material
                 # (its polygon id), and that child's polygon is overwritten on export
                 mats.append(None)
@@ -1065,17 +1065,20 @@ def export_steps(
 
         # The Building's own leftover faces (already evaluated by the caller,
         # already in building_obj's own local space - no transform needed).
-        _append(own_mesh, None)
+        _append(own_mesh, None, own_mesh.materials)
 
         temp_child_meshes = []
         for child in children:
             child_eval = child.evaluated_get(deps)
+            if not child_eval.is_evaluated:   # made by a repair that has not attached it yet
+                _append(child.data, building_mw_inv @ child.matrix_world, held_slots(child.data) or ())
+                continue
             child_mesh = child_eval.to_mesh(preserve_all_data_layers=True, depsgraph=deps)
             if child_mesh is not None:
                 temp_child_meshes.append((child_eval, child_mesh))
                 flatten_synthetic_opening(child, child_mesh)
                 rel = building_mw_inv @ child.matrix_world
-                _append(child_mesh, rel)
+                _append(child_mesh, rel, held_slots(child.data) or child_mesh.materials)
 
         bm.to_mesh(own_mesh)
         bm.free()

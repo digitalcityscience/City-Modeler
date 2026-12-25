@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import gc
 import time
+from contextlib import contextmanager
 from typing import NamedTuple
 
 import bpy
 
 from ...shared import georef as gr
+from ...shared import object_helpers
 
 
 def _plain(value):
@@ -200,6 +202,62 @@ class SceneBuild:
                     _restore(before, props)
             elif gr.world() is not None:
                 bpy.data.worlds.remove(gr.world())
+
+
+class HeldBuild(SceneBuild):
+    """The same for repairs, which also move and remove objects. ``object_helpers.children_of``, ``parent_now`` and
+    ``slots_now`` answer as if it were done already, and so does an export."""
+
+    def __init__(self):
+        super().__init__()
+        self.parent_of, self.worlds, self.removed = {}, {}, {}   # {child: parent}, {child: matrix}, {object: None}
+
+    def parent(self, child, parent, inverse=None) -> None:
+        super().parent(child, parent, inverse)
+        self.parent_of[child] = parent
+
+    def move(self, child, parent) -> None:
+        """Below ``parent``, at the place where ``child`` is now."""
+        self.worlds[child] = child.matrix_world.copy()
+        self.parent(child, parent)
+
+    def collections_of(self, obj) -> list:
+        return [c for c, block in self.links if block == obj] or list(obj.users_collection)
+
+    def users(self, mat) -> int:
+        return mat.users + sum(now.count(mat) - mesh.materials[:].count(mat) for mesh, now in self.slots.items())
+
+    @property
+    def waiting(self) -> bool:
+        return bool(self.links or self.parents or self.removed
+                    or any(mesh.materials[:] != now for mesh, now in self.slots.items()))
+
+    def commit(self) -> None:
+        super().commit()
+        for child, world in self.worlds.items():
+            child.matrix_world = world
+        if self.removed:
+            meshes = {o.data: None for o in self.removed if o.data}
+            mats = {m: None for me in meshes for m in me.materials if m}
+            for blocks in (self.removed, meshes, mats):   # what nothing else uses goes with them
+                bpy.data.batch_remove([b for b in blocks if blocks is self.removed or not b.users])
+
+
+@contextmanager
+def held_build():
+    """Inside this block repairs attach, move and remove nothing; the outermost one does it all at its end, also after an
+    error or a cancelled job: what was repaired until then stays."""
+    if object_helpers.held is not None:
+        yield object_helpers.held
+        return
+    with object_helpers.scene_maps():
+        build = object_helpers.held = HeldBuild()
+        try:
+            yield build
+        finally:
+            object_helpers.held = None
+            build.commit()
+            object_helpers.hierarchy_changed()
 
 
 def _restore(block, props: dict) -> None:

@@ -97,7 +97,11 @@ get the finished result. `background_job.run(job)` does the same without an oper
 go takes `poll = background_job.poll_idle`. While a user's job runs, `agent_api` commands answer `BUSY`.
 
 1. A step creates datablocks and writes properties. Link, parent, append material slots, remove datablocks and swap
-   `obj.data` only in the last step: each makes Blender rebuild its whole dependency graph at the next redraw.
+   `obj.data` only in the last step: each makes Blender rebuild its whole dependency graph at the next redraw (0.4 s at
+   4,200 objects; so does `objects.new` with a mesh that has material slots). Remove with `bpy.data.batch_remove`.
+   Repairs do that through `held_build()` (`scene_build.py`): what they add, move and remove waits until the outermost
+   block ends. Code that a repair or its check runs therefore reads `object_helpers.parent_now`, `children_of` /
+   `descendants_of` and `slots_now`, never `obj.parent`, `obj.children` or `mesh.materials`.
 2. No `bpy.ops` in a step, except in the last one.
 3. A step stays under about 10 ms; one building is the natural unit.
 4. Do not change scene state for the time of the job (selection, options): pass values.
@@ -120,8 +124,10 @@ go takes `poll = background_job.poll_idle`. While a user's job runs, `agent_api`
     reparents objects calls `hierarchy_changed()`. Not across a free wait.
 13. `Job(..., object_mode=True)` keeps the mode it left in `job.back`; `edit_mode_again(job.back)` returns to it. A check
     after a repair is a second job in `job.then` (`validation.check_after`).
-14. "Cancelled" is only for Esc; everything else "failed", with a sentence the user understands. Any exception that is not
-    `JobFailed` counts as a bug: the user reads "unexpected error" and the name of the text block with the traceback.
+14. Work that cannot be cancelled half way still redraws: yield `last_step` again between its parts, and put the scene back on
+    `GeneratorExit` (another file, quit). "Cancelled" is only for Esc; everything else "failed", with a sentence the user
+    understands. Any exception that is not `JobFailed` counts as a bug: the user reads "unexpected error" and the name of
+    the text block with the traceback.
     `Job(..., on_panel=True)`: a panel shows the result, so a warning opens no popup (a popup takes the next key).
 
 Tests: `scripts/tests/unit/test_background_job.py` (no Blender) and `bash scripts/headless/run_windowed.sh <out_dir>`

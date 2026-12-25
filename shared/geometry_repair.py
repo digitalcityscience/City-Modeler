@@ -20,7 +20,8 @@ import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-from .object_helpers import children_of, descendants_of, hierarchy_changed
+from ..common.builder_support.scene_build import held_build
+from .object_helpers import children_of, descendants_of, face_material, hierarchy_changed, parent_now, slots_now
 
 DEFAULT_ANGLE_DEG = 1.0
 _KEY_DIGITS = 4
@@ -28,8 +29,7 @@ THIN_FACE_M = 5e-3  # a face this narrow gets no inserted corner: a corner inser
 
 
 def _mat(obj, poly):
-    mats = obj.data.materials
-    return mats[poly.material_index] if 0 <= poly.material_index < len(mats) else None
+    return face_material(obj.data, poly)
 
 
 def _is_ring_face(obj, poly) -> bool:
@@ -110,72 +110,67 @@ def fragment_material_surfaces(obj, angle_deg=DEFAULT_ANGLE_DEG):
     from .authoring_core.domain.ids import mint_gml_id
     new_ids = []
     mesh = obj.data
-    for _sid, groups in unfragmented_material_surfaces(obj, angle_deg):
-        for faces in groups[1:]:
-            gid, ms_id = mint_gml_id(), mint_gml_id()
-            copies = {}
-            for fi in faces:
-                poly = mesh.polygons[fi]
-                old = poly.material_index
-                if old not in copies:
-                    c = mesh.materials[old].copy()
-                    c["con_surface_id"] = gid
-                    if "gml_multisurface_id" in c:
-                        c["gml_multisurface_id"] = ms_id
-                    mesh.materials.append(c)
-                    copies[old] = len(mesh.materials) - 1
-                poly.material_index = copies[old]
-            new_ids.append(gid)
+    with held_build() as build:
+        for _sid, groups in unfragmented_material_surfaces(obj, angle_deg):
+            slots = build.slots_of(mesh)
+            for faces in groups[1:]:
+                gid, ms_id = mint_gml_id(), mint_gml_id()
+                copies = {}
+                for fi in faces:
+                    poly = mesh.polygons[fi]
+                    old = poly.material_index
+                    if old not in copies:
+                        c = slots[old].copy()
+                        c["con_surface_id"] = gid
+                        if "gml_multisurface_id" in c:
+                            c["gml_multisurface_id"] = ms_id
+                        slots.append(c)
+                        copies[old] = len(slots) - 1
+                    poly.material_index = copies[old]
+                new_ids.append(gid)
     return new_ids
 
 
 def fragment_surfaces(objs, angle_deg=DEFAULT_ANGLE_DEG):
     """Split each unfragmented surface object of ``objs`` (see module docstring).
     Returns ``[(original, [new objects])]``."""
-    from ..common.builder_support.scene_build import SceneBuild
+    done = []
+    with held_build() as build:
+        for obj in unfragmented(objs, angle_deg):
+            done.append((obj, _fragment(obj, orientation_groups(obj, angle_deg)[1:], build)))
+            hierarchy_changed()
+    return done
+
+
+def _fragment(obj, groups, build):
     from ..common.builder_support.semantic_explode import _extract_face_subset
     from .authoring_core.domain.ids import mint_gml_id
-    done = []
-    for obj in unfragmented(objs, angle_deg):
-        groups = orientation_groups(obj, angle_deg)
-        keep, rest = groups[0], groups[1:]
-        children = list(children_of(obj))
-        new_objs = []
-        for faces in rest:
-            gid = mint_gml_id()
-            build = SceneBuild()
-            new = _extract_face_subset(obj, faces, f"{obj.get('cgml3_feature', 'Surface')}_{gid}", build)
-            build.commit()   # its material slots
-            for k in obj.keys():  # surface attributes travel along, the identity is new
-                if k not in ("gml_id", "cgml_rings"):
-                    new[k] = obj[k]
-            new["gml_id"] = gid
-            ms_id = mint_gml_id()
-            slots = []
-            for m in new.data.materials:
-                c = m.copy()
-                c["con_surface_id"] = gid
-                if "gml_multisurface_id" in c:
-                    c["gml_multisurface_id"] = ms_id
-                slots.append(c)
-            for i, c in enumerate(slots):
-                new.data.materials[i] = c
-            for coll in obj.users_collection:
-                coll.objects.link(new)
-            new.parent = obj.parent
-            new.matrix_world = obj.matrix_world.copy()
-            new_objs.append((new, set(faces)))
-        _delete_faces(obj, [f for faces in rest for f in faces])
-        for child in children:  # openings go with the surface they sit on
-            target = _host_of(child, [obj] + [n for n, _f in new_objs])
-            if target is not None and target is not obj:
-                mw = child.matrix_world.copy()
-                child.parent = target
-                child.matrix_world = mw
-                relink_opening(child, target)
-        done.append((obj, [n for n, _f in new_objs]))
-        hierarchy_changed()
-    return done
+    children = list(children_of(obj))
+    new_objs = []
+    for faces in groups:
+        gid = mint_gml_id()
+        new = _extract_face_subset(obj, faces, f"{obj.get('cgml3_feature', 'Surface')}_{gid}", build)
+        for k in obj.keys():  # surface attributes travel along, the identity is new
+            if k not in ("gml_id", "cgml_rings"):
+                new[k] = obj[k]
+        new["gml_id"] = gid
+        ms_id = mint_gml_id()
+        slots = build.slots[new.data] = [m.copy() for m in build.slots_of(new.data)]
+        for c in slots:
+            c["con_surface_id"] = gid
+            if "gml_multisurface_id" in c:
+                c["gml_multisurface_id"] = ms_id
+        for coll in build.collections_of(obj):
+            build.link(coll, new)
+        build.move(new, parent_now(obj))
+        new_objs.append(new)
+    _delete_faces(obj, [f for faces in groups for f in faces])
+    for child in children:  # openings go with the surface they sit on
+        target = _host_of(child, [obj, *new_objs])
+        if target is not None and target is not obj:
+            build.move(child, target)
+            relink_opening(child, target)
+    return new_objs
 
 
 OPENING_HOST_KEYS = ("filling_parent_surface_id", "opening_surface_id", "cgml_parent_id")
@@ -193,17 +188,19 @@ def relink_opening(opening, host) -> bool:
         if key in opening and str(opening[key]) != gid:
             opening[key] = gid
             changed = True
-    mats = opening.data.materials if opening.type == 'MESH' else []
-    for i, m in enumerate(mats):
-        if m is None or not any(k in m and str(m[k]) != gid for k in OPENING_HOST_KEYS[:2]):
-            continue
-        if m.users > 1:  # shared with another opening: give this one its own copy
-            m = m.copy()
-            mats[i] = m
-        for key in OPENING_HOST_KEYS[:2]:
-            if key in m:
-                m[key] = gid
-        changed = True
+    if opening.type != 'MESH':
+        return changed
+    with held_build() as build:
+        for i, m in enumerate(slots_now(opening.data)):
+            if m is None or not any(k in m and str(m[k]) != gid for k in OPENING_HOST_KEYS[:2]):
+                continue
+            if build.users(m) > 1:  # shared with another opening: give this one its own copy
+                m = m.copy()
+                build.slots_of(opening.data)[i] = m
+            for key in OPENING_HOST_KEYS[:2]:
+                if key in m:
+                    m[key] = gid
+            changed = True
     return changed
 
 
@@ -211,11 +208,11 @@ def stale_openings(root):
     """Window/Door objects under ``root`` whose object or material names a surface other than their parent."""
     out = []
     for o in descendants_of(root):
-        if not _is_opening(o) or o.parent is None:
+        if not _is_opening(o) or parent_now(o) is None:
             continue
-        gid = str(o.parent.get("gml_id") or "")
+        gid = str(parent_now(o).get("gml_id") or "")
         names = {str(o[k]) for k in OPENING_HOST_KEYS if k in o}
-        names |= {str(m[k]) for m in o.data.materials if m for k in OPENING_HOST_KEYS[:2] if k in m}
+        names |= {str(m[k]) for m in slots_now(o.data) if m for k in OPENING_HOST_KEYS[:2] if k in m}
         if gid and names - {gid}:
             out.append(o)
     return out
@@ -293,27 +290,25 @@ def rehost_openings(root) -> int:
         for it in items:
             by_wall.setdefault(it[0], ([], []))[0 if kind == "h" else 1].append(it)
     moved = 0
-    for o in [c for c in descendants_of(root) if _is_opening(c)]:
-        own = by_wall.get(o.parent, ([], []))
-        if _hosts(o, *own):  # its own wall holds it: the usual case, checked first
-            continue
-        fits = _hosts(o, holes, outlines)
-        if not fits:
-            continue
-        host = fits[0]
-        keep = o.matrix_world.copy()
-        o.parent = host
-        o.matrix_world = keep
-        relink_opening(o, host)
-        moved += 1
-    if moved:
-        hierarchy_changed()
+    with held_build() as build:
+        for o in [c for c in descendants_of(root) if _is_opening(c)]:
+            own = by_wall.get(parent_now(o), ([], []))
+            if _hosts(o, *own):  # its own wall holds it: the usual case, checked first
+                continue
+            fits = _hosts(o, holes, outlines)
+            if not fits:
+                continue
+            build.move(o, fits[0])
+            relink_opening(o, fits[0])
+            moved += 1
+        if moved:
+            hierarchy_changed()
     return moved
 
 
 def relink_openings(root) -> int:
     """Relink every stale opening under ``root`` to its parent surface. Returns how many changed."""
-    return sum(relink_opening(o, o.parent) for o in stale_openings(root))
+    return sum(relink_opening(o, parent_now(o)) for o in stale_openings(root))
 
 
 def _delete_faces(obj, face_indices):

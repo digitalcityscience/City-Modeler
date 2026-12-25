@@ -58,12 +58,12 @@ def _writer(version):
     return export_steps
 
 
-def write_gml_steps(job, opt, out, ids, *, target="file", selected=None):
+def write_gml_steps(job, opt, out, ids, *, target="file", selected=None, record=True):
     """Write ``opt.scope`` of the scene to ``out`` (in the job's folder). Returns the export's record, not stored on the
     scene yet. ``ids``: from ``new_ids``. ``selected``: these objects with what belongs to them, instead of the scope.
+    ``record=False``: without the record, which reads the whole scene; returns what ``record_steps`` needs to make it.
     Raises ``ValueError`` when the scope is refused."""
     from .. import _export_types
-    from ..shared.attribute_utils import features_without_function
     ctx, scene = bpy.context, job.scene()
     if selected is None:
         selected = export_scope.scope_objects(ctx.view_layer, scene, opt.scope, opt.scope_gml_ids)
@@ -87,6 +87,14 @@ def write_gml_steps(job, opt, out, ids, *, target="file", selected=None):
         check_rules=opt.xsd,
         new_ids=ids,
         **more)
+    if not record:
+        return skipped
+    return (yield from record_steps(scene, out, opt, skipped, target))
+
+
+def record_steps(scene, out, opt, skipped, target="file"):
+    """The export's record of the written ``out``."""
+    from ..shared.attribute_utils import features_without_function
     written = yield background_job.in_thread(export_scope.written_feature_ids, out)
     rec = export_scope.export_record(scene, out, opt.citygml_version, opt.scope, target, skipped, written)
     # B47: no fabricated bldg:function; say which buildings went out without one

@@ -24,7 +24,8 @@ import bpy
 from mathutils import Vector
 
 from . import geometry_checks as gc
-from .object_helpers import descendants_of, hierarchy_changed
+from ..common.builder_support.scene_build import held_build
+from .object_helpers import descendants_of, hierarchy_changed, parent_now
 
 MIN_AREA_M2 = 2e-6        # the exporter refuses polygons of 1e-6 m2 or less (CM-004); a smaller gap stays open and is reported
 MIN_WIDTH_M = 3e-3       # a loop narrower than this (2 * area / longest edge) is a T-junction gap, not a hole
@@ -284,6 +285,7 @@ def add_closure_objects(root, polygons, note="closure of an open shell (shell_cl
             faces.append(idx)  # the writer keeps the Blender loop order (checked: reversing makes every edge doubled)
         mesh.from_pydata(verts, [], faces)
         mesh.update()
+        mats = []
         for k, pts in enumerate(plist):
             pid, rid = mint_gml_id(), mint_gml_id()
             mat = bpy.data.materials.new(f"{pid}")
@@ -295,7 +297,7 @@ def add_closure_objects(root, polygons, note="closure of an open shell (shell_cl
             mat["gml_multisurface_id"] = ms_id
             mat["is_multisurface_member"] = True
             mat["app_target_or_uri"] = pid
-            mesh.materials.append(mat)
+            mats.append(mat)
             mesh.polygons[k].material_index = k
         obj = bpy.data.objects.new(name, mesh)
         for key in ("cgml_schema_version", "lod"):
@@ -306,11 +308,13 @@ def add_closure_objects(root, polygons, note="closure of an open shell (shell_cl
         src = str(tpl.get("cgml_source_element") or "")
         obj["cgml_source_element"] = src.replace(str(tpl.get("cgml3_feature")), stype) if src else ""
         obj["cgml_repair_note"] = note
-        for coll in tpl.users_collection:
-            coll.objects.link(obj)
-        obj.parent = tpl.parent
-        if tpl.parent is not None:  # the corners are scene coordinates already: a moved parent must not shift them
-            obj.matrix_parent_inverse = tpl.parent.matrix_world.inverted()
+        with held_build() as build:
+            build.slots[mesh] = mats
+            for coll in build.collections_of(tpl):
+                build.link(coll, obj)
+            parent = parent_now(tpl)
+            if parent is not None:  # the corners are scene coordinates already: a moved parent must not shift them
+                build.parent(obj, parent, parent.matrix_world.inverted())
+            hierarchy_changed()
         made.append(obj)
-    hierarchy_changed()
     return made

@@ -18,12 +18,13 @@ import bpy
 from mathutils import Vector
 
 from ..common import background_job, temp_folders
+from ..common.builder_support.scene_build import held_build
 from .authoring_core.blender.registry import REGISTRY
 from .busy import busy
 from .export_scope import scope_ids, top_level_features
 from .facade_surface_resolver import compute_facade_frame
 from .lod_helpers import object_lod
-from .object_helpers import descendants_of, face_material, hierarchy_changed, scene_map, scene_maps
+from .object_helpers import descendants_of, face_material, hierarchy_changed, parent_now, scene_map, scene_maps
 from .planarity import DEFAULT_TOLERANCE_M, non_planar_faces
 from .geometry_checks import NON_PLANAR_TOL_M as NON_PLANAR_TOL
 from .ring_opening_sync import wall_interior_ring_faces
@@ -323,7 +324,6 @@ _commands = 0   # how many commands run inside each other
 def _command(fn):
     """Error codes instead of exceptions; one undo step when the command (with those it calls) changed something."""
     import functools
-    import traceback
 
     @functools.wraps(fn)
     def run(*args, **kwargs):
@@ -334,20 +334,24 @@ def _command(fn):
         _commands += 1
         try:
             res = fn(*args, **kwargs)
-        except CommandError as e:
-            return result(False, e.code, str(e), advice=_error_advice(e.code),
-                          journal=_journal(fn.__name__, e.code, str(e), traceback.format_exc(), args, kwargs))
         except Exception as e:  # never raise into the agent
-            traceback.print_exc()
-            msg = f"{type(e).__name__}: {e}"
-            return result(False, "INTERNAL", msg, advice=_error_advice("INTERNAL"),
-                          journal=_journal(fn.__name__, "INTERNAL", msg, traceback.format_exc(), args, kwargs))
+            return _failed(fn.__name__, e, args, kwargs)
         finally:
             _commands -= 1
         if not _commands and res["ok"] and (res["created"] or res["changed"] or res.get("deleted")):
             _undo_push(fn.__name__)
         return res
     return run
+
+
+def _failed(command, e, args, kwargs) -> dict:
+    """The result of a command that raised ``e`` (call it in the ``except``)."""
+    import traceback
+    code, msg = (e.code, str(e)) if isinstance(e, CommandError) else ("INTERNAL", f"{type(e).__name__}: {e}")
+    if code == "INTERNAL":
+        traceback.print_exc()
+    return result(False, code, msg, advice=_error_advice(code),
+                  journal=_journal(command, code, msg, traceback.format_exc(), args, kwargs))
 
 
 def _journal(command, code, message, tb_text, args, kwargs):
@@ -897,25 +901,27 @@ def store_check(scene, doc, replace=False) -> None:
         drop_files([{"path": old}])
 
 
-def _written(gml_ids, version, only=True) -> dict:
+def _written(gml_ids, version, **how) -> dict:
     from ..ops import export_gml
-    return export_gml.run_now("Checking geometry", lambda job: _written_steps(job, gml_ids, version, only))
+    return export_gml.run_now("Checking geometry", lambda job: _written_steps(job, gml_ids, version, **how))
 
 
-def _written_steps(job, gml_ids, version, only=True, xsd=True, back=None):
+def _written_steps(job, gml_ids, version, only=True, xsd=True, back=None, record=True):
     """A temporary CityGML file of these buildings (none: the scene): ``{"path", "res": the export's result, "state":
     geometry_checks.read_buildings once asked for}``. ``only=False``: the file may hold other buildings too.
-    ``back``: what ``background_job.leave_edit_mode`` gave; that mode comes back once the scene is read (B85)."""
+    ``back``: what ``background_job.leave_edit_mode`` gave; that mode comes back once the scene is read (B85).
+    ``record=False`` (inside ``reusing_exports``): the geometry alone is wanted, so ``res`` may be None and only these
+    buildings are read, not the whole scene."""
     import os
     import shutil
     import tempfile
     from ..ops import export_gml
     from ..ops.commit_citydb import fingerprint
-    from .export_scope import top_level_feature_objects, validate_scope
+    from .export_scope import identity_conflicts, top_level_feature_objects, validate_scope
     from .object_helpers import children_map
     # the export's IDS scope takes top-level features only: a BuildingPart goes out with its whole Building
     with scene_maps():
-        ids, now = set(scope_ids([_need(g) for g in gml_ids])), {}
+        ids, now, selected = set(scope_ids([_need(g) for g in gml_ids])), {}, None
     if ids and _written_files is not None:
         bpy.context.view_layer.update()  # a new object's world matrix is part of the fingerprint
         roots, kids = scene_map("tops", lambda: top_level_feature_objects(bpy.context.scene)), children_map()
@@ -927,14 +933,22 @@ def _written_steps(job, gml_ids, version, only=True, xsd=True, back=None):
             if f["version"] == version and (ids == set(f["prints"]) if only else ids <= set(f["prints"])) \
                     and all(now.get(g) == f["prints"][g] for g in ids):
                 background_job.edit_mode_again(back)
+                if not record:
+                    return f
+                if f["res"] is None:
+                    rec = yield from export_gml.record_steps(bpy.context.scene, f["path"], f["opt"], f["skipped"])
+                    f["res"] = {"export": rec, "warnings": _export_warnings(rec)}
                 rec = f["res"]["export"]
                 if xsd and rec["xsd"] == "not run":
                     yield from export_gml.xsd_steps(job, f["path"], SimpleNamespace(citygml_version=version), rec)
                     f["res"]["warnings"] = _export_warnings(rec)
                 return f
+        if not record and ids <= set(roots) and not scene_map("conflicts", lambda: identity_conflicts(bpy.context.scene)):
+            selected = [roots[g] for g in ids if roots[g].visible_get()] or None   # else ``validate_scope`` says what is wrong
     ctx, scope = bpy.context, "IDS" if gml_ids else "SCENE"
     try:
-        validate_scope(ctx.view_layer, ctx.scene, scope, sorted(ids))
+        if selected is None:
+            validate_scope(ctx.view_layer, ctx.scene, scope, sorted(ids))
     except ValueError as e:
         raise CommandError("SCOPE_ERROR", str(e))
     opt = export_gml.options(citygml_version=str(version), scope=scope, scope_gml_ids=",".join(sorted(ids)), xsd=xsd)
@@ -944,17 +958,19 @@ def _written_steps(job, gml_ids, version, only=True, xsd=True, back=None):
         with export_gml.new_ids() as made:
             try:
                 export_gml.preflight()
-                rec = yield from export_gml.write_gml_steps(job, opt, path, made)
+                rec = yield from export_gml.write_gml_steps(job, opt, path, made, selected=selected,
+                                                            record=selected is None)
             finally:   # before the user may go on working
                 background_job.edit_mode_again(back)
-            if xsd:
+            if xsd and selected is None:
                 yield from export_gml.xsd_steps(job, path, opt, rec)
     except BaseException as e:
         shutil.rmtree(os.path.dirname(path), ignore_errors=True)
         if not isinstance(e, Exception) or isinstance(e, background_job.JobCancelled):
             raise
         raise CommandError("EXPORT_FAILED", f"the buildings could not be written to the file to check: {e}") from e
-    f = {"path": path, "res": {"export": rec, "warnings": _export_warnings(rec)}, "version": version, "prints": now}
+    f = {"path": path, "res": None, "opt": opt, "skipped": rec, "version": version, "prints": now} if selected else \
+        {"path": path, "res": {"export": rec, "warnings": _export_warnings(rec)}, "version": version, "prints": now}
     if now:
         _written_files.append(f)
     return f
@@ -1062,7 +1078,7 @@ def _count(code, shells, tolerance, angle_deg, installations=()):
 def _closure_state(gid_by_owner, version):
     """Export the given buildings to a temp file and read them back: ``{gml_id: building dict}``."""
     from . import geometry_checks
-    f = _written(gid_by_owner, version, only=False)
+    f = _written(gid_by_owner, version, only=False, xsd=False, record=False)
     if "state" not in f:
         f["state"] = geometry_checks.read_buildings(f["path"])
     return f["state"]
@@ -1164,7 +1180,7 @@ def _redraw(root, shells, version):
 @_command
 @busy("Repairing")
 @reusing_exports()
-@scene_maps()
+@held_build()
 def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, version="3.0") -> dict:
     """Repair one CityDoctor error class on a building, only when asked. ``code``:
     GE_P_NON_PLANAR (flatten polygons), SE_BS_UNFRAGMENTED (split a surface whose polygons point
@@ -1230,7 +1246,7 @@ def repair(building_id, code, tolerance=DEFAULT_TOLERANCE_M, angle_deg=1.0, vers
                       inserted=welded)
     if code == "CGML_FILLING_RELINK":
         stale = gr.stale_openings(root)
-        changed = [_gid(o) for o in stale if gr.relink_opening(o, o.parent)]
+        changed = [_gid(o) for o in stale if gr.relink_opening(o, parent_now(o))]
         moved = gr.rehost_openings(root)
         return result(True, message=f"CGML_FILLING_RELINK: {len(changed)} window/door(s) relinked to their wall, "
                                     f"{moved} moved to the wall that has their hole", changed=changed,
@@ -1679,9 +1695,7 @@ def _snapshot(root) -> dict:
 
 
 def _drop_snapshot(snap):
-    for s in snap["objects"].values():
-        if s["data"] is not None and s["data"].users == 0:
-            bpy.data.meshes.remove(s["data"])
+    bpy.data.batch_remove([s["data"] for s in snap["objects"].values() if s["data"] is not None and not s["data"].users])
 
 
 def _collection(name):
@@ -1691,16 +1705,19 @@ def _collection(name):
     return bpy.data.collections.get(name)
 
 
+def _remove_objects(objs):
+    """With their meshes when nothing else uses them: at once, because Blender searches the file for each call."""
+    meshes = list(dict.fromkeys(o.data for o in objs if o.type == 'MESH'))
+    bpy.data.batch_remove(objs)
+    bpy.data.batch_remove([m for m in meshes if not m.users])
+
+
 def _restore(snap):
     """Put the building back as it was in ``snap``: objects the repair created go, deleted ones come back."""
     keep = snap["objects"]
     root = bpy.data.objects.get(snap["root"])
-    for o in list(_hierarchy(root)) if root else []:
-        if o.name not in keep:
-            mesh = o.data if o.type == 'MESH' else None
-            bpy.data.objects.remove(o)
-            if mesh is not None and mesh.users == 0:
-                bpy.data.meshes.remove(mesh)
+    _remove_objects([o for o in _hierarchy(root) if o.name not in keep] if root else [])
+    replaced = []
     for name, s in keep.items():
         o = bpy.data.objects.get(name)
         if o is None:
@@ -1710,17 +1727,18 @@ def _restore(snap):
                 if coll is not None:
                     coll.objects.link(o)
         elif s["data"] is not None:
-            old = o.data
+            replaced.append(o.data)
             o.data = s["data"]
-            if old is not None and old.users == 0:
-                bpy.data.meshes.remove(old)
-        if s["data"] is not None:
-            s["data"].name = s["mesh_name"]
         for k in list(o.keys()):
             if k not in s["props"]:
                 del o[k]
         for k, v in s["props"].items():
             o[k] = v
+    bpy.data.batch_remove([m for m in dict.fromkeys(replaced) if m is not None and not m.users])
+    # their names are free now
+    for s in keep.values():
+        if s["data"] is not None:
+            s["data"].name = s["mesh_name"]
     for name, s in keep.items():  # parents after every object exists again
         o = bpy.data.objects[name]
         o.parent = bpy.data.objects.get(s["parent"]) if s["parent"] else None
@@ -1931,6 +1949,29 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
     (JUSTIFIED_GEOMETRY_REPAIR) may stay, UNSUPPORTED_ARCHITECTURAL_CHANGE / UNEXPECTED_GEOMETRY_CHANGE roll back.
     The full per-polygon record (original and corrected corners, moves, areas, normals) is in
     ``evidence["surface_changes"]``."""
+    steps = _targeted_repair(building_id, repair_code, approval, finding_code, citydoctor, version, evidence_dir,
+                             protect_roofs, note, mode, workdir, source_path, roof_policy)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            return end.value
+
+
+def targeted_repair_steps(building_id, repair_code, text, files=None, **how):
+    """``request_targeted_repair`` for a job: the same result, but the window redraws (``text``) between the check
+    before, the repair and the check after. Cannot be cancelled; closed in between, the building is put back."""
+    try:
+        with reusing_exports(files), scene_maps():
+            return (yield from _targeted_repair(building_id, repair_code, text=text, **how))
+    except Exception as e:  # as ``_command``
+        return _failed("request_targeted_repair", e, (building_id, repair_code), how)
+
+
+def _targeted_repair(building_id, repair_code, approval=None, finding_code=None, citydoctor=False, version="3.0",
+                     evidence_dir=None, protect_roofs=True, note="", mode="manual", workdir=None, source_path=None,
+                     roof_policy=None, text=""):
+    """The steps of ``request_targeted_repair``; returns its result."""
     import os
     from . import finding_catalog as fc
     background_job.leave_edit_mode()
@@ -1989,6 +2030,7 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
         before, _res = _check_counts(gid, citydoctor, version)
     except CommandError as e:
         return done(False, "NEEDS_REVIEW", f"no baseline check: {e.code} {e}", "REPAIR_NEEDS_REVIEW")
+    yield background_job.last_step(text)
     ev = {"before": before, "source_path": src, "source_sha256": _sha256(src) if src else None}
     folder = os.path.join(workdir, gid, attempt) if workdir else evidence_dir
     if folder:
@@ -2022,6 +2064,8 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
                 + ev["identity_check"]
         ev["geometry_diff"] = _geometry_diff(snap, root)
         if not problems:
+            bpy.context.view_layer.update()   # Blender's own work after the repair, before the window draws
+            yield background_job.last_step(text)
             try:
                 after, _res = _check_counts(gid, citydoctor, version)
                 ev["after"] = after
@@ -2046,6 +2090,9 @@ def request_targeted_repair(building_id, repair_code, approval=None, finding_cod
         return done(True, "APPLIED", f"{code} on {gid}: {rep['message']}; roofs, identity and window/door walls "
                     "unchanged, no check got worse; draft waits for a person's review", evidence=ev, changed=changed,
                     created=ev["geometry_diff"]["created"])
+    except GeneratorExit:   # closed before the check after it: nobody knows whether the repair may stay
+        _restore(snap)
+        raise
     finally:
         _drop_snapshot(snap)
 
@@ -2204,11 +2251,7 @@ def _restore_version(it):
         raise CommandError("NOT_FOUND", f"no snapshot file for {it['attempt_id']} (before_gml {path!r})")
     root = find_object(it["building_id"])
     if root is not None:
-        for o in reversed([root, *descendants_of(root)]):
-            mesh = o.data if o.type == 'MESH' else None
-            bpy.data.objects.remove(o)
-            if mesh is not None and mesh.users == 0:
-                bpy.data.meshes.remove(mesh)
+        _remove_objects([root, *descendants_of(root)])
     from .. import open_job
     background_job.run(open_job(path, undo=False))   # the command (or its caller) pushes the undo step
     if find_object(it["building_id"]) is None:

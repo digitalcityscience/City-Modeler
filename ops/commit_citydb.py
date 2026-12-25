@@ -42,7 +42,7 @@ from ..common import background_job
 from ..shared import export_scope
 from ..shared import georef as gr
 from ..shared.authoring_core.blender.registry import REGISTRY, scene_fact
-from ..shared.object_helpers import children_map
+from ..shared.object_helpers import children_map, slots_now
 from . import browse_citydb as bc
 from . import export_gml
 from . import update_citydb
@@ -112,7 +112,7 @@ def fingerprint(root, skip=_SKIP_KEYS, kids=None) -> str:
             seq.foreach_get(attr, buf)
             h.update(buf.tobytes())
         h.update(_props(me, skip))
-        for m in me.materials:
+        for m in slots_now(me):
             if m is not None:
                 h.update(m.name.encode())
                 h.update(repr([round(c, 4) for c in m.diffuse_color]).encode())

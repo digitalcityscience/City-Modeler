@@ -21,9 +21,28 @@ def safe_get(block: Any, key: str, default: Any = None) -> Any:
 def face_material(mesh: Any, poly: Any) -> Any:
     """The material a mesh polygon's ``material_index`` points at, or ``None``
     if the index is out of range (an empty/mismatched material slot list)."""
-    materials = mesh.materials
+    materials = slots_now(mesh)
     idx = poly.material_index
     return materials[idx] if 0 <= idx < len(materials) else None
+
+
+held = None  # the ``HeldBuild`` of the running repairs: links, parents, slots and removals the scene does not have yet
+
+
+def held_slots(mesh: Any) -> Optional[list]:
+    """The materials a repair holds back for ``mesh``, else None."""
+    return None if held is None else held.slots.get(mesh)
+
+
+def slots_now(mesh: Any) -> Any:
+    """The materials of ``mesh``, with what a repair holds back."""
+    slots = held_slots(mesh)
+    return mesh.materials if slots is None else slots
+
+
+def parent_now(obj: Any) -> Any:
+    """``obj.parent``, with what a repair holds back."""
+    return obj.parent if held is None else held.parent_of.get(obj, obj.parent)
 
 
 export_child_map = None  # the children_map of the export running now (export_helpers.with_child_map)
@@ -46,7 +65,9 @@ def scene_maps():
 
 
 def hierarchy_changed() -> None:
-    if _maps is not None:
+    if held is not None and _maps is not None:
+        _maps.pop("children", None)   # the scene itself has not changed: the maps of its objects still hold
+    elif _maps is not None:
         _maps.clear()
 
 
@@ -88,8 +109,8 @@ def _children_map() -> dict:
     bpy = sys.modules["bpy"]  # no import: background workers load this file too (test_t08_no_bpy)
     out: dict = {}
     for child in bpy.data.objects:
-        parent = child.parent
-        if parent is not None:
+        parent = parent_now(child)
+        if parent is not None and (held is None or child not in held.removed):
             out.setdefault(parent, []).append(child)
     return out
 
