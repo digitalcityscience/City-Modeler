@@ -62,6 +62,7 @@ Every source ends up in the same internal model, the CityGML 3.0 feature tree. A
 
 - **Small files open completely.** A file of 20 MB or more, or with more than 30 buildings, opens as a **preview** first: only the outlines are drawn, you pick the buildings you need and load those. Both thresholds can be changed in the add-on preferences.
 - **CityJSONSeq always opens as a preview** and is read line by line, never as a whole.
+- Opening and deleting large files again and again makes Blender's memory grow: its undo history keeps every opened state (130 to 280 MB per round for 300 buildings with 3,900 surfaces, until the 32 undo steps are used up). The limits are in **Edit → Preferences → System → Memory & Limits** (Undo Steps, Undo Memory Limit); opening a new file (**File → New**) empties the history.
 - Loading a whole file stops at 200 MB. Larger data belongs in 3DCityDB 5.x: import it there and load the part you need with **Open → Database**.
 - **One LoD per load.** CityGML loads LoD2 by default. CityJSON keeps its LoD text ("2.2"); the default is the highest LoD2. A building without the chosen LoD is skipped and counted in the summary, never filled from another LoD.
 

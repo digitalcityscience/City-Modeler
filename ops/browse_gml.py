@@ -921,8 +921,11 @@ def unload_features(session: BrowseSession, indices: Iterable[int]) -> int:
     from . import commit_citydb   # CJ-06 / B84: unloaded is not deleted, neither in the source nor in the DB
     others = commit_citydb.forget(roots)
     colls = {c.name for r in roots for c in r.users_collection}
+    # the collection every load makes for itself ("CityGML3:<file>_<load>"), empty once the ones inside are gone
+    tops = [c.name for c in bpy.data.collections
+            if c.name.startswith(("CityGML2:", "CityGML3:")) and colls & set(c.children.keys())]
     removed = _remove_objects(roots)
-    _remove_empty_collections(colls)
+    _remove_empty_collections([*colls, *tops])
     _refresh_loaded(session)
     session.failed -= set(indices)
     write_proxy_states(session)

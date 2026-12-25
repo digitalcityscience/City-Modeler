@@ -166,6 +166,10 @@ def test_load_unload_replace(perf_dir):
     bm = browse_module()
     ids = [s.entries[i].gml_id for i in (0, 5, 10)]
     select_ids(ids)
+
+    def counts():
+        return {k: len(getattr(bpy.data, k)) for k in ("objects", "meshes", "materials", "collections", "images", "texts")}
+    before = counts()
     bpy.ops.cgml3.browse_load(mode='LOD2')
     n_objects = len(bpy.data.objects)
     bpy.ops.cgml3.browse_load(mode='LOD2')
@@ -181,6 +185,7 @@ def test_load_unload_replace(perf_dir):
     check(len(p.evaluated_get(dg).data.polygons) == shown, "Its box is shown again")
     bpy.ops.cgml3.browse_unload(all=True)
     check(not loaded_roots(), "Unload all removes every loaded building")
+    check(counts() == before, "Loading and unloading leaves no datablock behind", f"{before} -> {counts()}")
 
     many = [e.gml_id for e in s.entries[:bm.load_limit() + 1]]
     select_ids(many)
