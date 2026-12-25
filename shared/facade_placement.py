@@ -1627,6 +1627,10 @@ def _set_principled_input(node, names, value) -> None:
             return
 
 
+class DegenerateOpening(ValueError):
+    """The face of an opening has no area: refused, not a bug."""
+
+
 def _make_centered_prism(fill, world_normal, depth: float, materials=None) -> None:
     """Replace a newly extracted opening face with a centred closed prism.
 
@@ -1660,7 +1664,7 @@ def _make_centered_prism(fill, world_normal, depth: float, materials=None) -> No
     base_world = [tuple(mw @ v) for v in base]
     result = validate_ring(base_world)
     if not result.valid:
-        raise ValueError(
+        raise DegenerateOpening(
             f"'{fill.name}' has a degenerate opening face ({describe_ring_invalid(result)}) - "
             f"refusing to extrude a {depth * 100:.0f} cm prism from it"
         )

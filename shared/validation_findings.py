@@ -22,7 +22,7 @@ def rows(last: dict) -> list[dict]:
     out = []
     for gid, b in sorted((last or {}).get("buildings", {}).items()):
         for code, det in sorted((b.get("details") or {}).items()):
-            label = LABELS.get(code) or _title(code)
+            label = name_of(code)
             if isinstance(det, dict):  # open or non-manifold edges: one row with its edges
                 edges = [(e["a"], e["b"]) for e in det.get("edges", [])]
                 value = f"{det.get('open_edges', det.get('edge_count', len(edges)))} edges"
@@ -36,6 +36,10 @@ def rows(last: dict) -> list[dict]:
         for code, n in sorted((b.get("citydoctor") or {}).items()):
             out.append(_row(gid, code, f"CityDoctor: {_title(code)}", f"x{n}", [], []))
     return out
+
+
+def name_of(code):
+    return LABELS.get(code) or _title(code)
 
 
 def _title(code):

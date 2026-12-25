@@ -131,7 +131,7 @@ def fetch_document(url: str, bbox, fetcher, *, max_features: int = DEFAULT_MAX_F
             raise ValueError(f"more than {max_features} buildings in the area: make the buffer smaller "
                              f"(or raise Max buildings)")
         if progress:
-            progress(0, 0, f"{len(parts)} buildings, page {pages}")
+            progress(0, 0, f"{len(parts)} buildings read")
         nxt = next((l.get("href") for l in page.get("links") or [] if isinstance(l, dict) and l.get("rel") == "next"),
                    None)
         page_url = urljoin(page_url, nxt) if nxt and page.get("features") else None

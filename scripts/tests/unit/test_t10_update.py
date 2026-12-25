@@ -127,7 +127,7 @@ def test_confirm_lines_name_feature_rows_and_target_without_password():
     assert lines[0] == "This will replace feature DEHHALKAJ0000yAZ (id 13) in citydb@127.0.0.1:55433/citydb/citydb."
     many = update.confirm_lines("DELETE", "X", [row(43, "X", ("lod3Solid",)), row(13, "X")], "w")
     text = " ".join(many)
-    assert "2 active rows" in text and "LoD2 (id 13), LoD3 (id 43)" in text and "ALL of them" in text
+    assert "2 current versions" in text and "LoD2 (id 13), LoD3 (id 43)" in text and "ALL of them" in text
 
 
 def test_new_active_row_is_the_inserted_one():

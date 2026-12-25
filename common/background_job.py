@@ -33,6 +33,7 @@ import bpy
 INTERVAL_S = 0.01                        # between two timer events
 MIN_BUDGET_S, MAX_BUDGET_S = 0.016, 0.1  # work per tick: twice what a redraw costs, within these
 REDRAW_S = 0.08                          # between two redraws the runner asks for
+NUDGE_S = 2.0                            # a swallowed key or click: how long the status bar says why
 CANCEL_WAIT_S = 2.0                      # Esc: time a worker thread gets to stop by itself
 THREAD_SWITCH_S = 0.0005                 # with Python's 5 ms a busy worker thread leaves the window 4 frames per second
 
@@ -86,11 +87,13 @@ class Job:
     """``title`` names it for the user ("Opening S.gml"). The generator tells its result with ``job.result(level,
     text)``, sets ``job.changed`` once something stays in the scene even when it is cancelled, and ``job.then`` to a
     job that follows. ``undo=False``: it changes nothing that Ctrl+Z should bring back. ``object_mode=True``: Edit
-    Mode is left before the first step; ``job.back`` is for ``edit_mode_again``."""
+    Mode is left before the first step; ``job.back`` is for ``edit_mode_again``. ``on_panel=True``: a panel shows the
+    result, so a warning needs no popup. ``cleanup`` is called at every end, also of a job that never started."""
 
-    def __init__(self, title: str, steps, *, name: str = "", undo: bool = True, object_mode: bool = False):
+    def __init__(self, title: str, steps, *, name: str = "", undo: bool = True, object_mode: bool = False,
+                 on_panel: bool = False, cleanup=None):
         self.title, self.steps, self.name = title, steps, name
-        self.undo, self.object_mode = undo, object_mode
+        self.undo, self.object_mode, self.on_panel, self.cleanup = undo, object_mode, on_panel, cleanup
         self.state = "waiting"          # then starting, running, and done, cancelled or failed
         self.free = self.last = self.changed = False
         self.level, self.message = 'INFO', ""
@@ -99,8 +102,9 @@ class Job:
         self.back = None
         self.stats = {"ticks": 0, "max_tick_s": 0.0, "max_last_s": 0.0, "max_gap_s": 0.0}
         self.progress = progress(0, 0)
+        self.nudge_until = 0.0
         self._scene = bpy.context.scene.session_uid
-        self._gen = self._task = self._dir = self._cancelled_at = self._tick_end = None
+        self._gen = self._task = self._dir = self._cancelled_at = self._tick_end = self._seen = None
         self._t0 = time.perf_counter()
         self._cancel = threading.Event()
         self._messages: "queue.SimpleQueue[Any]" = queue.SimpleQueue()
@@ -129,13 +133,26 @@ class Job:
         return self._dir
 
     def scene(self):
-        """The scene the job was started in; fails when it is gone or another one is shown (after a free wait)."""
-        scene = next((s for s in bpy.data.scenes if s.session_uid == self._scene), None)
+        """The scene the job was started in; fails when it was removed in a free wait. ``bpy.context.scene`` is this
+        one in every step, also when the window shows another."""
+        scene = self._own_scene()
         if scene is None:
-            raise JobFailed("the scene is gone")
-        if bpy.context.scene != scene:
-            raise JobFailed("switch back to the scene it was started in and try again")
+            raise JobFailed("the scene was removed. Open the file again")
         return scene
+
+    def scene_changed(self) -> bool:
+        """The user edited, added or removed an object, or used undo, since the job's first free wait began: what the
+        job read before is about an earlier state."""
+        return self._seen is not None and self._seen != _scene_state(self.scene())
+
+    def _own_scene(self):
+        return next((s for s in bpy.data.scenes if s.session_uid == self._scene), None)
+
+    def _in_own_scene(self):
+        scene = self._own_scene()
+        if scene is None or bpy.context.scene == scene:
+            return nullcontext()
+        return bpy.context.temp_override(scene=scene, view_layer=scene.view_layers[0])
 
     # --- for the drivers
     @property
@@ -157,6 +174,20 @@ class Job:
         was_last = self.last
         _stepping += 1
         try:
+            with self._in_own_scene():
+                self._work(t0, budget_s, sync)
+        finally:
+            _stepping -= 1
+        self._tick_end = time.perf_counter()
+        key = "max_last_s" if was_last else "max_tick_s"
+        self.stats["ticks"] += 1
+        self.stats[key] = max(self.stats[key], self._tick_end - t0)
+        self.stats["seconds"] = self._tick_end - self._t0
+        return self.finished
+
+    def _work(self, t0, budget_s, sync):
+        was_last = self.last
+        try:
             if self._gen is None and not self.cancelled():
                 self._begin()
             while True:
@@ -172,14 +203,6 @@ class Job:
             self.finish("cancelled")
         except BaseException as exc:
             self.finish("failed", exc)
-        finally:
-            _stepping -= 1
-        self._tick_end = time.perf_counter()
-        key = "max_last_s" if was_last else "max_tick_s"
-        self.stats["ticks"] += 1
-        self.stats[key] = max(self.stats[key], self._tick_end - t0)
-        self.stats["seconds"] = self._tick_end - self._t0
-        return self.finished
 
     def _begin(self):
         # its own state: the add-on's handlers still work, so leaving Edit Mode syncs windows and wall holes as always
@@ -220,6 +243,9 @@ class Job:
             out = self._gen.throw(task.error) if task.error is not None else self._gen.send(task.result)
         if isinstance(out, in_thread):
             self._task, self.free = out, out.free
+            if out.free and not sync and self._seen is None:
+                bpy.context.view_layer.update()   # what the job itself changed is not an edit of the user
+                self._seen = _scene_state(self.scene())
             if not sync:   # starts in the next tick: a redraw beside a busy worker thread takes ten times as long
                 return False
             out.work()
@@ -255,20 +281,53 @@ class Job:
                 self.state, self.error = "failed", self.error or exc
         if self._dir is not None:
             shutil.rmtree(self._dir, ignore_errors=True)
+        if self.cleanup is not None:
+            self.cleanup()
         if self.state != "done" and not self.message:
             kept = "What was finished stays; Ctrl+Z removes it." if self.changed else "Nothing was changed."
             if self.state == "cancelled":
                 self.result('WARNING', f"Cancelled: {self.title}. {kept}")
-            else:
+            elif isinstance(self.error, JobFailed):
                 why = (str(self.error).strip().splitlines() or [""])[-1][:300].rstrip(".")
-                self.result('ERROR', f"{self.title} failed: {why or type(self.error).__name__}. {kept}")
-        if self.error is not None and not isinstance(self.error, JobFailed):
-            traceback.print_exception(self.error)
+                self.result('ERROR', f"{self.title} failed: {why or 'no reason given'}. {kept}")
+            else:
+                self.result('ERROR', f"{self.title} failed: {unexpected('city_modeler_error', self.error)}. {kept}")
         if push and self.undo and (self.state == "done" or self.changed):
             try:
                 bpy.ops.ed.undo_push(message=self.title)
             except RuntimeError:  # blender -b without a window: no undo
                 pass
+
+
+def unexpected(log_prefix: str, exc: BaseException) -> str:
+    """The user's words for an error nobody expected; its traceback goes to a text block and the console."""
+    from ..shared.export_helpers import log_text_to_blender
+    text = "".join(traceback.format_exception(exc))
+    print(text, file=sys.stderr)
+    return f"unexpected error. Details: Text Editor > {log_text_to_blender(log_prefix, text)}"
+
+
+# --------------------------------------------------------------------------- did the user change the scene
+_edits = 0
+
+
+def _scene_state(scene) -> tuple:
+    return _edits, frozenset((o.session_uid, str(o.get("gml_id"))) for o in scene.objects)
+
+
+@bpy.app.handlers.persistent
+def _on_undone(*_args):
+    global _edits
+    _edits += 1
+
+
+@bpy.app.handlers.persistent
+def _on_depsgraph(_scene, depsgraph):
+    """Only a free wait asks. A selection has neither flag; in Edit Mode a click counts as an edit too."""
+    global _edits
+    if _current is not None and _current.free and any(u.is_updated_geometry or u.is_updated_transform
+                                                      for u in depsgraph.updates):
+        _edits += 1
 
 
 # --------------------------------------------------------------------------- one job at a time
@@ -296,7 +355,12 @@ def running() -> Optional[Job]:
 def refusal() -> str:
     """Why no other job may start now, "" when it may. The job's own calls are not refused."""
     job = running()
-    return f"{job.title} is still running: wait for it or press Esc" if job is not None and not _stepping else ""
+    return _busy_text(job) if job is not None and not _stepping else ""
+
+
+def _busy_text(job: Job) -> str:
+    return (f"{job.title} is finishing and cannot be cancelled. Please wait." if job.last
+            else f"{job.title} is running: wait for it or press Esc")
 
 
 def in_step() -> bool:
@@ -456,6 +520,7 @@ class JobOperator:
 
 _LOOK = {'NONE', 'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE', 'WINDOW_DEACTIVATE', 'MIDDLEMOUSE', 'TRACKPADPAN',
          'TRACKPADZOOM', 'MOUSEROTATE', 'MOUSESMARTZOOM', 'NDOF_MOTION'}
+_MODIFIERS = {'LEFT_SHIFT', 'RIGHT_SHIFT', 'LEFT_CTRL', 'RIGHT_CTRL', 'LEFT_ALT', 'RIGHT_ALT', 'OSKEY'}
 
 
 def _looks(e) -> bool:
@@ -471,13 +536,17 @@ def _filter(event):
     if event.type == 'ESC' and event.value == 'PRESS' and not job.last:
         job.cancel()
         return {'RUNNING_MODAL'}
-    return {'PASS_THROUGH'} if job.free or event.type == 'TIMER' or _looks(event) else {'RUNNING_MODAL'}
+    if job.free or event.type == 'TIMER' or _looks(event):
+        return {'PASS_THROUGH'}
+    if event.value == 'PRESS' and event.type not in _MODIFIERS:
+        job.nudge_until = time.perf_counter() + NUDGE_S
+    return {'RUNNING_MODAL'}
 
 
 class CGML3_OT_job_guard(bpy.types.Operator):
     """A modal operator sees the events of one window: this one keeps the others look-only"""
     bl_idname = "cgml3.job_guard"
-    bl_label = "City Modeler Is Working"
+    bl_label = "City Modeler is working"
     bl_options = {'INTERNAL'}
 
     def invoke(self, context, event):
@@ -491,7 +560,7 @@ class CGML3_OT_job_guard(bpy.types.Operator):
 class JobRunner(bpy.types.Operator):
     """Drives the waiting jobs, one after the other"""
     bl_idname = "cgml3.background_job"
-    bl_label = "City Modeler Is Working"
+    bl_label = "City Modeler is working"
     bl_options = {'INTERNAL'}
 
     live = None  # the instance that runs
@@ -547,9 +616,9 @@ class JobRunner(bpy.types.Operator):
         job = _next()
         before = job.last, job._task
         if job.tick(self._budget):
-            _ended(job)
             if job.message:
                 notify(job.level, job.message)
+            _ended(job)
             if not _queue:
                 self.stop()
                 return
@@ -570,22 +639,30 @@ def status_text() -> str:
     if job is None:
         return ""
     if job.cancelled():
-        return f"{job.title}: cancelling"
-    return " · ".join(filter(None, (": ".join(filter(None, (job.title, job.what()))),
-                                    "you can keep working" if job.free else "",
-                                    "cannot be cancelled" if job.last else "Esc cancels")))
+        return f"{job.title}: {_hint(job)}"
+    if time.perf_counter() < job.nudge_until:
+        return _busy_text(job)
+    return " · ".join((": ".join(filter(None, (job.title, job.what()))), _hint(job)))
+
+
+def _hint(job: Job) -> str:
+    if job.cancelled():
+        return "cancelling, please wait"
+    return ("you can work · " if job.free else "") + ("cannot be cancelled" if job.last else "Esc cancels")
 
 
 def draw_running(layout) -> bool:
-    """The running job and those that wait; False when there is none."""
+    """The running job and those that wait, one line each for title, progress and hint; False when there is none."""
     job = running()
     if job is None:
         return False
     done, total, _text = job.progress
+    layout.label(text=job.title, icon='SORTTIME')
     if total:
-        layout.progress(factor=min(1.0, done / total), type='BAR', text=status_text())
-    else:
-        layout.label(text=status_text(), icon='SORTTIME')
+        layout.progress(factor=min(1.0, done / total), type='BAR', text=job.what())
+    elif job.what():
+        layout.label(text=job.what())
+    layout.label(text=_hint(job))
     before = job
     for waiting in _queue:
         if waiting is not job:
@@ -595,15 +672,22 @@ def draw_running(layout) -> bool:
 
 
 def _draw_status_bar(self, context):
-    draw_running(self.layout)
+    text = status_text()
+    if text:   # a progress widget has a fixed width here and cuts its text
+        self.layout.label(text=text, icon='SORTTIME')
 
 
 def notify(level: str, message: str) -> None:
-    """Tell the person something no operator can report any more: a popup, and the console."""
+    """The result of the job that just ended: Blender's report line, shown once no job waits. A popup takes the next
+    key, so it is only for a failure, or for a warning that no panel shows."""
     print(f"[City Modeler] {message}")
-    if bpy.app.background:
+    job = _current
+    if bpy.app.background or job is None or JobRunner.live is None:
         return
-    icon = {'INFO': 'INFO', 'WARNING': 'ERROR', 'ERROR': 'CANCEL'}.get(level, 'INFO')
+    if level != 'ERROR' and (level != 'WARNING' or job.on_panel or job.state != "done"):
+        JobRunner.live.report({level}, message)
+        return
+    icon = 'CANCEL' if level == 'ERROR' else 'ERROR'
     try:
         bpy.context.window_manager.popup_menu(lambda self, ctx: self.layout.label(text=message),
                                               title="City Modeler", icon=icon)
@@ -635,15 +719,19 @@ def _on_undo_pre(*_args):
 
 
 classes = (CGML3_OT_job_guard, JobRunner)
+_handlers = (("undo_pre", _on_undo_pre), ("undo_post", _on_undone), ("redo_post", _on_undone),
+             ("depsgraph_update_post", _on_depsgraph))
 
 
 def register():
     bpy.types.STATUSBAR_HT_header.append(_draw_status_bar)
-    bpy.app.handlers.undo_pre.append(_on_undo_pre)
+    for name, handler in _handlers:
+        getattr(bpy.app.handlers, name).append(handler)
 
 
 def unregister():
     """Before any class goes: Blender drops a running operator silently and leaves its timer."""
     cancel_all()
     bpy.types.STATUSBAR_HT_header.remove(_draw_status_bar)
-    bpy.app.handlers.undo_pre.remove(_on_undo_pre)
+    for name, handler in _handlers:
+        getattr(bpy.app.handlers, name).remove(handler)

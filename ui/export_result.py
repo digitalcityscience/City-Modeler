@@ -28,11 +28,11 @@ def failed(scene, path, message, what, asked) -> tuple:
     """The export wrote nothing: keep ``message`` for the Save tab. Returns ``(level, text)`` to report: a script gets
     an error, after the file dialog (``asked``) the box is the message."""
     if not asked:
-        return 'ERROR', f"{what} cancelled: {message}"
+        return 'ERROR', f"{what} failed: {message}"
     scene[PROBLEM_KEY] = json.dumps({"path": path, "message": message})
     bpy.context.window_manager.cgml_panel_tab = 'SAVE'
     _redraw()
-    return 'WARNING', f"{what} cancelled: see the Save tab"
+    return 'WARNING', f"{what} failed: see the Save tab"
 
 
 def done(scene, path, asked) -> None:
@@ -117,7 +117,7 @@ def draw_result(layout, context):
         icon = {cjval.VALID: 'CHECKMARK', cjval.NOT_RUN: 'INFO'}.get(state, 'ERROR')
         head = box.column()
         head.alert = state == cjval.INVALID
-        _label_wrapped(head, context, f"CityJSON validator (cjval): {state}", icon=icon)
+        _label_wrapped(head, context, f"CityJSON file check: {state}", icon=icon)
         for line in rec.get("cjval_lines") or ():
             _label_wrapped(box, context, line, icon='DOT')
 

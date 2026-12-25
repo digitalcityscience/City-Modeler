@@ -50,6 +50,7 @@ from .browse_gml import FEATURE_ID_PROP, SOURCE_KIND_PROP, SOURCE_PATH_PROP, _re
 from ..shared import cityjson_open as co
 
 COMMIT_JOB = "citydb-commit"
+DETAILS = "Details: see the log"   # its name is known once it is written
 TRACKED_PROP = "cgml3_db_tracked"
 FINGERPRINT_PROP = "cgml3_db_fingerprint"
 # bookkeeping of the add-on: never part of what a feature "is"
@@ -73,9 +74,9 @@ def _props(idblock, skip=_SKIP_KEYS) -> bytes:
     return repr(sorted((k, _plain(v)) for k, v in idblock.items() if k not in skip)).encode()
 
 
-def cityjson_fingerprint(root) -> str:
+def cityjson_fingerprint(root, kids=None) -> str:
     """``fingerprint`` for save into a CityJSON source (CJ-06)."""
-    return fingerprint(root, _CJ_SKIP_KEYS)
+    return fingerprint(root, _CJ_SKIP_KEYS, kids)
 
 
 def _tree(root, kids=None) -> list:
@@ -268,8 +269,9 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
     write_ids = [c.objectid for c in write]
     replaced = sum(1 for c in write if c.kind == CHANGED)
 
-    title = f"Committing {changes.summary(todo)}"
-    job = background_job.Job(title, lambda job: steps(job), name=COMMIT_JOB)
+    title = (f"Saving to database: {changes.summary(todo).replace(' · ', ', ')} "
+             f"building{'s' if len(todo) != 1 else ''}")
+    job = background_job.Job(title, lambda job: steps(job), name=COMMIT_JOB, on_panel=True)
     path = os.path.join(job.temp_dir(), "commit.gml")
     opt = export_gml.options(srs_name=f"EPSG:{session.srid}" if session.srid else "", scope='IDS',
                              scope_gml_ids=",".join(write_ids))
@@ -284,8 +286,8 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         with client.connect(target.server, target.database, used) as conn:
             return {c.objectid: catalog.active_versions(conn, target.schema, c.objectid) for c in todo}
 
-    def on_output(line):
-        job.set_progress(0, 0, f"citydb-tool: {line[-60:]}")
+    def on_output(_line):
+        """Reading the output line by line is what makes it cancellable; the lines go to the log only."""
 
     def preview():
         """What the database would do; it writes nothing and may be cancelled."""
@@ -296,19 +298,19 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
                   "conflicts": changes.conflicts(todo, {oid: [r.id for r in rows] for oid, rows in before.items()})}
         if result["conflicts"] or not write:
             return result
-        job.set_progress(0, 0, "citydb-tool: preview")
+        job.set_progress(0, 0, "checking what would change")
         ok, log = result["tool"].import_citygml_to_db(
             path, **conn_kw, **update.import_options('TERMINATE', preview=True), on_output=on_output,
             cancelled=job.cancelled)
         result["log"] = log
         report = update.parse_import_log(log)
         if not ok:
-            result["problem"] = "citydb-tool preview failed (see text log citydb_commit); nothing written"
+            result["problem"] = "Checking the changes failed; nothing written. " + DETAILS
         elif report.duplicates != replaced:
-            result["problem"] = (f"citydb-tool would replace {report.duplicates} row(s), the commit changes "
-                                 f"{replaced}; nothing written")
+            result["problem"] = (f"The database would replace {report.duplicates} building"
+                                 f"{'s' if report.duplicates != 1 else ''} but you changed {replaced}. Nothing written")
         elif report.problems:
-            result["problem"] = f"citydb-tool preview reported: {report.problems[0]}; nothing written"
+            result["problem"] = f"The database reports: {report.problems[0]}. Nothing written"
         return result
 
     def commit(result):
@@ -318,18 +320,17 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
                                                 on_output=on_output)
             result["log"] += "\n" + log
             if not ok:
-                result["problem"] = "citydb import citygml failed (see text log citydb_commit); nothing written"
+                result["problem"] = "Writing to the database failed; nothing written. " + DETAILS
                 return
             result["written"] = True
         gone = [c.objectid for c in todo if c.kind == DELETED and result["before"][c.objectid]]
         if gone:
-            job.set_progress(0, 0, "citydb-tool: delete")
+            job.set_progress(0, 0, "removing old versions")
             ok, log = tool.delete_features_from_db(**conn_kw, delete_mode="terminate", feature_ids=gone,
                                                    on_output=on_output)
             result["log"] += "\n" + log
             if not ok:
-                result["problem"] = ("citydb delete failed (see text log citydb_commit)"
-                                     + ("; new and changed features were written" if write else ""))
+                result["problem"] = "Removing the deleted buildings from the database failed. " + DETAILS
         result["after"] = versions(result["used"])
 
     def export(job, ids):
@@ -358,12 +359,14 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
             try:
                 if not result["conflicts"] and "problem" not in result:
                     # not cancelled half way: citydb-tool writes one transaction
-                    yield background_job.last_step("citydb-tool: import")
+                    yield background_job.last_step("saving to the database")
                     yield background_job.in_thread(commit, result)
             finally:
                 if result["log"]:
                     from ..shared.export_helpers import log_text_to_blender
-                    log_text_to_blender("citydb_commit", result["log"])
+                    log = log_text_to_blender("citydb_commit", result["log"])
+                    if "problem" in result:
+                        result["problem"] = result["problem"].replace(DETAILS, f"Details: Text Editor > {log}")
             show(job, result)
 
     def show(job, result):
@@ -372,8 +375,8 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
             session.last_update["conflicts"] = {
                 oid: {"why": why, "ids": [r.id for r in result["before"][oid]]}
                 for oid, why in result["conflicts"].items()}
-            raise background_job.JobFailed(f"{len(result['conflicts'])} conflict(s) with the database "
-                                           "(listed in the Save tab), nothing written")
+            raise background_job.JobFailed(f"{len(result['conflicts'])} of the buildings changed in the database "
+                                           "too (see the Save tab). Nothing written")
         if "after" not in result:
             raise background_job.JobFailed(result["problem"])
         scene = job.scene()
@@ -405,13 +408,14 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         session.last_update.update(done=dict(done), written=True)
         text = (f"Committed to {session.label}: {done[NEW]} added, {done[CHANGED]} updated, "
                 f"{done[DELETED]} removed")
-        text = "; ".join([text, *notes])
+        text = " · ".join([text, *notes])
         session.message = text
         if result.get("problem"):
             job.changed = True
-            job.result('ERROR', f"{text} · {result['problem']}")
+            job.result('ERROR', f"{'Only partly saved to the database: ' if result['written'] else ''}{result['problem']}")
+            session.message = job.message
             raise background_job.JobFailed(job.message)
-        job.result('WARNING' if any("FAILED" in n for n in notes) else 'INFO', text)
+        job.result('WARNING' if any("format warning" in n for n in notes) else 'INFO', text)
 
     return job
 

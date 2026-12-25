@@ -965,7 +965,7 @@ def press_while_busy(c):
             c.op(idname, **kw)
             taken.append(idname)
         except RuntimeError as exc:
-            if "is still running" not in str(exc):
+            if " is running: wait" not in str(exc):
                 taken.append(f"{idname}: {exc}")
     res = addon("shared.agent_api").validate()
     if res["error_code"] != "BUSY":

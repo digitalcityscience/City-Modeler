@@ -102,10 +102,14 @@ go takes `poll = background_job.poll_idle`. While a user's job runs, `agent_api`
 3. A step stays under about 10 ms; one building is the natural unit.
 4. Do not change scene state for the time of the job (selection, options): pass values.
 5. Keep no evaluated depsgraph and no `id(obj)` key across a `yield`; across a free wait keep no `bpy` reference at all
-   (names and ids only) and ask `job.scene()` for the scene afterwards.
+   (names and ids only) and ask `job.scene()` for the scene afterwards. A step always runs with the job's own scene as
+   `bpy.context.scene`, also when the window shows another one; `job.scene_changed()` says whether the user edited, added,
+   removed or undid something since the first free wait began: a result about the scene before that is no verdict
+   (`agent_api.STALE`).
 6. `Job(..., object_mode=True)` leaves Edit Mode once at the start; do not force the mode back.
 7. Files go into `job.temp_dir()`, the outcome into `job.result(level, text)`; an expected failure raises `JobFailed(reason)`.
-   Whatever needs cleaning up is done inside the generator: a job cancelled while it waits never starts it.
+   What was made before the job started goes into `Job(..., cleanup=)`: a job cancelled while it waits never starts its
+   generator. A target file is written through `shared/target_file.py` (`part_path`, `error_text`).
 8. Never count ticks: other timers tick the job too.
 9. One C call that holds the GIL for more than 100 ms freezes the window from a thread as well: cut it up.
 10. The add-on's depsgraph, undo and load handlers return early while `background_job.in_scene_phase()`.
@@ -115,6 +119,9 @@ go takes `poll = background_job.poll_idle`. While a user's job runs, `agent_api`
     reparents objects calls `hierarchy_changed()`. Not across a free wait.
 13. `Job(..., object_mode=True)` keeps the mode it left in `job.back`; `edit_mode_again(job.back)` returns to it. A check
     after a repair is a second job in `job.then` (`validation.check_after`).
+14. "Cancelled" is only for Esc; everything else "failed", with a sentence the user understands. Any exception that is not
+    `JobFailed` counts as a bug: the user reads "unexpected error" and the name of the text block with the traceback.
+    `Job(..., on_panel=True)`: a panel shows the result, so a warning opens no popup (a popup takes the next key).
 
 Tests: `scripts/tests/unit/test_background_job.py` (no Blender) and `bash scripts/headless/run_windowed.sh <out_dir>`
 (a visible Blender with its own profile and its own TMP; hands off the mouse for about ten minutes). Never simulate

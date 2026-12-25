@@ -190,7 +190,7 @@ def save_tab(addon, out):
           and "left out" in val.verdict(scene)[0], val.verdict(scene))
     said = er.failed(scene, os.path.join(out, "x.gml"), "the reason in full", "CityGML Export", True)
     check("Save tab: a refused export says why, no popup", "Not exported: x.gml" in drawn() and "the reason in full" in drawn()
-          and said == ('WARNING', "CityGML Export cancelled: see the Save tab") and wm.cgml_panel_tab == 'SAVE',
+          and said == ('WARNING', "CityGML Export failed: see the Save tab") and wm.cgml_panel_tab == 'SAVE',
           f"{drawn()} {said}")
     bpy.ops.cgml.clear_export_result()
     check("Save tab: the message can be closed", drawn() == "", drawn())

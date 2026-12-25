@@ -40,11 +40,13 @@ try:
                                   NAME, OPENINGS, SURFACE_TYPES, THEMATIC, CityJSONError, gml_id_for, mapped_id)
     from .cityjson_writer import validate_document
     from .load_limits import LOAD_ALL_MAX_MB
+    from .target_file import part_path
 except ImportError:  # pure-Python unit tests import ``shared`` as a top-level package
     from shared.cityjson_reader import (_ADDRESS, _DATES, _SURFACE_DEPTH, BUILDING_TYPES, INTERIOR_SURFACE_TYPES,
                                         NAME, OPENINGS, SURFACE_TYPES, THEMATIC, CityJSONError, gml_id_for, mapped_id)
     from shared.cityjson_writer import validate_document
     from shared.load_limits import LOAD_ALL_MAX_MB
+    from shared.target_file import part_path
 
 VERSION = "2.0"
 ROOT_TYPES = ("Building", "BuildingPart")
@@ -624,7 +626,7 @@ def merge_file(path: str, written: dict, changed: Iterable[str] = (), new: Itera
         raise MergeError(CHANGED_ON_DISK.format(name=name))
     changed, new, deleted = list(dict.fromkeys(changed)), list(dict.fromkeys(new)), list(dict.fromkeys(deleted))
     seq = is_seq(path)
-    tmp = f"{path}.cj06-{os.getpid()}.tmp"
+    tmp = part_path(path)
     try:
         if seq:
             with (open(tmp, "wb") if not dry_run else _Null()) as out:

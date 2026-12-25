@@ -12,14 +12,13 @@ from __future__ import annotations
 
 import os
 import shutil
-import traceback
 from contextlib import contextmanager
 from types import SimpleNamespace
 
 import bpy
 
 from ..common import background_job
-from ..shared import export_scope
+from ..shared import export_scope, target_file
 
 
 def options(op=None, **over) -> SimpleNamespace:
@@ -117,13 +116,15 @@ def normalize_lods(job, opt) -> None:
 def publish(src, path) -> None:
     """Copy the finished ``src`` with its ``appearance`` images to ``path``; an old file there is replaced in one go."""
     folder, images = os.path.dirname(path), os.path.join(os.path.dirname(src), "appearance")
-    os.makedirs(folder, exist_ok=True)
-    if os.path.isdir(images):
-        shutil.copytree(images, os.path.join(folder, "appearance"), dirs_exist_ok=True)
-    part = f"{path}.{os.getpid()}.part"
+    part = target_file.part_path(path)
     try:
+        os.makedirs(folder, exist_ok=True)
+        if os.path.isdir(images):
+            shutil.copytree(images, os.path.join(folder, "appearance"), dirs_exist_ok=True)
         shutil.copyfile(src, part)
         os.replace(part, path)
+    except OSError as exc:
+        raise background_job.JobFailed(target_file.error_text(exc, path)) from exc
     finally:
         if os.path.exists(part):
             os.remove(part)
@@ -133,19 +134,19 @@ def xsd_steps(job, out, opt, rec, free=True):
     """Check the written ``out`` against the schema; what is wrong is a warning in ``rec``, not a failure."""
     from .. import _validate_citygml
     from ..shared.export_helpers import log_text_to_blender
-    job.set_progress(0, 0, "checking the file against the CityGML schema")
+    job.set_progress(0, 0, "checking the file format")
     try:
         problem, _warning, log = yield background_job.in_thread(_validate_citygml, out, True, False, free=free)
     except Exception as exc:  # noqa: BLE001
         problem, log = f"Validation failed: {exc}", None
     print(f"[CityGML {opt.citygml_version}] Validation: {problem or log}")
-    if log:
-        log_text_to_blender("citygml_xsd_check", log)
+    if log or problem:
+        rec["xsd_log"] = log_text_to_blender("citygml_xsd_check", log or problem)
     rec["xsd"], rec["xsd_problem"] = ("invalid", problem) if problem else ("valid", "")
 
 
 def xsd_warning(rec) -> str:
-    return f"validation FAILED - {rec.get('xsd_problem')}" if rec["xsd"] == "invalid" else ""
+    return f"format warning (see Text Editor > {rec['xsd_log']})" if rec["xsd"] == "invalid" else ""
 
 
 def file_steps(job, path, opt):
@@ -153,7 +154,7 @@ def file_steps(job, path, opt):
     with new_ids() as ids:
         normalize_lods(job, opt)
         preflight()
-        out = os.path.join(job.temp_dir(), os.path.basename(path))
+        out = os.path.join(job.temp_dir(), "export.gml")   # short: the user's name may be long
         rec = yield from write_gml_steps(job, opt, out, ids)
         rec["path"] = path
         if opt.xsd:
@@ -175,9 +176,8 @@ def told(job, path, what, asked, prefix=""):
     except background_job.JobCancelled:
         raise
     except Exception as exc:
-        reason = str(exc) or type(exc).__name__
-        if not isinstance(exc, (ValueError, background_job.JobFailed)):  # ValueError: refused
-            traceback.print_exc()
+        refused = isinstance(exc, (ValueError, background_job.JobFailed))
+        reason = str(exc) if refused else background_job.unexpected("export_error", exc)
         job.result(*export_result.failed(bpy.context.scene, path, prefix + reason, what, asked))
         raise background_job.JobFailed(reason) from exc
 

@@ -74,7 +74,7 @@ def wait(seen=None):
 
 
 def left_over():
-    return glob.glob(os.path.join(tempfile.gettempdir(), "cgml_job_*")) + glob.glob(os.path.join(OUT, "*.part"))
+    return glob.glob(os.path.join(tempfile.gettempdir(), "cgml_job_*")) + glob.glob(os.path.join(OUT, "~*"))
 
 
 CASES = (("cgml3.export_gml_file", "v3.gml", {"citygml_version": '3.0'}),
@@ -157,7 +157,7 @@ def geometry_check():
     doc = addon("ops.validation").last_checked(bpy.context.scene)
     check("Check Geometry: every building", job.state == "done" and len(doc) == len(want["buildings"]) == 300, NOTES)
     check("Check Geometry: the user can keep working while the file is checked",
-          any("you can keep working" in text for _n, text in seen), {t for _n, t in seen if "of" not in t})
+          any("you can work" in text for _n, text in seen), {t for _n, t in seen if "of" not in t})
     check("Check Geometry: the scene is as before", scene_state() == before)
     report("check", sync_s, job)
     wall = next(o for o in bpy.data.objects if o.get("cgml3_feature") == "WallSurface")

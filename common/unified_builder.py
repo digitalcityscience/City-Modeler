@@ -394,6 +394,7 @@ class GmlSource:
     # --- main thread, one step per top-level feature
     def features(self):
         """Build the features; yields after each top-level one."""
+        from ..shared.facade_placement import DegenerateOpening
         if self.root is None:
             name = f"{self.v.collection_prefix}:{Path(self.path).stem}"
             self.root = (bpy.data.collections.get(name)
@@ -408,7 +409,7 @@ class GmlSource:
                         n += build_feature(payload, self) is not None
                     built += n
                 except Exception as exc:
-                    if not failed:
+                    if not failed and not isinstance(exc, DegenerateOpening):   # a refusal, not a bug
                         traceback.print_exc()
                     failed[top] = str(exc) or type(exc).__name__
                     gone = self.build.roll_back(mark)
@@ -442,7 +443,8 @@ class GmlSource:
         print(f"[CityGML Builder] built {built} feature(s) from the IR")
 
     def _committed(self, built: int) -> None:
-        self.v.imp._disable_inline_subfeature_collections(self.root)
+        if self.build.created:   # else ``commit_build`` removed the collection
+            self.v.imp._disable_inline_subfeature_collections(self.root)
         scene = bpy.context.scene.cgml3
         scene.last_import_total = self.total
         scene.last_import_imported = built
@@ -468,7 +470,7 @@ def _schema_of(path: str, data: bytes | None) -> str:
     if data is None:
         version, text = detect_version_from_file(path)
     else:
-        version, text = version_from_bytes(data[:HEADER_BYTES]), "CityGML-Version konnte nicht erkannt werden"
+        version, text = version_from_bytes(data[:HEADER_BYTES]), "no CityGML version found"
     schema = {'2.0': '2.0', '3.0': '3.0', '1.0': '2.0'}.get(version)
     if schema is None:
         raise ImportNotSupported(f"Not a CityGML 2.0 or 3.0 file ({text})")
@@ -523,23 +525,27 @@ class CityJsonSource(GmlSource):
         from ..shared import cityjson_reader as cj
         from ..shared.cityjson_merge import file_stat
         from ..shared.export_scope import top_level_feature_objects
+        from ..shared.object_helpers import children_map
+        unloaded = co.unloaded_lods(self.doc, self.lod)
+        not_loaded = co.not_loaded_items(self.counts, unloaded, self.lod, self.missing)
+        if not self.build.created:
+            return not_loaded
         world = gr.georef_world()
         world[co.SOURCE_FORMAT_KEY] = "CityJSON"
         ids = {r.gml_id: str(r.extra.get("cgml3_cityjson_id") or r.gml_id) for r in self.roots
                if r.feature_type in cj.BUILDING_TYPES}
-        path, mine, loaded = os.path.abspath(self.path), set(self.build.created), {}
+        path, mine, loaded, kids = os.path.abspath(self.path), set(self.build.created), {}, children_map()
         bpy.context.view_layer.update()   # matrix_world of the new objects
         for gid, obj in top_level_feature_objects(bpy.context.scene).items():
             if gid in ids and obj in mine:
                 obj[co.SOURCE_PROP] = path
-                obj[co.FINGERPRINT_PROP] = cityjson_fingerprint(obj)
+                obj[co.FINGERPRINT_PROP] = cityjson_fingerprint(obj, kids)
                 loaded[gid] = ids[gid]
                 yield progress(len(loaded), len(ids), "buildings checked in")
-        unloaded = co.unloaded_lods(self.doc, self.lod)
         # CJ-03: a CityJSON export never overwrites its source; it notes when only part of it was loaded
         co.remember_source(world, self.path, partial=self.browsed or bool(unloaded or self.missing or self.counts),
                            loaded=loaded, stat=file_stat(self.path))
-        return co.not_loaded_items(self.counts, unloaded, self.lod, self.missing)
+        return not_loaded
 
 
 def build_steps(job, build: SceneBuild, sources, skip=()):
@@ -576,13 +582,21 @@ def build_steps(job, build: SceneBuild, sources, skip=()):
             done = before + len(source.groups)
 
 
+def commit_build(build: SceneBuild) -> None:
+    """``build.commit()``; a load that made no object leaves no empty collection and no World keys."""
+    if not build.has_objects():
+        build.roll_back()
+        build.world = None
+    build.commit()
+
+
 def open_steps(job, source, *, frame: bool, warnings=()):
     """The steps of ``job`` that open one whole file and tell its result."""
     from .import_landing import finish_import
     with SceneBuild() as build:
         yield from build_steps(job, build, [source])
         yield last_step("adding to the scene")
-        build.commit()
+        commit_build(build)
         yield progress(0, 0, "adding to the scene")
         not_loaded = yield from source.landed()
         level, message, _summary = finish_import(bpy.context, build, frame=frame,

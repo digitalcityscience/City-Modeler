@@ -469,6 +469,7 @@ class CGML3_OT_Tiles3DLoad(background_job.JobOperator, Operator):
             try:
                 result = yield background_job.in_thread(worker, job, free=True)
             except Exception as exc:
+                print(strip_queries(net.redact(f"[3D Tiles] {type(exc).__name__}: {exc}", auth)))
                 raise background_job.JobFailed(strip_queries(net.redact(_error_text(exc), auth))) from None
             with SceneBuild() as build:
                 run = LoadRun(build, job.scene(), result, req, options, job.temp_dir())
@@ -485,7 +486,7 @@ def _error_text(error) -> str:
     from ..shared.tiles3d.fmt import Unsupported
     if isinstance(error, Unsupported):
         return f"{_NOTE_TEXT.get(error.code, error.code)} ({error.detail})" if error.detail else _NOTE_TEXT.get(error.code, error.code)
-    return f"{error.__class__.__name__}: {error}"
+    return str(error) if isinstance(error, ValueError) else "Check the address"
 
 
 _NOTE_TEXT = {
@@ -580,37 +581,32 @@ class LoadRun:
         self.scene[LAST_LOAD_KEY] = json.dumps(rec, default=str)
         try:
             from ..shared.export_helpers import log_text_to_blender
-            log_text_to_blender("tiles3d_load", json.dumps(rec, indent=1, default=str))
+            log = log_text_to_blender("tiles3d_load", json.dumps(dict(rec, failed=self.failed, kept=self.kept), indent=1,
+                                                                 default=str))
         except Exception:
-            pass
-        mb = stats.get("bytes_downloaded", 0) / 2 ** 20
-        text = (f"3D Tiles: {len(self.created)} building(s), {stats.get('triangles', 0)} triangles from "
-                f"{stats.get('contents_selected', 0)} tile(s), {mb:.1f} MB downloaded"
-                f" ({stats.get('cache_hits', 0)} from cache)")
+            log = "none"
+        n = len(self.created)
+        text, level = [f"Loaded {n:,} building{'s' if n != 1 else ''}"], 'INFO'
         if stats.get("buildings_already_in_scene"):
-            text += f"; {stats['buildings_already_in_scene']} already in the scene, not loaded again"
+            text.append(f"{stats['buildings_already_in_scene']} already in the scene, not loaded again")
         if replaced:
-            text += f"; {len(replaced)} replaced, now {'with' if self.req.with_textures else 'without'} textures"
-        level = 'INFO'
-        kept = [f"{sid} ({self.kept[sid]})" for sid in sorted(res.skipped) if sid in self.kept]
+            text.append(f"{len(replaced)} replaced, now {'with' if self.req.with_textures else 'without'} textures")
+        kept = sum(1 for sid in res.skipped if sid in self.kept)
         if kept:
-            text += (f"; {len(kept)} kept with the other Textures setting: " + ", ".join(kept[:5])
-                     + (" ..." if len(kept) > 5 else "") + "; delete them and load again to replace them")
-            level = 'WARNING'
+            text.append(f"{kept} kept with the other Textures setting: delete them and load again to replace them")
         if self.failed:
-            text += (f"; {len(self.failed)} could not be built and were removed again: "
-                     + ", ".join(f"{sid} ({why})" for sid, why in list(self.failed.items())[:5])
-                     + (" ..." if len(self.failed) > 5 else ""))
-            level = 'WARNING'
+            text.append(f"{len(self.failed)} failed")
         notes = res.notes.counts()
         if notes:
-            text += "; " + "; ".join(f"{_NOTE_TEXT.get(k, k)} ({v})" for k, v in sorted(notes.items()))
-            if any(k not in ("BUILDING_IN_SEVERAL_TILES", "COARSER_LEVEL_DROPPED") for k in notes):
-                level = 'WARNING'
+            text += [f"{_NOTE_TEXT.get(k, k)} ({v})" for k, v in sorted(notes.items())]
+        if kept or self.failed or any(k not in ("BUILDING_IN_SEVERAL_TILES", "COARSER_LEVEL_DROPPED") for k in notes):
+            level = 'WARNING'
         if codes:
-            text += "; geometry: " + ", ".join(f"{k} {v}" for k, v in sorted(codes.items()))
+            text.append(f"geometry findings: {sum(codes.values())}")
+        text.append(f"Details: Text Editor > {log}")
         if self.req.source.attribution:
-            text += f". Data: {self.req.source.attribution}"
+            text.append(f"Data: {self.req.source.attribution}")
+        text = " · ".join(text)
         return level, strip_queries(text)
 
 

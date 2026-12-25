@@ -27,6 +27,7 @@ from ..shared import georef as gr
 from ..shared.citygml_reader import read_document
 from ..shared.cityjson_reader import CityJSONError
 from ..shared.object_helpers import children_map
+from ..shared.target_file import error_text
 from . import export_gml
 
 REFUSE_SOURCE = ("{name} is the CityJSON file this scene was opened from: buildings and LoDs that were "
@@ -134,7 +135,7 @@ def export_steps(job, path, scope, gml_ids, seq, precision, with_textures):
     textures = {} if with_textures else None
     with export_gml.new_ids() as ids:
         roots, rec3 = yield from pivot_steps(job, scope, export_scope.parse_ids(gml_ids), ids, textures)
-        out = os.path.join(job.temp_dir(), os.path.basename(path))
+        out = os.path.join(job.temp_dir(), "export" + os.path.splitext(path)[1])   # short: the user's name may be long
 
         def convert():
             doc, rep = cw.write_document(roots, crs, precision, textures)
@@ -146,7 +147,7 @@ def export_steps(job, path, scope, gml_ids, seq, precision, with_textures):
         rep = yield background_job.in_thread(convert)
         for w in rep["warnings"]:
             print(f"[CityJSON] {w}")
-        job.set_progress(0, 0, "checking the file with cjval")
+        job.set_progress(0, 0, "checking the CityJSON file")
         checked = yield background_job.in_thread(cjval.check_file, out, free=True)
         scene = job.scene()
         yield background_job.last_step("writing the file")
@@ -308,9 +309,12 @@ def save_steps(job, path, dry_run=False):
                 raise ValueError(f"not written from the scene: {', '.join(missing)}")
 
         def merge():
-            return cm.merge_file(path, written, changed=[cj[g] for g in ch["changed"]], new=[cj[g] for g in ch["new"]],
-                                 deleted=[cj[g] for g in ch["deleted"]], loaded_lods=ch["loaded_lods"],
-                                 expected_stat=entry["stat"], dry_run=dry_run)
+            try:
+                return cm.merge_file(path, written, changed=[cj[g] for g in ch["changed"]],
+                                     new=[cj[g] for g in ch["new"]], deleted=[cj[g] for g in ch["deleted"]],
+                                     loaded_lods=ch["loaded_lods"], expected_stat=entry["stat"], dry_run=dry_run)
+            except OSError as exc:
+                raise background_job.JobFailed(error_text(exc, path)) from exc
         if not dry_run:
             yield background_job.last_step("writing the file")
         mrep = yield background_job.in_thread(merge)
@@ -407,7 +411,7 @@ class CGML3_OT_SaveCityJSONSource(background_job.JobOperator, Operator):
             export_result.done(job.scene(), rec["path"], asked)
             texts = [export_scope.summary(rec), export_scope.no_function_text(rec)]
             job.result('WARNING' if rec["skipped"] or rec["lost"] or texts[1] else 'INFO', "; ".join(filter(None, texts)))
-        return background_job.Job(f"Saving into {name}", steps, undo=False, object_mode=True)
+        return background_job.Job(f"Saving into {name}", steps, undo=False, object_mode=True, on_panel=asked)
 
 
 def _format_get(wm):
@@ -485,11 +489,12 @@ class CGML3_OT_ExportCityJSONFile(background_job.JobOperator, Operator):
             with export_gml.told(job, path, "CityJSON Export", asked):
                 rec = yield from export_steps(job, *args)
             export_result.done(bpy.context.scene, rec["path"], asked)
-            texts = [f"CityJSON Export finished: {path} (self-check passed; {cjval.text(rec)}): "
+            texts = [f"CityJSON Export finished: {path} (file check: {rec['cjval']}): "
                      f"{export_scope.summary(rec)}", export_scope.no_function_text(rec)]
             job.result('WARNING' if rec["skipped"] or rec["notes"] or texts[1] else 'INFO',
                        "; ".join(filter(None, texts)))
-        return background_job.Job(f"Exporting {os.path.basename(path)}", steps, undo=False, object_mode=True)
+        return background_job.Job(f"Exporting {os.path.basename(path)}", steps, undo=False, object_mode=True,
+                                  on_panel=asked)
 
 
 classes = (CGML3_OT_ExportCityJSONFile, CGML3_OT_SaveCityJSONSource)

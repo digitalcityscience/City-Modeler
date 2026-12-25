@@ -74,15 +74,18 @@ def check_after(repair_job, ids, version, level, text, files=()):
                 again = yield from agent_api.check_steps(job, [g for g in ids if g in known], version, back=back)
         except background_job.JobCancelled:
             raise
-        except Exception as exc:  # noqa: BLE001 - the repair stands
-            job.result('WARNING', f"{text}; not checked again: {exc}")
+        except Exception:  # noqa: BLE001 - the repair stands
+            traceback.print_exc()
+            job.result('WARNING', "Repair done, but the re-check failed. Run Check Geometry.")
             return
-        finally:
-            agent_api.drop_files(files)
+        if again["stale"]:   # maybe by Ctrl+Z on the repair: not a word about it
+            job.result('WARNING', agent_api.STALE)
+            return
         left = sum(len(b["checks"]) for b in again["buildings"].values())
-        job.result('WARNING' if left else level, f"{text}; checked again: {left} finding(s) left")
-    job = background_job.Job("Checking geometry", steps, undo=False)
-    job.result('WARNING', f"{text}; not checked again")   # what is said after Esc
+        job.result('WARNING' if left else level, f"{text} · checked again: {left} finding{'s' * (left != 1)} left")
+    job = background_job.Job("Checking geometry", steps, undo=False, on_panel=True,
+                             cleanup=partial(agent_api.drop_files, files))
+    job.result('WARNING', f"{text} · not checked again")   # what is said after Esc
     return job
 
 
@@ -93,17 +96,18 @@ def _version(context):
 
 def _report_findings(report, buildings, summary_codes, cd_global):
     from ..shared.export_helpers import log_text_to_blender
-    log_text_to_blender("citygml_geometry_check", json.dumps(buildings, indent=1, default=str))
+    from ..shared.validation_findings import name_of
+    log = log_text_to_blender("citygml_geometry_check", json.dumps(buildings, indent=1, default=str))
     bad = {gid: b for gid, b in buildings.items() if b["checks"] or b["citydoctor"]}
     if not bad:
-        report({'INFO'}, f"{len(buildings)} building(s): no geometry findings")
+        report({'INFO'}, f"{len(buildings)} building{'s' * (len(buildings) != 1)} checked: no geometry findings")
         return
-    codes = dict(summary_codes)
+    codes = {name_of(k): v for k, v in summary_codes.items()}
     for k, v in (cd_global or {}).items():
-        codes[f"CityDoctor {k}"] = v
-    text = ", ".join(f"{k} {v}" for k, v in sorted(codes.items()))
-    report({'WARNING'}, f"{len(bad)} of {len(buildings)} building(s) with findings: {text} "
-                        "(details in the citygml_geometry_check text block)")
+        codes[f"CityDoctor: {name_of(k)}"] = v
+    text = ", ".join(f"{k} ({v})" for k, v in sorted(codes.items()))
+    report({'WARNING'}, f"{len(bad)} of {len(buildings)} building{'s' * (len(buildings) != 1)} with findings: {text}. "
+                        f"Details: Text Editor > {log}")
 
 
 @contextmanager
@@ -116,10 +120,9 @@ def _journaled(job, ids, version):
         raise
     except Exception as exc:
         code = getattr(exc, "code", "INTERNAL")
-        if code == "INTERNAL":
-            traceback.print_exc()
         agent_api._journal("validate", code, str(exc), traceback.format_exc(), (ids, version), {})
-        job.result('ERROR', f"{code}: {exc}")
+        why = background_job.unexpected("citygml_geometry_check_error", exc) if code == "INTERNAL" else exc
+        job.result('ERROR', f"Check failed: {why}")
         raise background_job.JobFailed(str(exc)) from exc
 
 
@@ -136,10 +139,13 @@ class CGML_OT_check_geometry(background_job.JobOperator, Operator):
             from ..shared import agent_api
             with _journaled(job, ids, version):
                 res = yield from agent_api.check_steps(job, ids, version, back=job.back)
-            _report_findings(lambda level, text: job.result(next(iter(level)), text), res["buildings"],
-                             res["summary"], None)
+            if res["stale"]:
+                job.result('WARNING', agent_api.STALE)
+            else:
+                _report_findings(lambda level, text: job.result(next(iter(level)), text), res["buildings"],
+                                 res["summary"], None)
             bpy.context.window_manager.cgml_panel_tab = 'CHECK'  # also pressed in the right-click menu
-        return background_job.Job("Checking geometry", steps, undo=False, object_mode=True)
+        return background_job.Job("Checking geometry", steps, undo=False, object_mode=True, on_panel=True)
 
 
 class CGML_OT_citydoctor_validate(background_job.JobOperator, Operator):
@@ -170,20 +176,24 @@ class CGML_OT_citydoctor_validate(background_job.JobOperator, Operator):
             def worker():
                 cd = citydoctor.parse_report(citydoctor.run(validator, path, cancelled=job.cancelled))
                 return cd, geometry_checks.add_left_out(geometry_checks.check_file(path), rec.get("geometry_skipped"))
-            job.set_progress(0, 0, "CityDoctor (Java)")
+            job.set_progress(0, 0, "running CityDoctor")
             try:
                 cd, checks = yield background_job.in_thread(worker, free=True)
             except RuntimeError as exc:
                 raise background_job.JobFailed(str(exc)) from exc
+            stale = agent_api.outdated(job, checks, cd)
             buildings = agent_api.merge_validation(checks, cd)
             agent_api.store_check(job.scene(), {
                 "path": path, "buildings": buildings, "summary": geometry_checks.summary(checks),
-                "citydoctor": cd["global"], "time": agent_api._now()}, replace=True)
-            _report_findings(lambda level, text: job.result(next(iter(level)), text), buildings,
-                             geometry_checks.summary(checks), cd["global"])
+                "citydoctor": cd["global"], "time": agent_api._now(), "stale": stale}, replace=True)
+            if stale:
+                job.result('WARNING', agent_api.STALE)
+            else:
+                _report_findings(lambda level, text: job.result(next(iter(level)), text), buildings,
+                                 geometry_checks.summary(checks), cd["global"])
 
         return background_job.Job("Checking geometry with CityDoctor", steps, name="citydoctor", undo=False,
-                                  object_mode=True)
+                                  object_mode=True, on_panel=True)
 
 
 def draw_citydoctor_setup(layout, prefs):
@@ -225,12 +235,18 @@ classes = (CGML_OT_check_geometry, CGML_OT_citydoctor_validate, CGML_OT_citydoct
 def _refusal(res, prefix=""):
     """A refused repair with what it means and what to do (finding_catalog.json)."""
     adv = res.get("advice") or {}
-    hint = f" -- {adv['means']} {adv['do']}" if adv else ""
-    return f"{prefix}{res['error_code']}: {res['message']}{hint}"
+    hint = f". {adv['means']} {adv['do']}" if adv else ""
+    return f"Repair not done: {prefix}{res['message'].rstrip('.')}{hint}"
 
 
 def _changed(res):
     return bool(res["created"] or res["changed"])
+
+
+REPAIR_NAMES = {   # what a repair code works on, in the user's words
+    "GE_REDRAW": "Broken faces", "GE_P_NON_PLANAR": "Polygons that are not planar", "SE_BS_UNFRAGMENTED": "Bent surfaces",
+    "CGML_FILLING_RELINK": "Openings in the wrong wall", "GE_S_NOT_CLOSED": "T-junctions",
+    "GE_S_NOT_CLOSED_FILL": "Open shells"}
 
 
 def repair_job(ids, codes, version, checked, told, refused=None):
@@ -238,10 +254,11 @@ def repair_job(ids, codes, version, checked, told, refused=None):
     none half repaired. ``told(results)`` gives level and text, ``refused(gid, code, result)`` takes a refusal (without
     it the first one ends the job). ``checked``: the buildings to check afterwards."""
     from ..shared import agent_api
-    title = f"Repairing {len(ids)} building{'s' if len(ids) != 1 else ''}"
+    title = "Listing crossing polygons" if codes == ('GE_S_SELF_INTERSECTION',) else \
+        f"Repairing building{'s' if len(ids) != 1 else ''}"
 
     def steps(job):
-        results, done, files = [], 0, []
+        results, done, repaired, files = [], 0, set(), []
         try:
             with agent_api.reusing_exports(files), scene_maps():
                 # A repair that closes a shell reads an export of the building: one file serves all it did not change
@@ -250,7 +267,9 @@ def repair_job(ids, codes, version, checked, told, refused=None):
                 for gid in ids:
                     for code in codes:
                         res = agent_api.repair(gid, code, version=version)
-                        job.changed |= res["ok"] and _changed(res)
+                        if res["ok"] and _changed(res):
+                            job.changed = True
+                            repaired.add(gid)
                         if res["ok"]:
                             results.append((code, res))
                         elif refused is not None:
@@ -259,12 +278,12 @@ def repair_job(ids, codes, version, checked, told, refused=None):
                             job.result('ERROR', _refusal(res, f"{gid}: "))
                             raise background_job.JobFailed(res["message"])
                     done += 1
-                    yield background_job.progress(done, len(ids), "buildings")
+                    yield background_job.progress(done, len(ids), f"checked · {len(repaired)} repaired")
         except BaseException as exc:
             agent_api.drop_files(files)
             if isinstance(exc, GeneratorExit) and job.changed:
-                job.result('WARNING', f"Cancelled: {title}. {done} of {len(ids)} are finished and stay; "
-                                      "Ctrl+Z removes their repairs. Run Check Geometry again")
+                job.result('WARNING', f"Cancelled: {done} of {len(ids)} buildings checked, {len(repaired)} repaired "
+                                      "(Ctrl+Z undoes). Run Check Geometry.")
             raise
         job.undo = job.changed
         level, text = told(results)
@@ -274,7 +293,7 @@ def repair_job(ids, codes, version, checked, told, refused=None):
             agent_api.drop_files(files)
             background_job.edit_mode_again(job.back)
             job.result(level, text)
-    return background_job.Job(title, steps, object_mode=True)
+    return background_job.Job(title, steps, object_mode=True, on_panel=True)
 
 
 class CGML_OT_repair_geometry(background_job.JobOperator, Operator):
@@ -320,9 +339,10 @@ class CGML_OT_repair_geometry(background_job.JobOperator, Operator):
             if listed:
                 pairs = [f"{p['a']['object']} / {p['b']['object']}" for _c, res in results for p in res.get("pairs", [])]
                 return ('WARNING' if pairs else 'INFO',
-                        f"{len(pairs)} crossing polygon pair(s)" + (": " + "; ".join(pairs[:3]) if pairs else ""))
+                        f"{len(pairs)} crossing polygon pair{'s' * (len(pairs) != 1)}" + (": " + "; ".join(pairs[:3]) if pairs else ""))
             before, after = (sum(res[k] for _c, res in results) for k in ("before", "after"))
-            return 'WARNING' if after else 'INFO', f"{code}: {before} -> {after} in {len(ids)} building(s)"
+            return 'WARNING' if after else 'INFO', (f"{REPAIR_NAMES[code]}: {before} problems before, {after} left "
+                                                    f"({len(ids)} building{'s' * (len(ids) != 1)})")
         return repair_job(ids, (code,), _version(context), None if listed else last_checked(context.scene), told)
 
 
@@ -352,9 +372,10 @@ class CGML_OT_repair_all(background_job.JobOperator, Operator):
             done = {}
             for code, res in results:
                 done[code] = done.get(code, 0) + max(0, res["before"] - res["after"])
-            text = ", ".join(f"{c}: {n} fixed" for c, n in done.items()) or "nothing to repair"
+            text = ", ".join(f"{REPAIR_NAMES[c]}: {n} fixed" for c, n in done.items()) or "Nothing to repair"
             if failed:
-                text = f"{len(failed)} repair(s) refused: {failed[0]}; {text}"
+                print("[City Modeler] Repairs not done:", *failed, sep="\n  ")
+                text = f"{len(failed)} repair{'s' * (len(failed) != 1)} not done. See the Check tab. {text}"
             return 'WARNING' if failed else 'INFO', text
         return repair_job(ids, self.ORDER, _version(context), ids, told, refused)
 
@@ -366,7 +387,7 @@ classes = (*classes, CGML_OT_repair_all)
 MATCH_TOL_M = 0.002   # file coordinates are written with mm precision
 COLOR_RING = (1.0, 0.1, 0.1, 0.9)
 COLOR_EDGE = (1.0, 0.75, 0.0, 0.95)
-_rows_cache = {"key": None, "rows": None, "checked": 0, "gen": 0}
+_rows_cache = {"key": None, "rows": None, "checked": 0, "stale": False, "gen": 0}
 _draw_cache = {"key": None, "batches": None}
 _draw_handle = None
 
@@ -393,7 +414,8 @@ def last_rows(scene):
         # a BuildingPart is listed beside its Building: count it as that one
         owners = {str(o["gml_id"]): _top_building(o) for o in scene.objects
                   if o.get("gml_id") and o.get("cgml3_feature") in ("Building", "BuildingPart")}
-        _rows_cache["checked"] = 0 if doc.get("left_out_only") else len(
+        _rows_cache["stale"] = bool(doc.get("stale"))
+        _rows_cache["checked"] = 0 if doc.get("left_out_only") or doc.get("stale") else len(
             {str(owners[g].get("gml_id")) if g in owners else g for g in doc["buildings"]})
         _rows_cache["key"] = raw
         _rows_cache["gen"] += 1
@@ -405,6 +427,8 @@ def verdict(scene) -> tuple:
     rows = last_rows(scene)
     if rows is None:
         return "Not checked yet", 'INFO'
+    if _rows_cache["stale"]:
+        return "The scene changed while checking: run Check Geometry again", 'INFO'
     n, k = _rows_cache["checked"], len(rows)
     found = f"{k} finding{'s' if k != 1 else ''}" if k else "no findings"
     if not n:  # the list came from an export (cgml.list_left_out) or the check saw no building
@@ -722,7 +746,7 @@ def _one_step(title, text, command, after):
         after(job, res)
         if not res["ok"]:
             raise background_job.JobFailed(res["message"])
-    return background_job.Job(title, steps, object_mode=True)
+    return background_job.Job(title, steps, object_mode=True, on_panel=True)
 
 
 def _say(job, res):
@@ -761,8 +785,9 @@ class CGML_OT_approve_repair(background_job.JobOperator, Operator):
             # what an agent reads back after the person answered (it never sees the token)
             job.scene()["cgml_last_approved_repair"] = json.dumps(
                 {k: res.get(k) for k in ("ok", "error_code", "message", "decision", "incident_id")})
-            job.result('INFO' if res["ok"] else 'WARNING', f"{res['decision']}: {res['message'][:200]}")
-        return _one_step(f"Repairing {self.building}", self.repair, partial(
+            job.result('INFO' if res["ok"] else 'ERROR',
+                       f"Repair {'applied' if res['ok'] else 'not applied'}: {res['message'][:200]}")
+        return _one_step(f"Repairing {self.building}", REPAIR_NAMES.get(self.repair, ""), partial(
             agent_api.request_targeted_repair, self.building, self.repair, approval=token,
             finding_code=self.finding_code or None, version=_version(context)), after)
 
@@ -917,12 +942,13 @@ class CGML_OT_fix_finding(background_job.JobOperator, Operator):
 
         def after(job, res):
             if not res["ok"]:
+                agent_api.drop_files(files)
                 job.result('ERROR', _refusal(res))
                 return
             rr = res["evidence"].get("repair_result") or {}
             job.then = check_after(
                 job, checked, version, 'WARNING' if rr.get("after") else 'INFO',
-                f"{row['label']}: {rr.get('before')} -> {rr.get('after')} on {row['building']} ({res['incident_id']})", files)
+                f"{row['label']}: {rr.get('before', 0)} problems before, {rr.get('after', 0)} left ({row['building']})", files)
         return _one_step(f"Repairing {row['building']}", row["label"], command, after)
 
 

@@ -21,6 +21,14 @@ def _plain(value):
     return value.to_dict() if hasattr(value, "to_dict") else value.to_list() if hasattr(value, "to_list") else value
 
 
+def _alive(block) -> bool:
+    """False once an undo or a purge removed ``block``."""
+    try:
+        return block.session_uid is not None
+    except ReferenceError:
+        return False
+
+
 def _props(block) -> dict:
     return {k: _plain(block[k]) for k in block.keys()}
 
@@ -157,13 +165,13 @@ class SceneBuild:
     def roll_back(self, mark: _Mark = _Mark(0, 0, 0)) -> set:
         """Remove what was made since ``mark``; returns it (dead references, good only for lookups)."""
         gone = set(self.created[mark.created:])
-        for lookup in (self.slots, self.sub_collections):
-            for key in [k for k, v in lookup.items() if k in gone or not isinstance(v, list) and v in gone]:
-                del lookup[key]
+        # rebuilt, not deleted from: a block an undo removed has another hash than the key it was stored under
+        self.slots = {k: v for k, v in self.slots.items() if k not in gone}
+        self.sub_collections = {k: v for k, v in self.sub_collections.items() if v not in gone}
         if self._materials is not None:
             for name in [n for n, m in self._materials.items() if m in gone]:
                 del self._materials[name]
-        bpy.data.batch_remove(self.created[mark.created:])
+        bpy.data.batch_remove([b for b in self.created[mark.created:] if _alive(b)])
         del self.created[mark.created:], self.links[mark.links:], self.parents[mark.parents:]
         return gone
 
@@ -181,12 +189,15 @@ class SceneBuild:
             return
         self.roll_back()
         for mat, props in (self._materials.reused if self._materials is not None else {}).items():
-            _restore(mat, props)
+            if _alive(mat):
+                _restore(mat, props)
         if self._undo_world is not None:
             scene, scene_world, before, props = self._undo_world
-            scene.world = scene_world
+            if _alive(scene) and (scene_world is None or _alive(scene_world)):
+                scene.world = scene_world
             if before is not None:
-                _restore(before, props)
+                if _alive(before):
+                    _restore(before, props)
             elif gr.world() is not None:
                 bpy.data.worlds.remove(gr.world())
 

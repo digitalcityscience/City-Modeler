@@ -133,13 +133,13 @@ def _validate_citygml(path: str, xsd: bool, lenient: bool):
 
     if not xsd:
         ok, msg = well_formed_citygml_auto(path)
-        return (None if ok else f"Validator: {msg}"), None, None
+        return (None if ok else f"the file is not valid: {msg}"), None, None
     ok, msg = validate_citygml_auto(path)
     if ok:
         return None, None, msg
     if lenient and any(s in msg for s in _TOLERATED_XSD_ERRORS):
         return None, msg, msg
-    return f"XSD: {msg}", None, msg
+    return f"the file format is not valid: {msg}", None, msg
 
 
 # Filter Options feature-type checkboxes -> citydb-tool type names (DB import and export)
@@ -1093,7 +1093,7 @@ def open_job(path, *, import_appearance=True, lod=None, undo=True):
             if missing_ns:
                 warnings.append("CityGML 1.0 namespaces without 2.0 mapping: " + ", ".join(missing_ns))
         if xsd:
-            job.set_progress(0, 0, "XSD validation")
+            job.set_progress(0, 0, "checking the file format")
         return source, warnings, _validate_citygml(source, True, lenient) if xsd else (None, None, None)
 
     def steps(job):
@@ -1106,12 +1106,12 @@ def open_job(path, *, import_appearance=True, lod=None, undo=True):
             source, warnings, (problem, warning, xsd_log) = yield background_job.in_thread(check, job, job.temp_dir())
             if xsd_log:
                 from .shared.export_helpers import log_text_to_blender
-                log_text_to_blender("citygml_xsd_check", xsd_log)
+                log = log_text_to_blender("citygml_xsd_check", xsd_log)
             if problem:
                 raise background_job.JobFailed(problem)
             if warning:
                 print(f"[CityGML Import] XSD warning (lenient): {warning}")
-                warnings.append(f"XSD (lenient): {warning[:200]}")
+                warnings.append(f"format warning (see Text Editor > {log})")
             yield from open_steps(job, GmlSource(source, import_appearance=import_appearance), frame=frame,
                                   warnings=warnings)
 
@@ -1620,13 +1620,14 @@ class CGML3_OT_ExportGMLFile(background_job.JobOperator, Operator):
             export_result.done(bpy.context.scene, filepath, asked)
             # B57 (A2): the XSD says nothing about planarity, closed shells or self-intersections
             xsd = {"invalid": export_gml.xsd_warning(rec),
-                   "valid": f"XSD valid (CityGML {opt.citygml_version}); geometry not checked"}.get(rec["xsd"])
+                   "valid": f"valid CityGML {opt.citygml_version}; geometry not checked"}.get(rec["xsd"])
             notes = [n for n in (no_function_text(rec), xsd) if n]
             warn = rec["skipped"] or rec.get("not_citygml") or rec["no_function"] or rec["xsd"] == "invalid"
             job.result('WARNING' if warn else 'INFO',
                        "; ".join([f"CityGML Export finished: {filepath}: {summary(rec)}", *notes]))
 
-        return background_job.Job(f"Exporting {os.path.basename(filepath)}", steps, undo=False, object_mode=True)
+        return background_job.Job(f"Exporting {os.path.basename(filepath)}", steps, undo=False, object_mode=True,
+                                  on_panel=asked)
 
 # ---------------- Operator: DB-Import (Export->Datei->lesen) ----------------
 class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
@@ -1930,13 +1931,13 @@ class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
 
         # citydb-tool and the XML checks in a thread; only the scene build runs on the main thread
         def worker(job, out_gml):
-            job.set_progress(0, 0, "citydb-tool: export")
+            job.set_progress(0, 0, "reading from the database")
             ok, log = tool.export_db_to_citygml(
                 output=out_gml, **export_kw, cancelled=job.cancelled,
-                on_output=lambda line: job.set_progress(0, 0, f"citydb-tool: {line[-60:]}"))
+                on_output=lambda _line: None)   # line by line: cancellable
             if not ok:
                 return ok, log, None, None, None
-            job.set_progress(0, 0, "XSD validation" if xsd else "XML check")
+            job.set_progress(0, 0, "checking the file format")
             return (ok, log) + _validate_citygml(out_gml, xsd, lenient)
 
         def steps(job):
@@ -1946,13 +1947,14 @@ class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
             out_gml = os.path.join(job.temp_dir(), "export.gml")
             print("[CityGML DB-Import] Start DB export (3DCityDB v5)...")
             ok, log, problem, warning, xsd_log = yield background_job.in_thread(worker, job, out_gml, free=True)
-            log_text_to_blender("citydb_export", log)
+            log_name = log_text_to_blender("citydb_export", log)
             if not ok:
-                raise background_job.JobFailed(_citydb_tool_unsupported_message(log)
-                                               or "citydb export citygml failed (see text log)")
+                job.result('ERROR', _citydb_tool_unsupported_message(log)
+                           or f"Loading from the database failed. Details: Text Editor > {log_name}")
+                raise background_job.JobFailed(job.message)
             print(f"[CityGML DB-Import] DB export completed ({time.time() - t0:.1f}s, 3DCityDB v5)")
             if xsd_log:
-                log_text_to_blender("citygml_xsd_check", xsd_log)
+                xsd_name = log_text_to_blender("citygml_xsd_check", xsd_log)
             if problem:
                 raise background_job.JobFailed(problem)
 
@@ -1960,16 +1962,15 @@ class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
             with reported(job, "citydb_import_error"):
                 try:
                     yield from open_steps(job, GmlSource(out_gml), frame=_frame_view_after_import(bpy.context),
-                                          warnings=[f"XSD warning (3DCityDB): {warning[:100]}"] if warning else ())
+                                          warnings=[f"format warning (see Text Editor > {xsd_name})"] if warning else ())
                 except ImportTooLarge as exc:
-                    raise background_job.JobFailed(
-                        f"The export is too large to import at once (at most {LOAD_ALL_MAX_FEATURES:,} "
-                        f"features, {LOAD_ALL_MAX_MB:,.0f} MB) and nothing was imported: add a filter, or use 'Find "
-                        "Buildings in View' (Open > Database > Buildings) and load the buildings you need") from exc
+                    job.result('ERROR', f"Too many buildings (max {LOAD_ALL_MAX_FEATURES:,}). Use Open > Database > "
+                                        "Find Buildings in View.")
+                    raise background_job.JobFailed(job.message) from exc
             print(f"[CityGML DB-Import] DB import completed ({time.time() - t0:.1f}s)")
-            job.result(job.level, f"DB: {job.message}")
+            job.result(job.level, f"Loaded from database: {job.message}")
 
-        return background_job.Job("Loading from 3DCityDB", steps)
+        return background_job.Job("Loading from the database", steps)
 
 # ---------------- Operator: DB-Export (File->Import in DB) ----------------
 class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
@@ -2399,11 +2400,11 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         tool = CityDBTool(_get_citydb_prefs(ctx))
         opt, lenient = export_gml.options(self), ctx.scene.cgml3.xsd_lenient_validation
         xsd = opt.xsd
-        job = background_job.Job("Exporting to 3DCityDB", lambda job: steps(job), undo=False, object_mode=True)
+        job = background_job.Job("Uploading to the database", lambda job: steps(job), undo=False, object_mode=True)
         gml = os.path.join(job.temp_dir(), "upload.gml")
 
-        def progress(line):
-            job.set_progress(0, 0, f"citydb-tool: {line[-60:]}")
+        def progress(_line):
+            """Reading the output line by line is what makes it cancellable; the lines go to the log only."""
 
         def delete():
             print(f"[3DCityDB] Pre-Delete: mode={delete_kw['delete_mode']}, ids={len(delete_kw['feature_ids'] or [])}")
@@ -2419,44 +2420,47 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
                 try:
                     rec = yield from export_gml.write_gml_steps(job, opt, gml, ids, target="db")
                 except ValueError as exc:  # scope (B56): nothing written
-                    job.result('ERROR', f"Export to DB cancelled: {exc}")
+                    job.result('ERROR', f"Upload failed: {exc}")
                     raise background_job.JobFailed(str(exc)) from exc
                 store_record(job.scene(), rec)
                 notes = "; ".join(filter(None, (summary(rec), no_function_text(rec))))
                 if _pre_delete_from_file:
                     if not rec["written"]:
-                        msg = ("Pre-delete by GML-ID could not derive any IDs: no feature with a gml:id was written. "
-                               "Please check if the objects have valid gml_id properties.")
+                        msg = ("Nothing uploaded and nothing removed: no feature with a gml:id was written. "
+                               "Check that the objects have valid gml_id properties.")
                         log_text_to_blender("citydb_delete", msg)
                         job.result('ERROR', msg)
                         raise background_job.JobFailed(msg)
                     delete_kw["feature_ids"] = list(rec["written"])
                     print(f"[3DCityDB] Pre-Delete: {len(rec['written'])} IDs = the features written to the upload file")
-                job.set_progress(0, 0, "XSD validation" if xsd else "XML check")
+                job.set_progress(0, 0, "checking the file format")
                 problem, warning, xsd_log = yield background_job.in_thread(_validate_citygml, gml, xsd, lenient, free=True)
                 if xsd_log:
-                    log_text_to_blender("citygml_xsd_check", xsd_log)
+                    xsd_name = log_text_to_blender("citygml_xsd_check", xsd_log)
                 if problem:
                     raise background_job.JobFailed(problem)
                 if warning:
                     print(f"[CityGML Export] XSD warning (tolerated): {warning}")
-            todo = [("citydb-tool: import", write, "citydb_import", "CityGML import to DB failed (see text log).")]
+            todo = [("saving to the database", write, "citydb_import", "Upload to the database failed."
+                     if delete_kw is None else "Upload failed after the old buildings were removed. Upload again.")]
             if delete_kw is not None:
                 # not cancelled half way: the old rows would be gone without the new ones
-                yield background_job.last_step("citydb-tool: delete")
-                todo.insert(0, ("citydb-tool: delete", delete, "citydb_delete", "Pre-delete failed (see text log)."))
+                yield background_job.last_step("removing old versions")
+                todo.insert(0, ("removing old versions", delete, "citydb_delete",
+                                "Removing the old buildings failed; nothing uploaded."))
             for text, call, log_name, failed in todo:
                 job.set_progress(0, 0, text)
                 ok, log = yield background_job.in_thread(call, free=True)
-                log_text_to_blender(log_name, log)
+                log_name = log_text_to_blender(log_name, log)
                 if not ok:
-                    job.result('ERROR', _citydb_tool_unsupported_message(log) or failed)
+                    job.result('ERROR', _citydb_tool_unsupported_message(log)
+                               or f"{failed} Details: Text Editor > {log_name}")
                     raise background_job.JobFailed(job.message)
             if warning:
-                job.result('WARNING', f"Export to DB finished; XSD warning (3DCityDB): {warning[:100]}; {notes}")
+                job.result('WARNING', f"Finished with a format warning (see Text Editor > {xsd_name}). {notes}")
             else:
                 level = 'WARNING' if rec["skipped"] or rec.get("not_citygml") or rec["no_function"] else 'INFO'
-                job.result(level, f"Export to DB finished: {notes}")
+                job.result(level, f"Uploaded to the database: {notes}")
 
         return job
 

@@ -651,7 +651,7 @@ def browse_job(context, path: str, *, use_cache: bool = True):
 
     def worker(job):
         def progress(done, total, n):
-            job.set_progress(n, max(session.estimate, n), "buildings")
+            job.set_progress(0, 0, f"{n:,} buildings found so far")
         try:
             return run_browse_index(
                 path, job.post, fixed_origin=session.fixed_origin, progress=progress,
@@ -974,7 +974,7 @@ def load_job(context, session: BrowseSession, indices: Iterable[int], mode: str 
 
     def steps(job):
         from ..common.import_landing import reported
-        from ..common.unified_builder import SceneBuild, build_steps
+        from ..common.unified_builder import SceneBuild, build_steps, commit_build
         from ..shared.load_limits import ImportNotSupported
         try:
             with reported(job, "citygml_browse_error"):
@@ -985,7 +985,7 @@ def load_job(context, session: BrowseSession, indices: Iterable[int], mode: str 
                     sources, warnings, bytes_read = yield background_job.in_thread(cut)
                     yield from build_steps(job, build, sources, skip=ImportNotSupported)
                     yield background_job.last_step("adding to the scene")
-                    build.commit()
+                    commit_build(build)
                     yield background_job.progress(0, 0, "adding to the scene")
                     left_out = []    # import summary "not loaded" texts (CityJSON)
                     for source in sources:
@@ -1042,7 +1042,7 @@ def load_job(context, session: BrowseSession, indices: Iterable[int], mode: str 
         if warnings:
             print("[CityGML Browse] " + "; ".join(warnings))
         _redraw_views()
-        return level, f"{message} · {bytes_read / 1024:.0f} KB read" if bytes_read else message
+        return level, message
 
     return background_job.Job(f"Loading {len(loading)} building{'s' if len(loading) != 1 else ''} from "
                               f"{os.path.basename(session.path)}", steps, name=LOAD_JOB)
@@ -1259,7 +1259,7 @@ class CGML3_OT_browse_load(background_job.JobOperator, bpy.types.Operator):
 
 def unload_job(n: int, unload):
     """Removing is one block (nothing to show in between, and half of it could not be brought back)."""
-    title = f"Removing {n} building{'s' if n != 1 else ''}"
+    title = f"Unloading {n} building{'s' if n != 1 else ''} from the scene (files and database stay)"
 
     def steps(job):
         yield background_job.last_step()
@@ -1286,7 +1286,7 @@ class CGML3_OT_browse_unload(background_job.JobOperator, bpy.types.Operator):
         if not targets:
             self.report({'WARNING'}, "Select a loaded building (or pick its outline) to unload it")
             return None
-        return unload_job(len(targets), lambda: f"Unloaded {len(targets)} building(s), {unload_features(s, targets)} "
+        return unload_job(len(targets), lambda: f"Unloaded {len(targets)} building{'s' * (len(targets) != 1)}, {unload_features(s, targets)} "
                                                 "objects removed; outlines are back")
 
 
@@ -1328,9 +1328,9 @@ class CGML3_OT_browse_resume(bpy.types.Operator):
 
 
 class CGML3_OT_browse_cancel(bpy.types.Operator):
-    """Stop the running indexing job"""
+    """Stop what is running (Esc)"""
     bl_idname = "cgml3.browse_cancel"
-    bl_label = "Cancel Indexing"
+    bl_label = "Cancel"
 
     def execute(self, context):
         background_job.cancel_current()

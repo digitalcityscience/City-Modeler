@@ -46,7 +46,7 @@ class CGML3_PT_DBBrowse(Panel):
         busy = job is not None and job.name in (browse_citydb.QUERY_JOB, browse_citydb.LOAD_JOB,
                                                 browse_citydb.FIND_JOB)
         row.operator("cgml3.db_browse_view", icon='VIEWZOOM', depress=s is None,
-                     text="Querying ..." if busy and job.name == browse_citydb.QUERY_JOB else "Find Buildings in View")
+                     text="Searching..." if busy and job.name == browse_citydb.QUERY_JOB else "Find Buildings in View")
         col.prop(wm, "cgml3_db_type_filter", text="Type")
         if busy:
             r = box.row()
@@ -92,6 +92,8 @@ class CGML3_PT_DBBrowse(Panel):
         row.enabled = n > 0 and not busy
         row.operator("cgml3.db_browse_load", text="Load LoD2", icon='IMPORT').mode = 'LOD2'
         colors.add(row, "cgml3.db_browse_load", text="Load Highest", icon='IMPORT').mode = 'HIGHEST'
+        if n and busy:
+            layout.label(text="Load is available when the search or load is done", icon='TIME')
         row = colors.remove_row(layout)
         row.enabled = bool(s.loaded)
         row.operator("cgml3.db_browse_unload", text="Unload Selected", icon='PANEL_CLOSE').all = False
@@ -170,6 +172,8 @@ def draw_changes(layout, context) -> None:
     if len(picked) == 1:
         box.label(text=f"Selected: {changes.LABELS[picked[0].kind].lower()}", icon='RESTRICT_SELECT_OFF')
     col = box.column(align=True)
+    if n and busy:
+        box.label(text=f"Commit is available after: {job.title}", icon='TIME')
     col.enabled = bool(n) and not busy
     row = col.row()
     row.scale_y = 1.3

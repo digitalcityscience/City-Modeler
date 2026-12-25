@@ -137,17 +137,16 @@ class CGML3_OT_CityJSONURLLoad(background_job.JobOperator, Operator):
         lod, max_features = p.lod.strip() or None, p.max_features
 
         def worker(job):
-            doc, stats = ca.fetch_document(url, bbox, fetcher, max_features=max_features,
+            doc, _stats = ca.fetch_document(url, bbox, fetcher, max_features=max_features,
                                            progress=job.set_progress, cancelled=job.cancelled)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(doc, fh, separators=(",", ":"))
-            return stats
 
         def steps(job):
             from ..common.unified_builder import CityJsonSource, open_steps
             try:
-                stats = yield background_job.in_thread(worker, job, free=True)
+                yield background_job.in_thread(worker, job, free=True)
             except Exception as exc:
                 raise background_job.JobFailed(tiles3d.strip_queries(str(exc))) from None
             job.scene()
@@ -155,7 +154,6 @@ class CGML3_OT_CityJSONURLLoad(background_job.JobOperator, Operator):
                 yield from open_steps(job, CityJsonSource(path, lod=lod), frame=not bpy.app.background)
             except Exception as exc:   # CRS conflict, unreadable document, ...
                 raise background_job.JobFailed(str(exc)) from exc
-            job.result(job.level, f"{job.message} ({stats['buildings']} from the service, {stats['pages']} page(s))")
 
         return background_job.Job(f"Loading {src.label if src else 'CityJSON'}", steps, name="cityjson_url")
 

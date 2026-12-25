@@ -119,13 +119,13 @@ def main():
             failed = str(e)
         finally:
             writer.export_steps = real_writer
-        check("export that raises: the error is said", "disk full" in failed, failed)
+        check("export that raises: the error is said", "unexpected error. Details: Text Editor > export_error" in failed, failed)
         check("export that raises: all put back", restored() and len(calls) > 4, str(calls[-4:]))
 
         calls.clear()
         bpy.ops.cgml.repair_all()
         texts = [c[1] for c in calls if c[0] == "text"]
-        check("Repair All: names the building it is at", "City Modeler: Repairing 3 buildings: 3 of 3 buildings..." in texts, str(texts))
+        check("Repair All: names the building it is at", "City Modeler: Repairing buildings: 1 of 3 checked · 1 repaired..." in texts, str(texts))
         check("Repair All: all put back", restored(), str(calls[-4:]))
     finally:
         busy.bpy = bj.bpy = real

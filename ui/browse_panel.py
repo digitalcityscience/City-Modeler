@@ -101,6 +101,8 @@ def draw_show_unshow(layout, context, s) -> None:
     row = box.row(align=True)
     row.scale_y = 1.3
     row.enabled = s.complete and to_show > 0
+    if to_show and not s.complete:
+        box.label(text="Load is available once the file is read", icon='TIME')
     colors.add(row, "cgml3.browse_load", text=f"Load {to_show} Picked  S", icon='IMPORT').mode = 'HIGHEST'
     sub = row.row(align=True)
     sub.scale_x = 0.8

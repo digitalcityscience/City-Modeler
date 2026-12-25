@@ -86,10 +86,10 @@ def detect_version_from_file(path: str) -> Tuple[str, str]:
     try:
         version = version_from_file(path)
     except OSError as e:
-        return 'unknown', f"{note_prefix}Datei nicht lesbar: {e}"
+        return 'unknown', f"{note_prefix}the file cannot be read: {e.strerror}"
 
     if version == 'unknown':
-        return 'unknown', f"{note_prefix}CityGML-Version konnte nicht erkannt werden"
+        return 'unknown', f"{note_prefix}no CityGML version found"
     return version, f"{note_prefix}CityGML {version} erkannt"
 
 
@@ -120,7 +120,7 @@ def validate_citygml_auto(
     version, version_msg = detect_version_from_file(path)
     
     if version == 'unknown':
-        return False, f"Version-Erkennung fehlgeschlagen: {version_msg}"
+        return False, f"{version_msg}"
     
     # Version-spezifische Validierung
     if version == '3.0':
@@ -165,7 +165,7 @@ def well_formed_citygml_auto(path: str) -> Tuple[bool, str]:
     version, version_msg = detect_version_from_file(path)
     
     if version == 'unknown':
-        return False, f"Version-Erkennung fehlgeschlagen: {version_msg}"
+        return False, f"{version_msg}"
     
     # Version-spezifischer Check
     if version == '3.0':

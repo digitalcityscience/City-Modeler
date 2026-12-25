@@ -8,7 +8,6 @@ and build the one-line report.
 
 from __future__ import annotations
 
-import traceback
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -17,7 +16,7 @@ import bpy
 from ..shared.import_origin import FAR_FROM_ORIGIN_M, is_far_from_origin
 from ..shared.import_summary import ImportSummary, count_root_features, format_summary
 from ..shared.view_landing import land_on_objects
-from .background_job import JobFailed
+from .background_job import JobFailed, unexpected
 
 
 def _root_collection(scene, new_objects):
@@ -104,25 +103,24 @@ def finish_import(context, build, *, frame: bool = True, warnings=(), not_loaded
 
 
 def report_import_error(operator, exc: BaseException, log_prefix: str = "citygml_import_error") -> None:
-    """One-line ERROR report; the traceback goes to a Text block."""
-    from ..shared.export_helpers import log_text_to_blender
+    """One-line ERROR report; the traceback of an unexpected error goes to a Text block."""
     from ..shared.georef import CrsMismatch
+    from ..shared.load_limits import ImportNotSupported, ImportTooLarge
 
     if isinstance(exc, CrsMismatch):  # a user decision, not a bug: no traceback
         operator.report({'ERROR'}, str(exc))
         return
-    tb = traceback.format_exc()
-    print(tb)
-    try:
-        log_text_to_blender(log_prefix, tb)
-    except Exception:
-        pass
+    refused = isinstance(exc, (ImportNotSupported, ImportTooLarge))
+    if isinstance(exc, SyntaxError):   # lxml's XMLSyntaxError
+        why = f"the file is damaged or incomplete (line {exc.lineno})"
+    else:
+        why = str(exc) if refused else unexpected(log_prefix, exc)
     try:
         # The importers open a progress bar that an exception leaves running.
         bpy.context.window_manager.progress_end()
     except Exception:
         pass
-    operator.report({'ERROR'}, f"Import failed: {exc} (traceback in Text '{log_prefix}_*')")
+    operator.report({'ERROR'}, f"Import failed: {why}")
 
 
 @contextmanager

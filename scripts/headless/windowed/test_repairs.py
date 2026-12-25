@@ -145,7 +145,7 @@ def repair_all():
     NOTES.clear()
     jobs = []
     press("cgml.repair_all")
-    while bj.running() is not None and not (bj.running().progress.text == "buildings" and bj.running().changed
+    while bj.running() is not None and not (bj.running().progress.text.startswith("checked") and bj.running().changed
                                             and bj.running().progress.done >= 25):
         yield 0.02
     yield from key('ESC')
@@ -153,7 +153,7 @@ def repair_all():
     now = shapes()
     new = [g for g in before if now.get(g) != before[g]]
     check("Esc: stopped with finished buildings, said how many", 0 < len(new) < 20 and len(NOTES) == 1
-          and "of 300 are finished and stay" in NOTES[0][1], (len(new), NOTES))
+          and "of 300 buildings checked" in NOTES[0][1], (len(new), NOTES))
     check("... each of them is repaired to the end", all(now[g] == repaired[g] for g in new))
     undo()
     yield 0.2

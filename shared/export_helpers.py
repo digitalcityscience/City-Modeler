@@ -11,12 +11,13 @@ import bpy
 from . import object_helpers
 
 
-def log_text_to_blender(name_prefix: str, content: str):
-    """Write log content to a Blender text block."""
+def log_text_to_blender(name_prefix: str, content: str) -> str:
+    """Write log content to a Blender text block; its name."""
     name = f"{name_prefix}_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
     tb = bpy.data.texts.get(name) or bpy.data.texts.new(name)
     tb.clear()
     tb.write(content[:2_000_000])
+    return tb.name
 
 
 def feature_name(obj, feat_id: str, use_object_name: bool = False) -> str:

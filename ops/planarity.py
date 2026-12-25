@@ -93,22 +93,22 @@ class CGML_OT_fix_planarity(_Tolerance, background_job.JobOperator, Operator):
             objs, fixed = _scope(bpy.context), 0
             for i, o in enumerate(objs, 1):
                 fixed += bool(non_planar_faces(o, tolerance))
-                yield background_job.progress(i, len(objs), "surfaces")
+                yield background_job.progress(i, len(objs), "surfaces checked")
             job.undo = bool(fixed)
             level, text = 'INFO', "Nothing to fix: all polygons planar"
             if fixed:
                 # all at once: a corner moves with the same corner of its neighbours, also in the next building
-                yield background_job.last_step("flattening")
+                yield background_job.last_step("flattening surfaces")
                 left = flatten(objs, tolerance)
-                level, text = ('WARNING' if left else 'INFO'), f"Flattened {fixed} object(s); " + (
-                    f"{left} polygon(s) still off-plane (shared vertices) - check them by hand" if left
+                level, text = ('WARNING' if left else 'INFO'), f"Flattened {fixed} surface{'s' * (fixed != 1)} · " + (
+                    f"{left} polygon{'s' * (left != 1)} still not planar: check by hand" if left
                     else "all polygons planar")
             if fixed and checked:
                 job.then = check_after(job, checked, version, level, text)
             else:
                 background_job.edit_mode_again(job.back)
                 job.result(level, text)
-        return background_job.Job("Repairing geometry", steps, object_mode=True)
+        return background_job.Job("Fixing planarity", steps, object_mode=True)
 
 
 classes = (CGML_OT_check_planarity, CGML_OT_fix_planarity)

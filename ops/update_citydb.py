@@ -159,8 +159,8 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
     expected = [int(i) for i in expected_ids]
     reload_mode = load_mode(root)
 
-    job = background_job.Job(f"{'Dry run of' if dry_run else 'Updating'} {objectid}", lambda job: steps(job),
-                             name=UPDATE_JOB, undo=not dry_run, object_mode=True)
+    job = background_job.Job(f"{'Previewing update of' if dry_run else 'Updating'} {objectid}", lambda job: steps(job),
+                             name=UPDATE_JOB, undo=not dry_run, object_mode=True, on_panel=True)
     path = os.path.join(job.temp_dir(), "update.gml")
     run = "dry run" if dry_run else update.TOOL_MODES[mode]
     print(f"[CityDB Update] {objectid} (id {old_fid}): {run} with --import-mode={update.TOOL_MODES[mode]}")
@@ -169,8 +169,8 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
                    user=target.server.user, password=password, db_schema=target.schema,
                    sslmode=target.server.sslmode)
 
-    def on_output(line):
-        job.set_progress(0, 0, f"citydb-tool: {line[-60:]}")
+    def on_output(_line):
+        """Reading the output line by line is what makes it cancellable; the lines go to the log only."""
 
     def ask():
         """The preview; it writes nothing and may be cancelled."""
@@ -178,7 +178,7 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         _info, used = client.verify_target(target, password)
         with client.connect(target.server, target.database, used) as conn:
             active = catalog.active_versions(conn, target.schema, objectid)
-        job.set_progress(0, 0, "citydb-tool: preview")
+        job.set_progress(0, 0, "checking what would change")
         tool = CityDBTool(prefs)
         ok, log = tool.import_citygml_to_db(path, **conn_kw, **update.import_options(mode, preview=True),
                                             on_output=on_output, cancelled=job.cancelled)
@@ -209,12 +209,12 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
             try:
                 if result["ok"] and not dry_run and not result["problem"]:
                     # not cancelled half way: citydb-tool writes one transaction
-                    yield background_job.last_step(f"citydb-tool: {update.TOOL_MODES[mode]}")
+                    yield background_job.last_step("saving to the database")
                     yield background_job.in_thread(write, result)
             finally:
                 if result["log"]:
                     from ..shared.export_helpers import log_text_to_blender
-                    log_text_to_blender("citydb_update", result["log"])
+                    result["log_name"] = log_text_to_blender("citydb_update", result["log"])
             show(job, result, export_gml.xsd_warning(rec))
             session.last_update["seconds"] = time.perf_counter() - t_start
 
@@ -226,9 +226,11 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         session.last_update.update(active=[r.id for r in active], duplicates=preview.duplicates,
                                    counts=dict(preview.counts))
         if not result["ok"]:
-            raise background_job.JobFailed("citydb import citygml failed (see text log citydb_update)")
+            raise background_job.JobFailed(("Checking the update failed; nothing written. " if "after" not in result
+                                            else "Writing to the database failed. ")
+                                           + f"Details: Text Editor > {result.get('log_name', 'none')}")
         if dry_run:
-            session.message = "; ".join(filter(None, (dry_run_message(mode, objectid, active, preview), note)))
+            session.message = " · ".join(filter(None, (dry_run_message(mode, objectid, active, preview), note)))
             job.result('WARNING' if note else 'INFO', session.message)
             return
         if result["problem"]:
@@ -248,16 +250,15 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         bc.replace_rows(session, [r.id for r in active], after)
         session.update_plan = {}
         session.last_update.update(new_id=new.id, written=True)
-        verb = "terminated" if mode == 'TERMINATE' else "deleted"
-        session.message = (f"Updated {objectid}: id {', '.join(str(r.id) for r in active)} {verb}, "
-                           f"new id {new.id}" + (f"; {note}" if note else ""))
+        kept = "is kept as history" if mode == 'TERMINATE' else "was deleted"
+        session.message = f"Updated {objectid}. The old version {kept}." + (f" · {note}" if note else "")
         job.result('WARNING' if note else 'INFO', session.message)
         if reload:
             bc.set_selection_fids(session, [new.id])
             try:
                 job.then = bc.load_job(bpy.context, session, [new.id], reload_mode)
             except Exception as exc:  # it is written all the same
-                session.message += f"; not loaded again: {bc._error_text(exc)}"
+                session.message += f" · not loaded again: {bc._error_text(exc)}"
                 job.result('WARNING', session.message)
 
     return job
@@ -283,15 +284,14 @@ def recorded(job, session, **facts):
 
 def dry_run_message(mode: str, objectid: str, active: Sequence[CatalogRow], preview: update.ImportReport) -> str:
     if not active:
-        return f"Dry run: {objectid} has no active row in the database; nothing would be replaced"
+        return f"Preview: {objectid} is not in the database any more. Nothing written."
     if mode == 'SKIP':
         if preview.skipped_file:
-            return f"Dry run (skip): {objectid} exists, skip would write nothing"
-        return f"Dry run (skip): would insert {preview.counts_text()}"
-    text = (f"Dry run ({update.TOOL_MODES[mode]}): would replace {preview.duplicates} row(s) of {objectid} "
-            f"({catalog.versions_label(active)}) with {preview.counts_text()} · nothing written")
+            return f"Preview: {objectid} exists already, nothing would be written."
+        return f"Preview: would add {objectid}. Nothing written."
+    text = f"Preview: would replace {objectid}. Nothing written."
     if len(active) > 1:
-        text += f" · WARNING: all {len(active)} versions would be replaced"
+        text += f" All {len(active)} versions in the database would be replaced."
     return text
 
 
@@ -311,8 +311,8 @@ class CGML3_OT_db_update_feature(background_job.JobOperator, bpy.types.Operator)
     bl_options = {'REGISTER'}
 
     mode: EnumProperty(name="Mode", items=_MODE_ITEMS, default='TERMINATE')
-    dry_run: BoolProperty(name="Dry run", default=True, options={'SKIP_SAVE'},
-                          description="Only run citydb-tool --preview: show what would change, write nothing")
+    dry_run: BoolProperty(name="Preview", default=True, options={'SKIP_SAVE'},
+                          description="Only show what would change, write nothing")
     confirmed: BoolProperty(name="Confirm", default=False, options={'SKIP_SAVE'},
                             description="Required for terminate and delete")
     expected_ids: StringProperty(name="Rows", default="", options={'SKIP_SAVE'},
@@ -322,6 +322,9 @@ class CGML3_OT_db_update_feature(background_job.JobOperator, bpy.types.Operator)
 
     @classmethod
     def poll(cls, context):
+        if background_job.refusal():
+            cls.poll_message_set(background_job.refusal())
+            return False
         _root, ok, reason = status(context)
         if not ok:
             cls.poll_message_set(reason)
@@ -330,7 +333,7 @@ class CGML3_OT_db_update_feature(background_job.JobOperator, bpy.types.Operator)
     @classmethod
     def description(cls, context, props):
         if props.dry_run:
-            return "Dry run: export the selected feature and let citydb-tool preview the import (writes nothing)"
+            return "Show what writing the selected feature back would change in the database (writes nothing)"
         return dict((k, d) for k, _n, d in _MODE_ITEMS).get(props.mode, "")
 
     def _needs_confirmation(self) -> bool:
@@ -356,8 +359,8 @@ class CGML3_OT_db_update_feature(background_job.JobOperator, bpy.types.Operator)
         for i, line in enumerate(getattr(self, "_lines", ()) or ()):
             layout.label(text=line, icon='ERROR' if i == 0 else 'BLANK1')
         n = len([t for t in self.expected_ids.split(",") if t.strip()])
-        verb = "terminate" if self.mode == 'TERMINATE' else "delete"
-        layout.prop(self, "confirmed", text=f"Yes, {verb} {n} row(s)")
+        verb = "replace" if self.mode == 'TERMINATE' else "delete"
+        layout.prop(self, "confirmed", text=f"Yes, {verb} {n} version{'s' if n != 1 else ''}")
         layout.prop(self, "reload", text="Load the written feature again")
 
     def build_job(self, context):

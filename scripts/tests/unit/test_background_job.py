@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -18,20 +19,35 @@ SOURCE = Path(__file__).resolve().parents[3] / "common" / "background_job.py"
 @pytest.fixture
 def bj(monkeypatch):
     bpy = ModuleType("bpy")
-    scene = SimpleNamespace(session_uid=7)
+    scene = SimpleNamespace(session_uid=7, objects=[], view_layers=["layer"])
     pushed = []
     bpy.pushed = pushed
     bpy.types = SimpleNamespace(Operator=object)
     bpy.app = SimpleNamespace(background=True, handlers=SimpleNamespace(persistent=lambda f: f))
-    bpy.context = SimpleNamespace(scene=scene, mode='OBJECT')
+    bpy.context = SimpleNamespace(scene=scene, mode='OBJECT', view_layer=SimpleNamespace(update=lambda: None),
+                                  temp_override=lambda **kw: shown(bpy.context, **kw))
     bpy.data = SimpleNamespace(scenes=[scene])
     bpy.ops = SimpleNamespace(ed=SimpleNamespace(undo_push=lambda message: pushed.append(message)))
     monkeypatch.setitem(sys.modules, "bpy", bpy)
-    spec = importlib.util.spec_from_file_location("background_job_under_test", SOURCE)
+    helpers = ModuleType("cm.shared.export_helpers")
+    helpers.log_text_to_blender = lambda prefix, text: bpy.logs.append(text) or f"{prefix}_1.log"
+    bpy.logs = []
+    for name in ("cm", "cm.common", "cm.shared"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        sys.modules[name].__path__ = []
+    monkeypatch.setitem(sys.modules, helpers.__name__, helpers)
+    spec = importlib.util.spec_from_file_location("cm.common.background_job", SOURCE)
     mod = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, mod)
     spec.loader.exec_module(mod)
     return mod
+
+
+@contextmanager
+def shown(context, scene, view_layer):
+    before, context.scene = context.scene, scene
+    yield
+    context.scene = before
 
 
 def drive(job, limit=10.0):
@@ -130,8 +146,9 @@ def test_an_error_in_a_step(bj, capsys):
         raise ValueError("bad ring.")
     job = bj.Job("Opening S.gml", steps)
     drive(job)
-    assert job.state == "failed" and job.message == "Opening S.gml failed: bad ring. Nothing was changed."
-    assert "Traceback" in capsys.readouterr().err
+    assert job.state == "failed" and job.message == ("Opening S.gml failed: unexpected error. Details: Text Editor > "
+                                                       "city_modeler_error_1.log. Nothing was changed.")
+    assert "Traceback" in capsys.readouterr().err and "bad ring" in sys.modules["bpy"].logs[0]
     with pytest.raises(ValueError):
         bj.run(bj.Job("Opening S.gml", steps))
     assert bj.running() is None                     # the next one can run
@@ -187,7 +204,7 @@ def test_free_wait_words(bj):
     job = bj._current = bj.Job("Checking geometry", steps)
     job.tick(0.0)
     assert job.free
-    assert bj.status_text() == "Checking geometry: validating the file · you can keep working · Esc cancels"
+    assert bj.status_text() == "Checking geometry: validating the file · you can work · Esc cancels"
     go.set()
     drive(job)
     assert not job.free
@@ -265,7 +282,9 @@ def test_one_job_at_a_time(bj):
     bj.run(bj.Job("Outer", steps))
     assert seen == ["inner"] and bj.running() is None
     bj._current = bj.Job("Opening S.gml", steps)
-    assert bj.refusal() == "Opening S.gml is still running: wait for it or press Esc"
+    assert bj.refusal() == "Opening S.gml is running: wait for it or press Esc"
+    bj._current.last = True
+    assert bj.refusal() == "Opening S.gml is finishing and cannot be cancelled. Please wait."
     with pytest.raises(bj.JobBusy):
         bj.run(bj.Job("Second", inner))
 
@@ -290,16 +309,59 @@ def test_queue_order_and_the_job_that_follows(bj):
     assert bj.run(a).title == "b" and order == ["a", "b"]
 
 
-def test_scene_gone_or_switched(bj):
-    bpy = sys.modules["bpy"]
-    job = bj.Job("Loading", counting(bj, []))
-    assert job.scene() is bpy.context.scene
-    bpy.context.scene = SimpleNamespace(session_uid=8)
-    with pytest.raises(bj.JobFailed, match="switch back"):
+def test_scene_switched_or_removed(bj):
+    bpy, seen = sys.modules["bpy"], []
+
+    def steps(job):
+        seen.append(bpy.context.scene)
+        yield bj.progress(1, 2)
+        seen.append(bpy.context.scene)
+        assert job.scene() is seen[0]
+        yield bj.progress(2, 2)
         job.scene()
+    job, mine, other = bj.Job("Loading", steps), bpy.context.scene, SimpleNamespace(session_uid=8)
+    job.tick(0.0)
+    bpy.context.scene = other
+    job.tick(0.0)
+    assert seen == [mine, mine] and bpy.context.scene is other     # it works on in its own scene
     bpy.data.scenes.clear()
-    with pytest.raises(bj.JobFailed, match="gone"):
-        job.scene()
+    drive(job)
+    assert job.message == "Loading failed: the scene was removed. Open the file again. Nothing was changed."
+
+
+def test_an_edit_in_a_free_wait_is_seen(bj):
+    bpy = sys.modules["bpy"]
+    update = lambda **flags: SimpleNamespace(updates=[SimpleNamespace(  # noqa: E731
+        **{"is_updated_geometry": False, "is_updated_transform": False, **flags})])
+    edits = {"nothing": lambda: None, "selected": lambda: bj._on_depsgraph(None, update()),
+             "moved": lambda: bj._on_depsgraph(None, update(is_updated_transform=True)), "undone": bj._on_undone,
+             "added": lambda: bpy.context.scene.objects.append(SimpleNamespace(session_uid=1, get=lambda key: None))}
+    for name, edit in edits.items():
+        go, seen = threading.Event(), []
+
+        def steps(job):
+            yield bj.in_thread(go.wait, 5, free=True)
+            seen.append(job.scene_changed())
+        job = bj._current = bj.Job("Checking", steps)
+        job.tick(0.0)
+        edit()
+        go.set()
+        drive(job)
+        assert seen == [name not in ("nothing", "selected")], name
+
+
+def test_cleanup_runs_at_every_end(bj):
+    ended = []
+    for end in ("done", "cancelled", "never started"):
+        job = bj.Job("Checking", counting(bj, []), cleanup=lambda end=end: ended.append(end))
+        if end == "never started":
+            job.finish("cancelled", push=False)
+            continue
+        job.tick(0.0)
+        if end == "cancelled":
+            job.cancel()
+        drive(job)
+    assert ended == ["done", "cancelled", "never started"]
 
 
 def test_events_that_only_look(bj):
@@ -312,6 +374,9 @@ def test_events_that_only_look(bj):
     job = bj._current = bj.Job("Opening", counting(bj, []))
     assert all(bj._filter(x) == {'PASS_THROUGH'} for x in looks)
     assert all(bj._filter(x) == {'RUNNING_MODAL'} for x in changes)
+    assert bj.status_text() == "Opening is running: wait for it or press Esc"
+    bj.running().nudge_until = 0.0
+    assert bj._filter(e('LEFT_SHIFT')) == {'RUNNING_MODAL'} and bj.status_text() == "Opening · Esc cancels"
     job.free = True
     assert all(bj._filter(x) == {'PASS_THROUGH'} for x in changes)
     assert bj._filter(e('ESC')) == {'RUNNING_MODAL'} and job.cancelled()

@@ -128,11 +128,11 @@ def main():
     DB[a] = [7]
     job, s = commit()
     check("conflict: nothing written", job.state == "failed" and not CALLS and list(s.last_update["conflicts"]) == [a]
-          and "1 conflict" in job.message, job.message)
+          and "1 of the buildings changed in the database too" in job.message, job.message)
     DB[a] = mine
     job, s = commit(**{"delete fails": True})
-    check("the delete fails after the write: both are said", CALLS == ["import", "delete"] and "1 updated, 0 removed" in job.message
-          and "citydb delete failed" in job.message and kinds() == {a: "synced", b: "deleted"}, f"{job.message} {kinds()}")
+    check("the delete fails after the write: both are said", CALLS == ["import", "delete"] and job.message.startswith("Only partly saved to the database: Removing")
+          and kinds() == {a: "synced", b: "deleted"}, f"{job.message} {kinds()}")
     job, s = commit()
     check("the rest", kinds() == {a: "synced"} and b not in DB and "1 removed" in job.message, job.message)
 
@@ -146,12 +146,12 @@ def main():
     bc._apply_origin(bpy.context, s, (0.0, 0.0, 0.0), "EPSG:25832")
     bpy.context.view_layer.objects.active = root(a)
     res = bpy.ops.cgml3.db_update_feature(dry_run=True)
-    check("dry run writes nothing", res == {'FINISHED'} and not CALLS and "would replace 1 row" in s.message, s.message)
+    check("dry run writes nothing", res == {'FINISHED'} and not CALLS and "Nothing written" in s.message, s.message)
     check("other rows than confirmed: refused", refused(bpy.ops.cgml3.db_update_feature, "", dry_run=False, confirmed=True,
                                                        expected_ids="5") and not CALLS, s.message)
     res = bpy.ops.cgml3.db_update_feature(dry_run=False, confirmed=True, expected_ids=str(old))
     r = root(a)
-    check("XSD off: not checked", "validation" not in s.message, s.message)
+    check("XSD off: not checked", "format warning" not in s.message, s.message)
     check("update writes, and the building is loaded again", res == {'FINISHED'} and CALLS == ["import"] and DB[a] != [old]
           and int(r[bc.DB_FEATURE_ID_PROP]) == DB[a][0] and kinds() == {a: "synced"}, f"{s.message} {kinds()}")
 
@@ -162,10 +162,10 @@ def main():
     root(a)["bldg:storeysAboveGround"] = 5
     bpy.context.view_layer.objects.active = root(a)
     bpy.ops.cgml3.db_update_feature(dry_run=True)
-    check("dry run with the XSD option warns", s.message.endswith("validation FAILED - not what the schema says"), s.message)
+    check("dry run with the XSD option warns", " · format warning (see Text Editor > " in s.message, s.message)
     job, s = commit()
     check("commit with the XSD option: written, with the warning", job.state == "done" and job.level == 'WARNING'
-          and "1 updated" in job.message and "validation FAILED - not what the schema says" in job.message, job.message)
+          and "1 updated" in job.message and " · format warning (see Text Editor > " in job.message, job.message)
     addon._validate_citygml = real
     sc.xsd_validate = False
     HOOK.clear()
@@ -180,7 +180,7 @@ def main():
           f"{res} {CALLS}")
     HOOK["delete fails"] = True
     CALLS.clear()
-    check("... no import after a failed delete", refused(bpy.ops.cgml3.export_to_db, "Pre-delete failed",
+    check("... no import after a failed delete", refused(bpy.ops.cgml3.export_to_db, "nothing uploaded",
           pre_delete_existing_features=True, import_mode='import_all') and CALLS == ["delete"], str(CALLS))
     bpy.data.batch_remove(list(bpy.data.objects))
     res = bpy.ops.cgml3.import_from_db()

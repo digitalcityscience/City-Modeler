@@ -674,7 +674,7 @@ def _export(path, version, scope, gml_ids, xsd, format, seq, precision, textures
         rec = export_gml.run_now(f"Exporting {os.path.basename(path)}",
                                  lambda job: export_gml.file_steps(job, path, opt))
     except Exception as e:  # noqa: BLE001 - the reason is the answer
-        raise CommandError("EXPORT_FAILED", f"CityGML Export cancelled: {e}") from e
+        raise CommandError("EXPORT_FAILED", f"CityGML Export failed: {e}") from e
     return result(True, message=export_scope.summary(rec) + f"; XSD {rec.get('xsd')}; geometry not checked",
                   warnings=_export_warnings(rec), export=rec)
 
@@ -857,6 +857,21 @@ def reusing_exports(files=None):
             drop_files(written)
 
 
+STALE = "The scene changed while checking. These results are for the earlier state: run Check Geometry again."
+
+
+def outdated(job, checks, cd=None) -> bool:
+    """The scene changed since the job wrote the file: then what is no longer in it leaves the results, and the stored
+    check says ``stale``."""
+    if not job.scene_changed():
+        return False
+    here = _objects_by_id(job.scene())
+    for found in (checks, (cd or {}).get("buildings") or {}):
+        for gid in [g for g in found if g not in here]:
+            del found[gid]
+    return True
+
+
 def _stored_paths() -> set:
     """The files the stored checks of this .blend name: a finding is looked up in them."""
     import json
@@ -905,7 +920,7 @@ def _written_steps(job, gml_ids, version, only=True, xsd=True, back=None):
         for i, g in enumerate(ids, 1):
             if g in roots:
                 now[g] = fingerprint(roots[g], kids=kids)
-            yield background_job.progress(i, len(ids), "buildings compared")
+            yield background_job.progress(i, len(ids), "buildings read")
         for f in reversed(_written_files):
             if f["version"] == version and (ids == set(f["prints"]) if only else ids <= set(f["prints"])) \
                     and all(now.get(g) == f["prints"][g] for g in ids):
@@ -936,7 +951,7 @@ def _written_steps(job, gml_ids, version, only=True, xsd=True, back=None):
         shutil.rmtree(os.path.dirname(path), ignore_errors=True)
         if not isinstance(e, Exception) or isinstance(e, background_job.JobCancelled):
             raise
-        raise CommandError("EXPORT_FAILED", f"CityGML Export cancelled: {e}") from e
+        raise CommandError("EXPORT_FAILED", f"the buildings could not be written to the file to check: {e}") from e
     f = {"path": path, "res": {"export": rec, "warnings": _export_warnings(rec)}, "version": version, "prints": now}
     if now:
         _written_files.append(f)
@@ -984,7 +999,7 @@ def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLAN
                             "add-on's own checks ran")
         else:
             try:
-                job.set_progress(0, 0, f"CityDoctor (Java, at most {CITYDOCTOR_WAIT_S} s)")
+                job.set_progress(0, 0, f"running CityDoctor (up to {CITYDOCTOR_WAIT_S} s)")
                 cd = yield background_job.in_thread(lambda: cdr.parse_report(
                     cdr.run(validator, path, timeout=CITYDOCTOR_WAIT_S, cancelled=job.cancelled)), free=True)
             except background_job.JobCancelled:
@@ -995,16 +1010,17 @@ def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLAN
         checks = {k: v for k, v in checks.items() if k in keep}
         if cd:
             cd["buildings"] = {k: v for k, v in cd.get("buildings", {}).items() if k in keep}
+    stale = outdated(job, checks, cd)
     buildings = merge_validation(checks, cd)
     from . import finding_catalog
     found = set(geometry_checks.summary(checks)) | set((cd or {}).get("global") or {})
     out = {"path": path, "xsd": res["export"].get("xsd"), "buildings": buildings,
            "summary": geometry_checks.summary(checks), "citydoctor": cd["global"] if cd else None,
-           "advice": finding_catalog.advice(sorted(found)), "time": _now()}
+           "advice": finding_catalog.advice(sorted(found)), "time": _now(), "stale": stale}
     store_check(job.scene(), out)
     bad = sum(1 for b in buildings.values() if b["checks"] or b["citydoctor"])
     return result(True, message=f"{len(buildings)} building(s) checked, {bad} with findings; XSD {out['xsd']}",
-                  warnings=warnings + res["warnings"], **out)
+                  warnings=[STALE] * stale + warnings + res["warnings"], **out)
 
 
 # =========================================================================== repair (A6, B61)

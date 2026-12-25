@@ -24,7 +24,6 @@
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 import time
@@ -72,7 +71,6 @@ LOAD_JOB = "citydb-load"
 FIND_JOB = "citydb-find"
 EXPORT_TIMEOUT_S = 600
 
-_PROGRESS_LINE = re.compile(r"(\d[\d,]*) features? (?:processed|exported)", re.IGNORECASE)
 
 
 # --------------------------------------------------------------------------- preferences
@@ -294,14 +292,14 @@ def query_job(context, *, local_extent=None, crs_extent=None, classname: str = "
                 extent = to_crs(regrounded_extent(rays, local_extent, origin, base_z), origin)
                 stats["base_z_s"] = time.perf_counter() - t
             area = area_km2(extent)
-            job.set_progress(0, 0, f"{area:.2f} km² · counting")
+            job.set_progress(0, 0, "counting buildings")
             t = time.perf_counter()
             count, estimated = catalog.count_in_extent(conn, target.schema, extent, srid, classname=classname)
             stats["count_s"] = time.perf_counter() - t
             job.post(("count", extent, area, count, estimated))
             if job.cancelled():
                 raise background_job.JobCancelled()
-            job.set_progress(0, 0, f"{area:.2f} km² · {'~' if estimated else ''}{count:,} buildings · loading boxes")
+            job.set_progress(0, 0, f"drawing {min(count, limit):,} outlines")
             t = time.perf_counter()
             rows = catalog.query_extent(conn, target.schema, extent, srid, limit=limit,
                                         after_id=after_id, classname=classname)
@@ -366,7 +364,7 @@ def query_job(context, *, local_extent=None, crs_extent=None, classname: str = "
         _redraw_views()
         job.result('WARNING' if result["count"] > result["rows"] and result["more"] else 'INFO', session.message)
 
-    return session, background_job.Job(f"Loading outlines from {session.label}", steps, name=QUERY_JOB)
+    return session, background_job.Job("Loading outlines from the database", steps, name=QUERY_JOB, on_panel=True)
 
 
 @contextmanager
@@ -388,11 +386,11 @@ def _told(session: DBBrowseSession):
 def query_message(result, session: DBBrowseSession) -> str:
     approx = "~" if result["estimated"] else ""
     text = (f"{result['area']:.2f} km² · {approx}{result['count']:,} buildings in view · "
-            f"{result['new']:,} new boxes · preview: {session.preview()}")
+            f"{result['new']:,} new outlines · preview: {session.preview()}")
     if result["more"]:
         text += f" · more than {result['limit']:,}: {catalog.NARROW_MESSAGE} (or Next page)"
     if result["stats"].get("footprint_complete") is False:
-        text += " · footprint query stopped (timeout), boxes shown instead"
+        text += " · Outlines are simplified (the database was too slow)."
     return text
 
 
@@ -405,7 +403,8 @@ def _error_text(error) -> str:
     if isinstance(error, catalog.InvalidId):
         return str(error)
     from ..citydb.credentials import redact
-    return redact(f"3DCityDB query failed: {error}")
+    print(redact(f"[CityDB Browse] {type(error).__name__}: {error}"))
+    return "Database query failed. Check the connection."
 
 
 # --------------------------------------------------------------------------- loaded objects
@@ -478,9 +477,7 @@ def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str =
     def worker(job, out):
         from .citydb_cli import CityDBTool
 
-        def on_output(line):
-            m = _PROGRESS_LINE.search(line)
-            job.set_progress(0, 0, f"citydb-tool: {m.group(0) if m else line[-60:]}")
+        job.set_progress(0, 0, "reading from the database")
 
         # .pyc are written next to the export, then the import loads them
         precompile = start_precompile()
@@ -489,7 +486,7 @@ def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str =
         ok, log = tool.export_db_to_citygml(
             out, host=target.server.host, port=str(target.server.port), db=target.database,
             user=target.server.user, password=password, db_schema=target.schema, sslmode=sslmode,
-            on_output=on_output, cancelled=job.cancelled, **options)
+            on_output=lambda _line: None, cancelled=job.cancelled, **options)   # line by line: cancellable
         export_s = time.perf_counter() - t
         wait_precompile(precompile, job.cancelled)
         if job.cancelled():
@@ -512,8 +509,9 @@ def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str =
                 result = yield background_job.in_thread(worker, job, out, free=True)
                 if not result["ok"]:
                     from ..shared.export_helpers import log_text_to_blender
-                    log_text_to_blender("citydb_export", result["log"])
-                    raise background_job.JobFailed("citydb export citygml failed (see text log)")
+                    log = log_text_to_blender("citydb_export", result["log"])
+                    job.result('ERROR', f"Loading from the database failed. Details: Text Editor > {log}")
+                    raise background_job.JobFailed(job.message)
             except Exception as exc:
                 session.failed |= loading
                 write_proxy_states(session)
@@ -529,7 +527,7 @@ def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str =
             yield from _import_steps(job, ImportRun(session, out, rows, load_ids, missing, skipped, mode, result, t_start))
 
     return background_job.Job(f"Loading {len(load_ids)} building{'s' if len(load_ids) != 1 else ''} from "
-                              f"{session.label}", steps, name=LOAD_JOB)
+                              "the database", steps, name=LOAD_JOB)
 
 
 # CityGML 3.0 reader modules (citydb-tool exports 3.0). Their first import pulls
@@ -724,7 +722,7 @@ class ImportRun:
         }
         print(f"[CityDB Browse] {self.result['members']} feature(s) exported in {self.result['export_s']:.2f} s, "
               f"imported in {build.seconds:.2f} s")
-        session.message = f"DB: {message}"
+        session.message = f"Loaded from database: {message}"
         return level, session.message
 
 
@@ -790,7 +788,7 @@ def find_job(context, text: str, mode: str = 'HIGHEST'):
         set_selection_fids(session, [rows[0].id])
         job.then = load_job(bpy.context, session, [rows[0].id], mode)
 
-    return session, background_job.Job(f"Loading {text} from {session.label}", steps, name=FIND_JOB)
+    return session, background_job.Job(f"Loading {text} from the database", steps, name=FIND_JOB)
 
 
 def add_rows(session: DBBrowseSession, rows: Sequence[CatalogRow]) -> List[int]:

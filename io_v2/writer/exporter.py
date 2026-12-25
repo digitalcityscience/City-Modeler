@@ -1061,7 +1061,7 @@ def export_steps(
         ]
         if cut_objs:
             feat_id = str(building_obj.get("gml_id") or building_obj.name)
-            raise RuntimeError(
+            raise ValueError(  # refused, not a bug
                 f"Building '{feat_id}' was modified by 'Cut Openings for Display' "
                 f"({len(cut_objs)} object(s)) - its wall holes were re-tessellated for "
                 "viewing and can no longer be exported. Re-import the source CityGML to export."
@@ -1086,7 +1086,7 @@ def export_steps(
                 f"'{pair.wall.name}') - off by {pair.distance:.3f} m "
                 f"(tolerance {RING_OPENING_SYNC_TOLERANCE_M:.3f} m)."
             )
-        raise RuntimeError(
+        raise ValueError(  # refused, not a bug
             f"Building '{feat_id}' has {len(desyncs)} Window/wall-opening mismatch(es). "
             "Export halted - a Window no longer matches the hole cut for it in its "
             "wall. Use 'Fit Opening to Wall Hole' or 'Fit Wall Hole to Opening' (Check > Repairs) "

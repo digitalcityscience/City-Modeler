@@ -141,33 +141,33 @@ def plan_problem(mode: str, expected_ids: Sequence[int], active: Sequence[Catalo
     """
     active_ids = sorted(r.id for r in active)
     if not active_ids:
-        return "The feature is no longer active in the database (terminated or deleted by someone else)"
+        return "The feature is no longer active in the database (removed by someone else)"
     if mode in CONFIRM_MODES:
         if not expected_ids:
             return "No confirmed rows: open the confirmation dialog (Update / Replace)"
         if sorted(set(int(i) for i in expected_ids)) != active_ids:
-            return (f"The database changed: active rows are {versions_label(active)}, "
+            return (f"The database changed: it now holds {versions_label(active)}, "
                     f"you confirmed id {', '.join(str(i) for i in sorted(set(expected_ids)))}. "
-                    "Run the dry run again")
+                    "Preview the update again")
         if report.duplicates != len(active_ids):
-            return (f"citydb-tool would replace {report.duplicates} row(s), the catalog has "
-                    f"{len(active_ids)}; nothing was written")
+            return (f"The database would replace {report.duplicates} version{'s' if report.duplicates != 1 else ''} "
+                    f"but holds {len(active_ids)}. Nothing written")
     if report.problems:
-        return "citydb-tool preview reported: " + report.problems[0]
+        return "The database reports: " + report.problems[0]
     return None
 
 
 def confirm_lines(mode: str, objectid: str, active: Sequence[CatalogRow], where: str) -> List[str]:
     """Text of the confirmation dialog (no password: ``where`` is user@host:port/db/schema)."""
-    verb = "terminate (keep as history)" if mode == "TERMINATE" else "permanently delete"
+    verb = "replace (and keep as history)" if mode == "TERMINATE" else "permanently delete"
     ids = ", ".join(f"id {r.id}" for r in sorted(active, key=lambda r: r.id)) or "?"
     lines = [f"This will replace feature {objectid} ({ids}) in {where}."]
     if len(active) > 1:
-        lines.append(f"{len(active)} active rows share this objectid: {versions_label(active)}.")
-        lines.append(f"citydb-tool will {verb} ALL of them; only the exported version stays active.")
+        lines.append(f"{len(active)} current versions share this objectid: {versions_label(active)}.")
+        lines.append(f"This will {verb} ALL of them; only the exported version stays active.")
     else:
-        lines.append(f"The current row will be {'terminated' if mode == 'TERMINATE' else 'deleted'}; "
-                     "the exported model becomes a new row.")
+        lines.append(f"The current version will be {'kept as history' if mode == 'TERMINATE' else 'deleted'}; "
+                     "the exported model becomes the new one.")
     return lines
 
 

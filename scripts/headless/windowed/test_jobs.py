@@ -139,7 +139,7 @@ def basics():
           bj.status_text())
     with view():
         check("a second start is refused politely", not bpy.ops.test.build.poll()
-              and bj.refusal() == "Building 60 is still running: wait for it or press Esc", bj.refusal())
+              and bj.refusal() == "Building 60 is running: wait for it or press Esc", bj.refusal())
     api = addon("shared.agent_api")
     res = api.validate()
     check("agent API: BUSY", res["error_code"] == "BUSY" and "Building 60" in res["message"], res["message"])
@@ -191,13 +191,15 @@ def cancel_and_errors():
     base()
     press(fail_at=5)
     yield from wait()
-    check("an error in a step", made() == 0 and NOTES == [('ERROR', "Building 60 failed: bad step. Nothing was changed.")],
+    check("an error in a step", made() == 0 and len(NOTES) == 1 and NOTES[0][0] == 'ERROR'
+          and NOTES[0][1].startswith("Building 60 failed: unexpected error. Details: Text Editor > city_modeler_error"),
           NOTES)
     idle("failed step")
     base()
     press(thread="error")
     yield from wait()
-    check("an error in a thread", made() == 0 and NOTES and "division by zero" in NOTES[0][1], NOTES)
+    check("an error in a thread", made() == 0 and NOTES and "unexpected error" in NOTES[0][1]
+          and any("division by zero" in t.as_string() for t in bpy.data.texts), NOTES)
     idle("failed thread")
 
 
@@ -238,7 +240,7 @@ def input_filter():
     base()
     press(n=5, thread="free", wait=1.0)
     yield 0.2
-    check("free wait: the text", bj.status_text() == "Building 5 · you can keep working · Esc cancels", bj.status_text())
+    check("free wait: the text", bj.status_text() == "Building 5 · you can work · Esc cancels", bj.status_text())
     yield from key('F19')
     check("free wait lets input through", len(MARKS) == 1 and bj.running() is not None)
     yield from wait()
