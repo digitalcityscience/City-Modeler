@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime
 from ..citygml import get_surface_color
 from ...shared import georef as gr
+from ...shared.materials_common import plain_surface
 
 _OPENING_TYPES = {"Window", "Door"}
 
@@ -69,16 +70,7 @@ def create_material(category, color, complex_type=None):
     uid = str(uuid.uuid4())
     mat_name = f"{category}_{uid}"
     mat = bpy.data.materials.new(name=mat_name)
-    mat.diffuse_color = color  # B87: Solid shading shows this one, not the BSDF colour (a new roof stayed grey)
-    mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    if bsdf:
-        bsdf.inputs['Base Color'].default_value = color
-        try:
-            bsdf.inputs['Roughness'].default_value = 0.7
-            bsdf.inputs['Specular'].default_value = 0.1
-        except Exception:
-            pass
+    plain_surface(mat, color, roughness=0.7)
     mat["uuid"] = uid
     mat["SurfaceTyp"] = category
     mat["created_at"] = datetime.now().isoformat()

@@ -100,10 +100,13 @@ def dump(scene=None):
 
     def material(m):
         images = [n.image.name if n.image else None for n in m.node_tree.nodes if n.type == 'TEX_IMAGE'] if m.node_tree else []
-        nodes = sorted([n.name, n.type] for n in m.node_tree.nodes) if m.node_tree else []
+        # a plain surface's shared shader (``plain_surface``) and a Principled node of its own count as the same
+        shader = [n for n in m.node_tree.nodes if n.type == 'BSDF_PRINCIPLED' or n.name == "Principled BSDF"] if m.node_tree else []
+        nodes = sorted([n.name, "SHADER" if n in shader else n.type] for n in m.node_tree.nodes) if m.node_tree else []
         return {"name": m.name, "props": _props(m), "users": m.users, "color": list(m.diffuse_color), "images": images,
-                "nodes": nodes, "values": [list(n.inputs[0].default_value) for n in m.node_tree.nodes
-                                           if n.type == 'BSDF_PRINCIPLED'] if m.node_tree else []}
+                "nodes": nodes, "render": m.surface_render_method,
+                "values": [[list(n.inputs["Base Color"].default_value), n.inputs["Roughness"].default_value,
+                            n.inputs["Alpha"].default_value] for n in shader]}
 
     def collection(c):
         return {"name": c.name, "props": _props(c), "users": c.users, "objects": [o.name for o in c.objects],

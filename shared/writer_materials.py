@@ -6,6 +6,7 @@
 from __future__ import annotations
 from typing import Tuple, Optional
 import bpy
+from .materials_common import surface_shader
 
 def extract_base_color_rgba(mat) -> Tuple[float,float,float,float]:
     if not mat:
@@ -47,12 +48,7 @@ def extract_x3d_params_from_material(mat) -> dict:
         base_rgb = (float(base[0]), float(base[1]), float(base[2]))
 
         # Principled BSDF versuchen
-        bsdf = None
-        if mat and hasattr(mat, "node_tree") and mat.node_tree:
-            for n in mat.node_tree.nodes:
-                if n.type == 'BSDF_PRINCIPLED':
-                    bsdf = n
-                    break
+        bsdf = surface_shader(mat)
 
         # Emission
         emissive = (0.0, 0.0, 0.0)

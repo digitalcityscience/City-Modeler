@@ -200,6 +200,65 @@ def extract_vertical_epsg(srs_name: str) -> str:
     return ""
 
 
+PLAIN_GROUP = "City Modeler Plain Surface"
+
+
+def plain_surface(mat, rgba, roughness: float = 0.5, made: Optional[list] = None) -> None:
+    """Give ``mat`` one colour through a Principled shader that all plain materials share. Its 30 input sockets, once
+    per surface, were half of the memory of an open city and of every undo step. The node keeps the name and the input
+    names of a Principled node of its own, so ``nodes["Principled BSDF"].inputs["Base Color"]`` works for both.
+    ``made`` gets the shared node group when this call creates it."""
+    group = bpy.data.node_groups.get(PLAIN_GROUP)
+    if group is None:
+        group = bpy.data.node_groups.new(PLAIN_GROUP, 'ShaderNodeTree')
+        if made is not None:
+            made.append(group)
+        start, bsdf = group.nodes.new("NodeGroupInput"), group.nodes.new("ShaderNodeBsdfPrincipled")
+        end = group.nodes.new("NodeGroupOutput")
+        start.location, end.location = (-200, 0), (300, 0)
+        group.interface.new_socket("BSDF", in_out='OUTPUT', socket_type='NodeSocketShader')
+        group.links.new(bsdf.outputs["BSDF"], end.inputs["BSDF"])
+        for name, kind in (("Base Color", 'NodeSocketColor'), ("Roughness", 'NodeSocketFloat'), ("Alpha", 'NodeSocketFloat')):
+            socket = group.interface.new_socket(name, in_out='INPUT', socket_type=kind)
+            if kind == 'NodeSocketFloat':
+                socket.subtype, socket.min_value, socket.max_value = 'FACTOR', 0.0, 1.0
+            group.links.new(start.outputs[name], bsdf.inputs[name])
+    nodes = mat.node_tree.nodes
+    nodes.clear()
+    node, out = nodes.new("ShaderNodeGroup"), nodes.new("ShaderNodeOutputMaterial")
+    node.node_tree, node.name, node.label, node.location = group, "Principled BSDF", "Surface", (-200, 0)
+    node.inputs["Base Color"].default_value = mat.diffuse_color = rgba
+    node.inputs["Roughness"].default_value = roughness
+    node.inputs["Alpha"].default_value = rgba[3]
+    mat.node_tree.links.new(node.outputs["BSDF"], out.inputs["Surface"])
+
+
+def surface_shader(mat):
+    """The Principled node of ``mat`` or the node of ``plain_surface`` (only its three inputs), else None."""
+    tree = getattr(mat, "node_tree", None)   # an export proxy without a material has none
+    return next((n for n in (tree.nodes if tree else ()) if n.type == 'BSDF_PRINCIPLED'
+                 or n.type == 'GROUP' and n.node_tree and n.node_tree.name.startswith(PLAIN_GROUP)), None)
+
+
+def own_principled(mat):
+    """``surface_shader``, with a plain surface's shared shader replaced by a Principled node of its own."""
+    node = surface_shader(mat)
+    if node is None or node.type == 'BSDF_PRINCIPLED':
+        return node
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    own = nodes.new("ShaderNodeBsdfPrincipled")
+    own.location = node.location
+    for socket in node.inputs:
+        own.inputs[socket.name].default_value = socket.default_value
+        for link in socket.links:
+            links.new(link.from_socket, own.inputs[socket.name])
+    for link in list(node.outputs["BSDF"].links):
+        links.new(own.outputs["BSDF"], link.to_socket)
+    nodes.remove(node)
+    own.name = "Principled BSDF"
+    return own
+
+
 def get_or_create_material_by_name(name: str, 
                                    diffuse_color: Tuple[float, float, float, float] = (0.8, 0.8, 0.8, 1.0),
                                    use_nodes: bool = True) -> bpy.types.Material:

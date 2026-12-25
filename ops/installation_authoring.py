@@ -371,6 +371,7 @@ def _make_installation(context, root, kind, mesh, floor_z=None, wall=None):
     the way the reader stores an imported one: a material per face with its polygon id, the
     faces of one class sharing a surface and MultiSurface id."""
     from ..shared.authoring_core.domain.ids import mint_gml_id, ring_id
+    from ..shared.materials_common import plain_surface
 
     lod = max([2, *top_level_lods(root)])
     surfaces = {}
@@ -382,6 +383,7 @@ def _make_installation(context, root, kind, mesh, floor_z=None, wall=None):
                    and (floor_z is None or poly.center.z > floor_z + 1e-3))
         surface_id, ms_id = surfaces.setdefault((cls, railing), (mint_gml_id(), mint_gml_id()))
         mat = bpy.data.materials.new(f"{kind}_{'Railing' if railing else cls}_{uuid.uuid4().hex[:8]}")
+        plain_surface(mat, tuple(mat.diffuse_color))
         for key in ("SurfaceTyp", "surface_type", "Typ"):
             mat[key] = cls
         if railing:
