@@ -19,14 +19,12 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
-from functools import partial
 
 import bpy
 from mathutils import Vector
 
 from . import geometry_checks as gc
 from ..common.builder_support.scene_build import held_build
-from .materials_common import plain_surface
 from .object_helpers import descendants_of, hierarchy_changed, parent_now
 
 MIN_AREA_M2 = 2e-6        # the exporter refuses polygons of 1e-6 m2 or less (CM-004); a smaller gap stays open and is reported
@@ -264,7 +262,9 @@ def check_offset(root, bldg):
 def add_closure_objects(root, polygons, note="closure of an open shell (shell_closure.py)"):
     """One ``ClosureSurface`` and one ``GroundSurface`` object under ``root`` holding the new polygons.
     Returns the new objects."""
+    from ..modeltyper.citygml import get_surface_color
     from .authoring_core.domain.ids import mint_gml_id
+    from .semantic_appearance import get_palette_entry
     tpl = _template_surface(root)
     if tpl is None or not polygons:
         return []
@@ -290,7 +290,7 @@ def add_closure_objects(root, polygons, note="closure of an open shell (shell_cl
         mats = []
         for k, pts in enumerate(plist):
             pid, rid = mint_gml_id(), mint_gml_id()
-            mat = bpy.data.materials.new(f"{pid}")
+            mat = bpy.data.materials.new(f"{stype}_{pid}")
             mat["SurfaceTyp"] = mat["surface_type"] = mat["Typ"] = stype
             mat["lod"] = str(tpl.get("lod", 3))
             mat["gml_polygon_id"] = pid
@@ -312,7 +312,8 @@ def add_closure_objects(root, polygons, note="closure of an open shell (shell_cl
         obj["cgml_repair_note"] = note
         with held_build() as build:
             build.slots[mesh] = mats
-            build.at_commit += [partial(plain_surface, m, tuple(m.diffuse_color)) for m in mats]
+            imported = get_palette_entry(stype)   # beside imported walls a new one must not show as a patch
+            build.plain.update(dict.fromkeys(mats, imported.color if imported else get_surface_color(stype, version="3.0")))
             for coll in build.collections_of(tpl):
                 build.link(coll, obj)
             parent = parent_now(tpl)

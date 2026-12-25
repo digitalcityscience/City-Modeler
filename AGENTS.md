@@ -44,7 +44,8 @@ error journal), always as `candidate`.
      snapshot stay).
    - Only a person reviews: `review_repair` / `restore_repair_version` need the token of the review dialog
      (Check > Changes to Review, `cgml.review_repair`). Manual mode (`mode="manual"`, the Approve Repair dialog) stays for a
-     person who wants to approve before the run.
+     person who wants to approve before the run: with the dialog's token (Fix on a finding, Approve Repair) the attempt
+     is recorded `HUMAN_APPROVED` by that dialog, it never waits for review, and Ctrl+Z takes it back.
    - Never call `repair`, `_grant_approval` or Repair All yourself on production data, never set a status, never report
      a repair the result does not show. An MCP connection is not an authorization.
 4. Unknown finding: it is recorded `NOT_ATTEMPTED` (or `record_error_incident(code, gml_id, raw=...)`); do not

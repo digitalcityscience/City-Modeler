@@ -456,8 +456,9 @@ class CGML3_PT_RepairReview(Panel):
                 it["building_id"]
             op = row.operator("cgml.review_repair", text="Keep", icon='CHECKMARK')
             op.attempt_id, op.decision = it["attempt_id"], 'ACCEPT'
-            op = row.operator("cgml.review_repair", text="Undo", icon='LOOP_BACK')
-            op.attempt_id, op.decision = it["attempt_id"], 'REJECT'
+            if it.get("before_gml"):
+                op = row.operator("cgml.review_repair", text="Undo", icon='LOOP_BACK')
+                op.attempt_id, op.decision = it["attempt_id"], 'REJECT'
             row.operator("cgml.repair_review_details", text="", icon='INFO').attempt_id = it["attempt_id"]
             title = (fc.repair_entry(it.get("repair")) or {}).get("title") or it.get("repair") or "?"
             box.label(text=f"{title}: {fc.review_effect(it)}")
@@ -503,8 +504,9 @@ class CGML3_PT_RepairReviewHistory(Panel):
             if it["state"] == "NEEDS_HUMAN_REVIEW":
                 op = row.operator("cgml.review_repair", text="", icon='CHECKMARK')
                 op.attempt_id, op.decision = it["attempt_id"], 'ACCEPT'
-                op = row.operator("cgml.review_repair", text="", icon='X')
-                op.attempt_id, op.decision = it["attempt_id"], 'REJECT'
+                if it.get("before_gml"):
+                    op = row.operator("cgml.review_repair", text="", icon='X')
+                    op.attempt_id, op.decision = it["attempt_id"], 'REJECT'
             elif it.get("before_gml") and it["state"] in ("HUMAN_APPROVED", "AUTO_REJECTED"):
                 row.operator("cgml.restore_repair_version", text="", icon='LOOP_BACK').attempt_id = it["attempt_id"]
 

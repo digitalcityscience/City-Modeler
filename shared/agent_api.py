@@ -1799,15 +1799,17 @@ def _worse(before: dict, after: dict) -> dict:
 @_command
 def list_geometry_findings(building_id=None) -> dict:
     """The findings of the last check (``validate`` / Check Geometry), each with its knowledge-base match
-    (``known`` / ``similar`` / ``unknown``), case id (``kb_id``) and the class of its repairs. Changes nothing."""
+    (``known`` / ``similar`` / ``unknown``), case id (``kb_id``) and the class of its repairs. A repair does not renew
+    that check: then ``warnings`` says so. Changes nothing."""
     import json
     from . import finding_catalog as fc
     from . import validation_findings as vf
     raw = bpy.context.scene.get(LAST_VALIDATION_KEY)
     if not raw:
         raise CommandError("NOT_FOUND", "no check yet: run validate([building_id]) or Check Geometry first")
-    rows = []
-    for i, r in enumerate(vf.rows(json.loads(raw))):
+    rows, doc = [], json.loads(raw)
+    stale = doc.get("stale") or doc.get("scene") not in (None, background_job.scene_print(bpy.context.scene))
+    for i, r in enumerate(vf.rows(doc)):
         if building_id and r["building"] != str(building_id):
             continue
         m = fc.match(r["code"])
@@ -1816,7 +1818,8 @@ def list_geometry_findings(building_id=None) -> dict:
                      "rings": len(r["rings"]), "edges": len(r["edges"]), "kb_match": m["match"], "kb_id": m["kb_id"],
                      "kb_code": m["code"], "kb_status": m["status"],
                      "repairs": {rc: fc.repair_class(rc) for rc in reps}})
-    return result(True, message=f"{len(rows)} finding(s)", findings=rows)
+    return result(True, message=f"{len(rows)} finding(s)", findings=rows,
+                  warnings=["The scene changed since this check, for example by a repair: run validate again"] * stale)
 
 
 @_command
@@ -2006,19 +2009,21 @@ def _targeted_repair(building_id, repair_code, approval=None, finding_code=None,
             "finding_code": finding_code, "kb_id": kb["kb_id"], "mode": mode, "incident_id": attempt,
             "roof_policy": roof_policy}
     who = "agent (autonomous)" if mode == "autonomous" else (approval or "manual call")
-    shown = bpy.context.scene.get(LAST_VALIDATION_KEY)  # the findings list; put back unless the model changed
+    shown = bpy.context.scene.get(LAST_VALIDATION_KEY)  # the findings list; the checks here see one building only
 
     def done(ok, decision, message, err="", evidence=None, review=None, **extra):
-        if decision != "APPLIED":
-            if shown is None:
-                bpy.context.scene.pop(LAST_VALIDATION_KEY, None)
-            else:
-                bpy.context.scene[LAST_VALIDATION_KEY] = shown
+        # also after a repair: its undo step holds this list, and a redo must not say "no findings" for the scene
+        if shown is None:
+            bpy.context.scene.pop(LAST_VALIDATION_KEY, None)
+        else:
+            bpy.context.scene[LAST_VALIDATION_KEY] = shown
         fc.record_incident(kind="repair", building_id=gid, finding_code=finding_code, repair=code,
                            decision=decision, approval=approval, raw={"permission": perm, "approval_given": claimed},
                            evidence=evidence or {}, note=note or message, incident_id=attempt)
-        state = review or {"APPLIED": "NEEDS_HUMAN_REVIEW", "NEEDS_REVIEW": "NOT_ATTEMPTED"}.get(decision, "AUTO_REJECTED")
-        if state == "NEEDS_HUMAN_REVIEW":
+        # a repair a person started in the window (``grant``) is no draft that waits for one; Ctrl+Z takes it back
+        applied = "HUMAN_APPROVED" if grant else "NEEDS_HUMAN_REVIEW"
+        state = review or {"APPLIED": applied, "NEEDS_REVIEW": "NOT_ATTEMPTED"}.get(decision, "AUTO_REJECTED")
+        if state == applied:
             fc.review_event(attempt, "AUTO_VALIDATED", who, **base)
         fc.review_event(attempt, state, who, note=message[:300], **base, **_review_fields(evidence or {}))
         return result(ok, err, message, advice=None if ok else fc.error(err), decision=decision, review_state=state,
@@ -2088,7 +2093,8 @@ def _targeted_repair(building_id, repair_code, approval=None, finding_code=None,
             export.__wrapped__(ev["after_gml"], version, scope="IDS", gml_ids=scope_ids([root]), xsd=False)
         changed = [c["gml_id"] or c["object"] for c in ev["geometry_diff"]["changed"]]
         return done(True, "APPLIED", f"{code} on {gid}: {rep['message']}; roofs, identity and window/door walls "
-                    "unchanged, no check got worse; draft waits for a person's review", evidence=ev, changed=changed,
+                    "unchanged, no check got worse" + ("" if grant else "; draft waits for a person's review"),
+                    evidence=ev, changed=changed,
                     created=ev["geometry_diff"]["created"])
     except GeneratorExit:   # closed before the check after it: nobody knows whether the repair may stay
         _restore(snap)

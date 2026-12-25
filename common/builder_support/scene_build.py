@@ -17,6 +17,7 @@ import bpy
 
 from ...shared import georef as gr
 from ...shared import object_helpers
+from ...shared.materials_common import plain_surface
 
 
 def _plain(value):
@@ -211,6 +212,7 @@ class HeldBuild(SceneBuild):
     def __init__(self):
         super().__init__()
         self.parent_of, self.worlds, self.removed = {}, {}, {}   # {child: parent}, {child: matrix}, {object: None}
+        self.plain = {}   # {new material: its colour}, for ``plain_surface``: setting a node's group is a rebuild too
 
     def parent(self, child, parent, inverse=None) -> None:
         super().parent(child, parent, inverse)
@@ -224,6 +226,13 @@ class HeldBuild(SceneBuild):
     def collections_of(self, obj) -> list:
         return [c for c, block in self.links if block == obj] or list(obj.users_collection)
 
+    def copy(self, mat):
+        """A copy of ``mat``; plain when ``mat`` is or will be."""
+        new = mat.copy()
+        if mat in self.plain:
+            self.plain[new] = self.plain[mat]
+        return new
+
     def users(self, mat) -> int:
         return mat.users + sum(now.count(mat) - mesh.materials[:].count(mat) for mesh, now in self.slots.items())
 
@@ -234,6 +243,8 @@ class HeldBuild(SceneBuild):
 
     def commit(self) -> None:
         super().commit()
+        for mat, rgba in self.plain.items():
+            plain_surface(mat, rgba)
         for child, world in self.worlds.items():
             child.matrix_world = world
         if self.removed:

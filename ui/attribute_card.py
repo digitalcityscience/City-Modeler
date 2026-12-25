@@ -953,6 +953,8 @@ class CGML3_PT_Attributes(Panel):
             header.label(text=f"Building: {t.name}", icon='HOME')
             if not layout:
                 return
+        elif t != context.active_object:
+            layout.label(text=f"Building: {t.name}" if kind(t) == "bldg" else f"{nice(t)}: {t.name}", icon='HOME')
         if others["targets"] > 1:
             layout.label(text=f"{others['targets']} selected: changes go to all", icon='INFO')
         rows = slots(t)

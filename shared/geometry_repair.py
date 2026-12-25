@@ -120,7 +120,7 @@ def fragment_material_surfaces(obj, angle_deg=DEFAULT_ANGLE_DEG):
                     poly = mesh.polygons[fi]
                     old = poly.material_index
                     if old not in copies:
-                        c = slots[old].copy()
+                        c = build.copy(slots[old])
                         c["con_surface_id"] = gid
                         if "gml_multisurface_id" in c:
                             c["gml_multisurface_id"] = ms_id
@@ -155,7 +155,7 @@ def _fragment(obj, groups, build):
                 new[k] = obj[k]
         new["gml_id"] = gid
         ms_id = mint_gml_id()
-        slots = build.slots[new.data] = [m.copy() for m in build.slots_of(new.data)]
+        slots = build.slots[new.data] = [build.copy(m) for m in build.slots_of(new.data)]
         for c in slots:
             c["con_surface_id"] = gid
             if "gml_multisurface_id" in c:
@@ -195,7 +195,7 @@ def relink_opening(opening, host) -> bool:
             if m is None or not any(k in m and str(m[k]) != gid for k in OPENING_HOST_KEYS[:2]):
                 continue
             if build.users(m) > 1:  # shared with another opening: give this one its own copy
-                m = m.copy()
+                m = build.copy(m)
                 build.slots_of(opening.data)[i] = m
             for key in OPENING_HOST_KEYS[:2]:
                 if key in m:

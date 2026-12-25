@@ -368,7 +368,7 @@ def split_non_planar(objs, tol=PLANAR_TOL_M, bent=REDRAW_BENT_M * 4):
                     for L, uv in zip(uv_layers, uvs[lp.vert]):
                         lp[L].uv = uv
                 if k and mat is not None:
-                    m2 = mat.copy()
+                    m2 = object_helpers.held.copy(mat)
                     for key in ("gml_polygon_id", "gml_ring_id"):
                         if m2.get(key):
                             m2[key] = f"{mat[key]}_p{k}"

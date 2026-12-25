@@ -64,14 +64,18 @@ def roof_target_for(obj):
     return target, ""
 
 
+def _remove_below(root) -> None:
+    """At once: Blender walks the whole file for each single removal."""
+    children = list(root.children_recursive)
+    meshes = {c.data for c in children if isinstance(c.data, bpy.types.Mesh)}
+    bpy.data.batch_remove(children)
+    bpy.data.batch_remove([m for m in meshes if not m.users])
+
+
 def split_into_parts(context, target, rects, base, eave):
     """Turn ``target``'s single block into one LoD1 BuildingPart per rectangle (B09)."""
     from .building_authoring import build_lod1
-    for child in list(target.children_recursive):
-        data = child.data
-        bpy.data.objects.remove(child)
-        if isinstance(data, bpy.types.Mesh) and data.users == 0:
-            bpy.data.meshes.remove(data)
+    _remove_below(target)
     old = target.data
     target.data = bpy.data.meshes.new(old.name)
     if old.users == 0:
@@ -240,11 +244,7 @@ def _set_roof_type(obj, code) -> None:
 def apply_solid(context, root, solid, lod: int) -> None:
     """Replace ``root``'s surface objects with ``solid`` (world-space verts, faces, labels)."""
     verts, faces, labels = solid
-    for child in list(root.children_recursive):
-        data = child.data
-        bpy.data.objects.remove(child)
-        if isinstance(data, bpy.types.Mesh) and data.users == 0:
-            bpy.data.meshes.remove(data)
+    _remove_below(root)
     old = root.data
     inv = root.matrix_world.inverted()
     mesh = bpy.data.meshes.new(old.name)

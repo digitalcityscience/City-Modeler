@@ -8,6 +8,7 @@ Join material-less object parts into touching mesh objects.
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from uuid import uuid4
 
 import bmesh
@@ -19,7 +20,6 @@ from mathutils.bvhtree import BVHTree
 
 from ..modeltyper.citygml import get_surface_color
 from ..shared.authoring_core.blender.guards import refuse_if_record_backed
-from ..shared.authoring_core.blender.registry import resolve
 from .export_face_autofill import prepare_new_face_export_overrides
 from .get_inner_and_outer_rings import detect_face_groups
 
@@ -231,6 +231,31 @@ def _mesh_objects_for_search(context, source):
         if visible:
             objects.append(obj)
     return objects
+
+
+@contextmanager
+def _small_scene(context, sources):
+    """Inside this block ``context`` is a scene that holds only ``sources`` and what one of them may touch: every
+    operator here makes Blender rebuild the dependency graph, about 0.4 s each time in a scene of 4,200 objects.
+    What a source can touch after an earlier join was near that earlier source, so it is here too."""
+    depsgraph = context.evaluated_depsgraph_get()
+    boxes = [_world_bbox(source.evaluated_get(depsgraph)) for source in sources]
+    near = list(sources)
+    for obj in _mesh_objects_for_search(context, None):
+        box = _world_bbox(obj.evaluated_get(depsgraph))
+        if any(_bbox_gap(*mine, *box) <= 2 * TOUCH_EPSILON_MAX for mine in boxes):
+            near.append(obj)
+    selected = set(context.selected_objects)
+    scene = bpy.data.scenes.new("CGML3_Join")
+    try:
+        layer = scene.view_layers[0]
+        for obj in near:
+            scene.collection.objects.link(obj)
+            obj.select_set(obj in selected, view_layer=layer)
+        with context.temp_override(scene=scene, view_layer=layer):
+            yield
+    finally:
+        bpy.data.scenes.remove(scene)
 
 
 def _find_touching_target(context, source):
@@ -990,18 +1015,22 @@ def _apply_join_materials_to_target(target, join_mode: str, join_token: str, sou
     _cleanup_unused_materials(target)
 
 
-def _apply_difference_modifier(context, source, target):
-    bpy.ops.object.select_all(action='DESELECT')
-    source.select_set(True)
-    context.view_layer.objects.active = source
+def _select_only(context, active, *more):
+    for obj in context.view_layer.objects:
+        obj.select_set(obj == active or obj in more)
+    context.view_layer.objects.active = active
 
+
+def _apply_difference_modifier(context, source, target):
+    _select_only(context, source)
     modifier = source.modifiers.new(name="CGML3_JoinParts", type='BOOLEAN')
     modifier.operation = 'DIFFERENCE'
     _set_boolean_float_solver(modifier)
     modifier.object = target
 
     try:
-        bpy.ops.object.modifier_apply(modifier=modifier.name)
+        with context.temp_override(object=source, active_object=source):
+            bpy.ops.object.modifier_apply(modifier=modifier.name)
         return True
     except Exception:
         try:
@@ -1012,11 +1041,11 @@ def _apply_difference_modifier(context, source, target):
 
 
 def _join_into_target(context, source, target):
-    bpy.ops.object.select_all(action='DESELECT')
-    source.select_set(True)
-    target.select_set(True)
-    context.view_layer.objects.active = target
-    bpy.ops.object.join()
+    """The caller removes ``source``: it is still in the user's scene."""
+    _select_only(context, target, source)
+    both = [target, source]
+    with context.temp_override(object=target, active_object=target, selected_objects=both, selected_editable_objects=both):
+        bpy.ops.object.join()
     return target
 
 
@@ -1064,66 +1093,58 @@ class CGML3_OT_JoinObjectParts(Operator):
             self.report({'WARNING'}, "Please switch to Object Mode")
             return {'CANCELLED'}
 
-        # (gml_id, name) per source: a join removes objects, so each source is
-        # looked up again before use; the name is only a fallback (P2.3).
         sources = _selected_source_meshes(context)
-        # Pre-flight over the whole scope (every source and the target it
-        # touches now) so a refusal leaves the scene untouched (CAC-P3.0).
-        scope = list(sources) + [
-            _find_touching_target(context, s) for s in sources if not _object_has_real_materials(s)
-        ]
-        message = refuse_if_record_backed(scope, self.bl_label)
-        if message:
-            self.report({'ERROR'}, message)
+        if not sources:
+            self.report({'WARNING'}, "No selected mesh objects without materials found")
             return {'CANCELLED'}
-
-        pending = [(str(obj.get("gml_id") or ""), obj.name) for obj in sources]
-        processed = 0
+        done = []   # (source, target)
         skipped = []
         boolean_failed = []
         blocked = []
         refused = []
-        last_target = None
+        try:
+            with _small_scene(context, sources):
+                # Pre-flight over the whole scope (every source and the target it
+                # touches now) so a refusal leaves the scene untouched (CAC-P3.0).
+                message = refuse_if_record_backed(
+                    [*sources, *(_find_touching_target(context, s) for s in sources)], self.bl_label)
+                if message:
+                    self.report({'ERROR'}, message)
+                    return {'CANCELLED'}
 
-        while pending:
-            source_gml_id, source_name = pending.pop(0)
-            source = resolve(source_gml_id, source_name)
-            if source is None or source.type != 'MESH':
-                continue
-            if _object_has_real_materials(source):
-                continue
+                for source in sources:
+                    target = _find_touching_target(context, source)
+                    if target is None:
+                        skipped.append(source.name)
+                        continue
 
-            target = _find_touching_target(context, source)
-            if target is None:
-                skipped.append(source.name)
-                continue
+                    if self.join_mode == 'CONSTRUCTION_ELEMENT' and not _supports_construction_element_join(target):
+                        blocked.append(f"{source.name} -> {target.name} ({_detect_feature_type(target)})")
+                        continue
 
-            if self.join_mode == 'CONSTRUCTION_ELEMENT' and not _supports_construction_element_join(target):
-                blocked.append(f"{source.name} -> {target.name} ({_detect_feature_type(target)})")
-                continue
+                    # An earlier join can change which target a source touches.
+                    message = refuse_if_record_backed([source, target], self.bl_label)
+                    if message:
+                        refused.append(message)
+                        continue
 
-            # An earlier join can change which target a source touches.
-            message = refuse_if_record_backed([source, target], self.bl_label)
-            if message:
-                refused.append(message)
-                continue
+                    source_face_data = _capture_source_face_data(source)
 
-            source_face_data = _capture_source_face_data(source)
+                    if not _apply_difference_modifier(context, source, target):
+                        boolean_failed.append(source.name)
+                        continue
 
-            if not _apply_difference_modifier(context, source, target):
-                boolean_failed.append(source.name)
-                continue
+                    join_token = _new_join_token()
+                    _assign_placeholder_material(source, join_token)
+                    _join_into_target(context, source, target)
+                    done.append((source, target))
+                    _apply_join_materials_to_target(target, self.join_mode, join_token, source_face_data=source_face_data, create_closure_surface=self.create_closure_surface)
+        finally:   # what is joined is gone, also after an error
+            bpy.data.batch_remove([source for source, _target in done])
 
-            join_token = _new_join_token()
-            _assign_placeholder_material(source, join_token)
-            last_target = _join_into_target(context, source, target)
-            _apply_join_materials_to_target(last_target, self.join_mode, join_token, source_face_data=source_face_data, create_closure_surface=self.create_closure_surface)
-            processed += 1
-
-        if last_target is not None and last_target.name in bpy.data.objects:
-            bpy.ops.object.select_all(action='DESELECT')
-            last_target.select_set(True)
-            context.view_layer.objects.active = last_target
+        processed = len(done)
+        if done:
+            _select_only(context, done[-1][1])
 
         if processed == 0:
             if refused:

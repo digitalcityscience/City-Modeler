@@ -1,7 +1,8 @@
 # Blender Plugin: 3DCityDB / CityGML - Importer / Exporter
 # Year: 2026
 """Repair All, Fix on a finding and Fix Planarity as background jobs: the same scene as a script gets, Esc keeps the
-finished buildings whole and one undo removes them, only a person's OK starts a Fix. Prints GAP lines at 300 buildings."""
+finished buildings whole and one undo removes them, only a person's OK starts a Fix. Join in a full scene. Prints GAP
+and FELT lines at 300 buildings."""
 import collections
 import json
 import os
@@ -18,10 +19,18 @@ import scene_dump  # noqa: E402
 bj = addon("common.background_job")
 val = addon("ops.validation")
 api = addon("shared.agent_api")
+finding_catalog = addon("shared.finding_catalog")
 surface_shader = addon("shared.materials_common").surface_shader
+get_surface_color = addon("modeltyper.citygml").get_surface_color
 S_GML = os.path.join(os.environ["CITY_MODELER_PERF_DATA"], "S.gml")
 GAP_LIMIT = float(os.environ.get("CITY_MODELER_GAP_LIMIT", 0.25))
 NOTES = []
+BEATS = []   # when a timer of its own ran: a gap is a step and the redraw after it, what the user feels
+
+
+def beat():
+    BEATS.append(time.perf_counter())
+    return 0.01
 
 
 def opened():
@@ -39,17 +48,23 @@ def opened():
 
 
 def break_some():
-    """Every 30th building without its roof, the next with a wall bent out of the shell."""
+    """Every 15th building: without its roof, without a wall, with a wall inside out, with one bent out of the shell."""
     kids = collections.defaultdict(list)
     for o in bpy.data.objects:
         kids[o.parent].append(o)
     roots = sorted((o for o in kids[None] if o.get("cgml3_feature") == "Building"), key=lambda o: o["gml_id"])
-    for i, root in enumerate(roots):
+    for n, root in enumerate(roots[::15]):
         parts = sorted(kids[root], key=lambda o: o["gml_id"])
-        if i % 30 == 0:
-            bpy.data.objects.remove(next(o for o in parts if o["cgml3_feature"] == "RoofSurface"))
-        elif i % 30 == 1:
-            wall = next(o for o in parts if o["cgml3_feature"] == "WallSurface" and len(o.data.vertices) >= 4)
+        walls = [o for o in parts if o["cgml3_feature"] == "WallSurface"]
+        if n % 4 == 0:
+            for o in [o for o in parts if o["cgml3_feature"] == "RoofSurface"]:
+                bpy.data.objects.remove(o)
+        elif n % 4 == 1:
+            bpy.data.objects.remove(walls[0])
+        elif n % 4 == 2:
+            walls[0].data.flip_normals()
+        else:
+            wall = next(o for o in walls if len(o.data.vertices) >= 4)
             wall.data.vertices[0].co += wall.data.polygons[0].normal * 0.3
 
 
@@ -61,12 +76,13 @@ def dump():
 
 
 def shapes():
-    """``{building id: its surfaces and their corners}``."""
+    """``{building id: its surfaces and the corners of their faces, in order}``."""
     out = {}
     for o in bpy.data.objects:
         if o.parent is not None and o.type == 'MESH':
+            corners = [tuple(round(c, 5) for c in v.co) for v in o.data.vertices]
             out.setdefault(o.parent["gml_id"], []).append(
-                (o.get("cgml3_feature"), [tuple(round(c, 5) for c in v.co) for v in o.data.vertices]))
+                (o.get("cgml3_feature"), [[corners[i] for i in p.vertices] for p in o.data.polygons]))
     return {g: sorted(rows, key=repr) for g, rows in out.items()}
 
 
@@ -100,6 +116,16 @@ def wait(jobs, seen=None):
     yield 0.1
 
 
+def felt(name, since, rebuilds):
+    """``rebuilds``: how often Blender may rebuild its dependency graph, 0.3-0.5 s each at 4,200 objects."""
+    ticks = [since, *(t for t in BEATS if t > since)]
+    gaps = sorted((b - a for a, b in zip(ticks, ticks[1:])), reverse=True)
+    print(f"FELT {name}: longest {gaps[0] * 1000:.0f} ms, then {[round(g * 1000) for g in gaps[1:5]]}, "
+          f"{sum(g > 0.15 for g in gaps)} over 150 ms", flush=True)
+    check(f"{name}: what the user feels", gaps[0] < 4 * GAP_LIMIT
+          and all(g < 1.5 * GAP_LIMIT for g in gaps[rebuilds:]), gaps[:5])
+
+
 def report(name, script_s, jobs, limit=GAP_LIMIT, last=None):
     """``last``: how long one step that cannot be cancelled may take."""
     for job in jobs:
@@ -128,12 +154,16 @@ def repair_all():
     left = len(val.last_rows(bpy.context.scene))
     changed = [g for g in before if before[g] != repaired.get(g)]
     check("Repair All as a script repairs", len(changed) == 20, len(changed))
-    kinds = {surface_shader(m).type for o in bpy.data.objects if o.get("cgml3_feature") == "ClosureSurface"
-             for m in o.data.materials}
-    check("... its new surfaces share the plain shader", kinds == {'GROUP'}, kinds)
+    own = [m.name for o in bpy.data.objects if o.type == 'MESH' for m in o.data.materials
+           if surface_shader(m).type != 'GROUP']
+    check("... every surface shares the plain shader", not own, (len(own), own[:3]))
+    closures = {(m.name.split("_")[0], tuple(round(c, 2) for c in surface_shader(m).inputs["Base Color"].default_value))
+                for o in bpy.data.objects if o.get("cgml3_feature") == "ClosureSurface" for m in o.data.materials}
+    want_colour = tuple(round(c, 2) for c in get_surface_color("ClosureSurface"))
+    check("... closures have the name and colour of their class", closures == {("ClosureSurface", want_colour)}, closures)
     yield from opened()
     NOTES.clear()
-    jobs, seen = [], set()
+    jobs, seen, t = [], set(), time.perf_counter()
     press("cgml.repair_all")
     yield from wait(jobs, seen)
     check("Repair All in the background: done, then checked again", [j.state for j in jobs] == ["done", "done"]
@@ -144,6 +174,7 @@ def repair_all():
     check("... said once, with what the check found", len(NOTES) == 1 and "fixed" in NOTES[0][1]
           and "checked again" in NOTES[0][1], NOTES)
     report("Repair All", script_s, jobs, last=4 * GAP_LIMIT)
+    felt("Repair All", t, 1)
     undo()
     yield 0.2
     check("... one undo removes all repairs", shapes() == before)
@@ -190,9 +221,21 @@ def fix_finding():
         r["building"] == gid for r in val.last_rows(bpy.context.scene)), [(j.title, j.state) for j in jobs])
     # Blender rebuilds its dependency graph twice (0.4 s each at 4,200 objects): after the repair, after the snapshot
     report("Fix", time.perf_counter() - t, jobs, limit=4 * GAP_LIMIT, last=4 * GAP_LIMIT)
+    felt("Fix", t, 2)
+    queue = [i for i in finding_catalog.review_queue() if i["building_id"] == gid]
+    check("Fix: recorded as approved by a person, not as a draft that waits", [i["state"] for i in queue]
+          == ["HUMAN_APPROVED"] and not finding_catalog.review_todo(queue, {gid})[0], queue)
     undo()
     yield 0.2
     check("... one undo takes it back", shapes() == before)
+    with view():
+        bpy.ops.ed.redo()
+    yield 0.2
+    text, found = val.verdict(bpy.context.scene)[0], val.last_rows(bpy.context.scene)
+    check("Fix, undo, redo: the list of all buildings, and that it is out of date", shapes() == now
+          and "changed since the check" in text and len(found or ()) == len(rows), (text, len(found or ())))
+    undo()
+    yield 0.2
     code = val.FIXES["GE_S_NOT_CLOSED"]
     steps = api.targeted_repair_steps(gid, code, "", approval=api._grant_approval(gid, code, "test"))
     next(steps)
@@ -214,14 +257,48 @@ def planarity():
     yield from wait(jobs)
     check("Fix Planarity: the same corners as a script", shapes() == want != before, [(j.title, j.state) for j in jobs])
     report("Fix Planarity", time.perf_counter() - t, jobs, last=2 * GAP_LIMIT)
+    felt("Fix Planarity", t, 0)
     undo()
     yield 0.2
     check("... one undo takes it back", shapes() == before)
 
 
+def join():
+    yield from opened()
+    before = shapes()
+    wall = max((o for o in bpy.data.objects if o.get("cgml3_feature") == "WallSurface"),
+               key=lambda o: o.data.polygons[0].area)
+    face = wall.data.polygons[0]
+    at, along = wall.matrix_world @ face.center, face.normal.cross((0, 0, 1)).normalized()
+    parts = []
+    for i in range(3):
+        with view():
+            bpy.ops.mesh.primitive_cube_add(size=1, location=at + (i - 1) * 1.5 * along)
+        parts.append(bpy.context.view_layer.objects.active)
+    with view():
+        for o in parts:
+            o.select_set(True)
+        bpy.ops.ed.undo_push(message="parts")
+    yield 0.5
+    n, t = len(bpy.data.objects), time.perf_counter()
+    with view():
+        bpy.ops.cgml3.join_object_parts('EXEC_DEFAULT', True, join_mode='INSTALLATION')
+    yield 0.5
+    now = shapes()
+    check("Join: three parts in one wall, nothing else", len(bpy.data.objects) == n - 3 and len(bpy.data.scenes) == 1
+          and [g for g in before if now.get(g) != before[g]] == [wall.parent["gml_id"]]
+          and bpy.context.selected_objects == [wall], (n, len(bpy.data.objects)))
+    felt("Join", t, 1)   # one rebuild, not five per part
+    with view():
+        bpy.ops.ed.undo()
+    yield 0.2
+    check("... one undo takes it back", shapes() == before and len(bpy.data.objects) == n)
+
+
 def test():
+    bpy.app.timers.register(beat, persistent=True)
     bj.notify = lambda level, text: NOTES.append((level, text))
-    for part in (repair_all, fix_finding, planarity):
+    for part in (repair_all, fix_finding, planarity, join):
         print(f"--- {part.__name__}", flush=True)
         yield from part()
 
