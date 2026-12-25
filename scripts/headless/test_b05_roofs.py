@@ -147,6 +147,27 @@ def main():
                          'RoofTypeTypeAdV.xml">') == len(ROOF_TYPES))
         check(f"{version}: LoD2 geometry, no LoD1 left", "lod2MultiSurface" in text and "lod1" not in text)
 
+    # The file keeps each ring's closing point as a corner of its own: the footprint is still a rectangle.
+    path = os.path.join(out_dir, "b05_block.gml")
+    for version in ("3.0", "2.0"):
+        bpy.ops.wm.read_homefile(use_empty=True)
+        new_block(0)
+        bpy.ops.cgml3.export_gml_file(filepath=path, citygml_version=version)
+        for code in ("3100", "3200"):   # a saved gable becomes a hip
+            bpy.ops.wm.read_homefile(use_empty=True)
+            bpy.ops.cgml3.import_gml_file(filepath=path, load_mode='ALL')
+            b = next(o for o in bpy.data.objects if o.get("cgml3_feature") == "Building")
+            bpy.context.view_layer.objects.active = b
+            unused = sum(not m.users for m in bpy.data.materials)
+            try:
+                res = bpy.ops.cgml.roof_add(roof_type=code, pitch=35)
+            except RuntimeError as e:
+                res = str(e)
+            check(f"{version}: saved and reopened, {ROOF_TYPES[code]} roof", res == {'FINISHED'}
+                  and kinds(b) == {"GroundSurface": 1, "WallSurface": 4, "RoofSurface": 2 if code == "3100" else 4}, f"{res} {kinds(b)}")
+            check("... and no unused materials are left", sum(not m.users for m in bpy.data.materials) == unused)
+            bpy.ops.cgml3.export_gml_file(filepath=path, citygml_version=version)
+
     finish("B05/B11 roofs")
 
 

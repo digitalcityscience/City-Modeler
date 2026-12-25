@@ -18,10 +18,12 @@ from bpy.types import Menu, Operator
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
+from ..common import background_job
 from ..modeltyper.citygml import get_surface_color
 from ..shared.authoring_core.blender.guards import refuse_if_record_backed
 from .export_face_autofill import prepare_new_face_export_overrides
 from .get_inner_and_outer_rings import detect_face_groups
+from .validation import _top_building, _version, check_after
 
 ROOF_NORMAL_Z_MIN = 0.85
 TOUCH_EPSILON_MIN = 0.005
@@ -1165,8 +1167,9 @@ class CGML3_OT_JoinObjectParts(Operator):
 
         for message in refused:  # partial run: the other joins did happen
             self.report({'WARNING'}, message)
+        text = f"Joined {processed} object{'s' * (processed != 1)}"
         if skipped or boolean_failed or blocked or refused:
-            parts = [f"Joined {processed} object(s)"]
+            parts = [text]
             if refused:
                 parts.append(f"refused {len(refused)} record-backed")
             if skipped:
@@ -1175,10 +1178,24 @@ class CGML3_OT_JoinObjectParts(Operator):
                 parts.append(f"skipped {len(boolean_failed)} empty boolean result")
             if blocked:
                 parts.append(f"blocked {len(blocked)} non-Bridge target(s)")
-            self.report({'INFO'}, "; ".join(parts))
-        else:
-            self.report({'INFO'}, f"Joined {processed} object(s)")
+            text = "; ".join(parts)
+        self._check(context, {_top_building(target) for _source, target in done} - {None}, text)
         return {'FINISHED'}
+
+    def _check(self, context, buildings, text):
+        """A part may leave the shell of its building open: check it, and say ``text`` with what was found."""
+        ids = [str(b["gml_id"]) for b in buildings if b.get("gml_id")]
+        if not ids or (not self.options.is_invoke and background_job.refusal()):
+            self.report({'INFO'}, text)
+            return
+        whose = "The building now has" if len(ids) == 1 else f"The {len(ids)} buildings now have"
+        job = check_after(None, ids, _version(context), 'INFO', text, said=lambda n: text + (
+            f". {whose} {n} finding{'s' * (n != 1)}: see Check." if n else ""))
+        if self.options.is_invoke:
+            background_job.start(job)
+        else:
+            background_job.run(job)
+            self.report({job.level}, job.message)
 
 
 class CGML3_MT_JoinObjectPartsContext(Menu):

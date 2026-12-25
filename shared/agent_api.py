@@ -805,6 +805,7 @@ def findings_file(building_id, path, citydoctor=False, version="3.0") -> dict:
 
 # =========================================================================== validation (A5, B60)
 LAST_VALIDATION_KEY = "cgml_last_validation"
+FIXED_KEY = "cgml_fixed"   # attempt ids of the repairs a person started: Ctrl+Z takes them out again
 
 
 def _now() -> str:
@@ -891,14 +892,29 @@ def drop_files(files) -> None:
             shutil.rmtree(os.path.dirname(f["path"]), ignore_errors=True)
 
 
-def store_check(scene, doc, replace=False) -> None:
-    """Keep ``doc`` as the last check of ``scene``; ``replace``: the file of the one before goes."""
+def store_check(scene, doc, ids=(), replace=False) -> None:
+    """Keep ``doc`` as the last check of ``scene``; ``replace``: the file of the one before goes. A check of some
+    buildings (``ids``) replaces only their results. ``doc["prints"]``: the state each building was checked in. The list
+    is up to date while the scene is all of them together (``scene``)."""
     import json
-    old = json.loads(scene.get(LAST_VALIDATION_KEY) or "{}").get("path")
-    scene[LAST_VALIDATION_KEY] = json.dumps(doc)
+    old = json.loads(scene.get(LAST_VALIDATION_KEY) or "{}")
+    before, was = old.get("buildings") or {}, old.get("prints") or {}
+    again = {*ids, *doc["buildings"], *(was.keys() - doc["prints"].keys() & before.keys())}   # the last: deleted since
+    if ids and not old.get("left_out_only") and before.keys() - again:
+        new = dict(doc["buildings"])
+        prints = {g: p for g, p in was.items() if g not in again} | {
+            g: p for g, p in doc["prints"].items() if g in again}
+        for g, b in new.items():
+            said = before.get(g, {}).get("citydoctor")
+            if said and b["citydoctor"] is None:   # not asked now: its word stays, about the state it saw
+                new[g] = {**b, "citydoctor": said}
+                prints[g] = was.get(g, 0)
+        doc = {"path": doc["path"], "time": old.get("time"), "stale": bool(old.get("stale") or doc["stale"]),
+               "buildings": {g: b for g, b in before.items() if g not in again} | new, "prints": prints}
+    scene[LAST_VALIDATION_KEY] = json.dumps({**doc, "scene": background_job.add_prints(doc["prints"].values())})
     REGISTRY.mark_dirty()  # a custom property sends no depsgraph update: the panels ask again
-    if replace and old and temp_folders.ours(os.path.dirname(old)):
-        drop_files([{"path": old}])
+    if replace and old.get("path") and temp_folders.ours(os.path.dirname(old["path"])):
+        drop_files([{"path": old["path"]}])
 
 
 def _written(gml_ids, version, **how) -> dict:
@@ -1035,9 +1051,8 @@ def check_steps(job, building_ids, version, citydoctor=False, tolerance=NON_PLAN
     found = set(geometry_checks.summary(checks)) | set((cd or {}).get("global") or {})
     out = {"path": path, "xsd": res["export"].get("xsd"), "buildings": buildings,
            "summary": geometry_checks.summary(checks), "citydoctor": cd["global"] if cd else None,
-           "advice": finding_catalog.advice(sorted(found)), "time": _now(), "stale": stale,
-           "scene": job.scene_print()}
-    store_check(job.scene(), out)
+           "advice": finding_catalog.advice(sorted(found)), "time": _now(), "stale": stale}
+    store_check(job.scene(), {**out, "prints": job.prints()}, ids)
     bad = sum(1 for b in buildings.values() if b["checks"] or b["citydoctor"])
     return result(True, message=f"{len(buildings)} building(s) checked, {bad} with findings; XSD {out['xsd']}",
                   warnings=[STALE] * stale + warnings + res["warnings"], **out)
@@ -1975,6 +1990,7 @@ def _targeted_repair(building_id, repair_code, approval=None, finding_code=None,
                      evidence_dir=None, protect_roofs=True, note="", mode="manual", workdir=None, source_path=None,
                      roof_policy=None, text=""):
     """The steps of ``request_targeted_repair``; returns its result."""
+    import json
     import os
     from . import finding_catalog as fc
     background_job.leave_edit_mode()
@@ -2011,19 +2027,23 @@ def _targeted_repair(building_id, repair_code, approval=None, finding_code=None,
     who = "agent (autonomous)" if mode == "autonomous" else (approval or "manual call")
     shown = bpy.context.scene.get(LAST_VALIDATION_KEY)  # the findings list; the checks here see one building only
 
-    def done(ok, decision, message, err="", evidence=None, review=None, **extra):
-        # also after a repair: its undo step holds this list, and a redo must not say "no findings" for the scene
+    def done(ok, decision, message, err="", evidence=None, review=None, idle=False, **extra):
+        # a repair that stays has renewed the rows of its building in the list of a check, also for its undo step
         if shown is None:
             bpy.context.scene.pop(LAST_VALIDATION_KEY, None)
-        else:
+        elif not ok or json.loads(shown).get("left_out_only"):
             bpy.context.scene[LAST_VALIDATION_KEY] = shown
         fc.record_incident(kind="repair", building_id=gid, finding_code=finding_code, repair=code,
                            decision=decision, approval=approval, raw={"permission": perm, "approval_given": claimed},
                            evidence=evidence or {}, note=note or message, incident_id=attempt)
         # a repair a person started in the window (``grant``) is no draft that waits for one; Ctrl+Z takes it back
-        applied = "HUMAN_APPROVED" if grant else "NEEDS_HUMAN_REVIEW"
+        # ``idle``: it changed nothing, so there is nothing to review
+        applied = "HUMAN_APPROVED" if grant else "AUTO_VALIDATED" if idle else "NEEDS_HUMAN_REVIEW"
         state = review or {"APPLIED": applied, "NEEDS_REVIEW": "NOT_ATTEMPTED"}.get(decision, "AUTO_REJECTED")
-        if state == applied:
+        if ok and grant:
+            base["undoable"] = True
+            bpy.context.scene[FIXED_KEY] = " ".join((bpy.context.scene.get(FIXED_KEY, ""), attempt))
+        if state == applied and not idle:
             fc.review_event(attempt, "AUTO_VALIDATED", who, **base)
         fc.review_event(attempt, state, who, note=message[:300], **base, **_review_fields(evidence or {}))
         return result(ok, err, message, advice=None if ok else fc.error(err), decision=decision, review_state=state,
@@ -2092,9 +2112,12 @@ def _targeted_repair(building_id, repair_code, approval=None, finding_code=None,
             ev["after_gml"] = os.path.join(folder, "after.gml" if workdir else f"{gid}_after.gml")
             export.__wrapped__(ev["after_gml"], version, scope="IDS", gml_ids=scope_ids([root]), xsd=False)
         changed = [c["gml_id"] or c["object"] for c in ev["geometry_diff"]["changed"]]
+        idle = not grant and not any(ev["geometry_diff"].values()) and before == after \
+            and rep.get("before") == rep.get("after")
         return done(True, "APPLIED", f"{code} on {gid}: {rep['message']}; roofs, identity and window/door walls "
-                    "unchanged, no check got worse" + ("" if grant else "; draft waits for a person's review"),
-                    evidence=ev, changed=changed,
+                    "unchanged, no check got worse"
+                    + ("" if grant else "; nothing changed" if idle else "; draft waits for a person's review"),
+                    evidence=ev, changed=changed, idle=idle,
                     created=ev["geometry_diff"]["created"])
     except GeneratorExit:   # closed before the check after it: nobody knows whether the repair may stay
         _restore(snap)

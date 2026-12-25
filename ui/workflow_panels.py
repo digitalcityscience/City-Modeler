@@ -484,9 +484,9 @@ class CGML3_PT_RepairReviewHistory(Panel):
               "AUTO_VALIDATED": "checked"}
 
     def draw(self, context):
-        from ..shared import finding_catalog as fc
+        from ..shared import agent_api, finding_catalog as fc
         layout = self.layout
-        items = fc.review_queue_shown()
+        items, fixed = fc.review_queue_shown(), context.scene.get(agent_api.FIXED_KEY, "")
         if not items:
             layout.label(text="No repair attempts recorded", icon='INFO')
             return
@@ -499,6 +499,8 @@ class CGML3_PT_RepairReviewHistory(Panel):
             if not developer(context):  # codes and raw state names are for developers
                 what = (fc.repair_entry(it.get("repair")) or {}).get("title") or what
                 state = self.STATES.get(state, state)
+            if it.get("undoable") and it["state"] == "HUMAN_APPROVED" and it["attempt_id"] not in fixed:
+                state = "not in this scene"   # taken back with Ctrl+Z, or made in another file
             row.operator("cgml.repair_review_details", text=f"{it.get('building_id')}  {what}: {state}",
                          icon=self.ICONS.get(it["state"], 'DOT')).attempt_id = it["attempt_id"]
             if it["state"] == "NEEDS_HUMAN_REVIEW":

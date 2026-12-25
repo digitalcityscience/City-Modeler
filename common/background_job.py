@@ -151,12 +151,12 @@ class Job:
         what it read before is about an earlier state. An edit that was taken back is none."""
         return self._seen is not None and self._seen != _scene_state(self.scene())
 
-    def scene_print(self) -> int:
-        """``scene_print`` of the state the job read."""
+    def prints(self) -> dict:
+        """``building_prints`` of the state the job read."""
         if self._seen is not None:
             return self._seen[0]
         bpy.context.view_layer.update()
-        return scene_print(self.scene())
+        return building_prints(self.scene())
 
     def _own_scene(self):
         return next((s for s in bpy.data.scenes if s.session_uid == self._scene), None)
@@ -374,12 +374,31 @@ def scene_print(scene) -> int:
         for uid in prints.keys() - here.keys():
             del prints[uid]
         prints.update((uid, _object_print(here[uid])) for uid in here.keys() - prints.keys())
-    return sum(filter(None, prints.values())) & 0xffffffffffffffff
+    return add_prints(filter(None, prints.values()))
+
+
+def add_prints(prints) -> int:
+    return sum(prints) & 0xffffffffffffffff
+
+
+def building_prints(scene) -> dict:
+    """``scene_print`` by the gml:id of the Building or BuildingPart an object belongs to (else of its top object):
+    ``add_prints`` of the values is the scene's."""
+    scene_print(scene)   # brings ``_prints`` up to date
+    prints, out = _prints[scene.session_uid][0], {}
+    for o in scene.objects:
+        n = prints.get(o.session_uid)
+        if n is not None:
+            while o.parent is not None and o.get("cgml3_feature") not in ("Building", "BuildingPart"):
+                o = o.parent
+            gid = str(o.get("gml_id") or "")
+            out[gid] = add_prints((out.get(gid, 0), n))
+    return out
 
 
 def _scene_state(scene) -> tuple:
     # an id is a custom property: Blender does not report its edit
-    return scene_print(scene), frozenset((o.session_uid, gid) for o in scene.objects if (gid := o.get("gml_id")))
+    return building_prints(scene), frozenset((o.session_uid, gid) for o in scene.objects if (gid := o.get("gml_id")))
 
 
 @bpy.app.handlers.persistent

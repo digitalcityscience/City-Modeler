@@ -103,7 +103,7 @@ class CGML_OT_fix_planarity(_Tolerance, background_job.JobOperator, Operator):
                     f"{left} polygon{'s' * (left != 1)} still not planar: check by hand" if left
                     else "all polygons planar")
             if fixed and checked:
-                job.then = check_after(job, checked, version, level, text)
+                job.then = check_after(job.back, checked, version, level, text)
             else:
                 background_job.edit_mode_again(job.back)
                 job.result(level, text)

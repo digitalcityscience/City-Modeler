@@ -64,22 +64,21 @@ def roof_target_for(obj):
     return target, ""
 
 
-def _remove_below(root) -> None:
-    """At once: Blender walks the whole file for each single removal."""
+def _replace_geometry(root, mesh) -> None:
+    """``root`` with ``mesh`` and without its children. At once: Blender walks the whole file for each single removal."""
     children = list(root.children_recursive)
-    meshes = {c.data for c in children if isinstance(c.data, bpy.types.Mesh)}
+    meshes = {o.data for o in (root, *children) if isinstance(o.data, bpy.types.Mesh)}
+    materials = {m for me in meshes for m in me.materials if m is not None}
+    root.data = mesh
     bpy.data.batch_remove(children)
     bpy.data.batch_remove([m for m in meshes if not m.users])
+    bpy.data.batch_remove([m for m in materials if not m.users])
 
 
 def split_into_parts(context, target, rects, base, eave):
     """Turn ``target``'s single block into one LoD1 BuildingPart per rectangle (B09)."""
     from .building_authoring import build_lod1
-    _remove_below(target)
-    old = target.data
-    target.data = bpy.data.meshes.new(old.name)
-    if old.users == 0:
-        bpy.data.meshes.remove(old)
+    _replace_geometry(target, bpy.data.meshes.new(target.data.name))
     return [build_lod1(context, rect, eave - base, name=f"{target.name} part {i + 1}", parent=target)
             for i, rect in enumerate(rects)]
 
@@ -244,15 +243,11 @@ def _set_roof_type(obj, code) -> None:
 def apply_solid(context, root, solid, lod: int) -> None:
     """Replace ``root``'s surface objects with ``solid`` (world-space verts, faces, labels)."""
     verts, faces, labels = solid
-    _remove_below(root)
-    old = root.data
     inv = root.matrix_world.inverted()
-    mesh = bpy.data.meshes.new(old.name)
+    mesh = bpy.data.meshes.new(root.data.name)
     mesh.from_pydata([inv @ Vector(v) for v in verts], [], faces)
     mesh.update()
-    root.data = mesh
-    if old.users == 0:
-        bpy.data.meshes.remove(old)
+    _replace_geometry(root, mesh)
     mt_materials.tag_feature(root, labels, "BUILDING", AUTHORED_SCHEMA,
                              feature_name=root.get("cgml3_feature"))  # Building or BuildingPart
     set_lod(root, lod)

@@ -319,6 +319,7 @@ def test_review_todo_shows_only_the_newest_attempt_in_the_scene():
     items = [it("4", "B1", "R", "NEEDS_HUMAN_REVIEW"), it("3", "B1", "R", "NEEDS_HUMAN_REVIEW"),  # newest first
              it("2", "B1", "Q", "HUMAN_APPROVED"), it("1", "B1", "Q", "NEEDS_HUMAN_REVIEW"),
              it("0", "B9", "R", "NEEDS_HUMAN_REVIEW")]
+    items.insert(0, it("5", "B1", "R", "AUTO_VALIDATED"))  # changed nothing: hides no draft, asks for nothing
     rows, elsewhere = fc.review_todo(items, {"B1"})
     assert [(r["item"]["attempt_id"], r["earlier"]) for r in rows] == [("4", 1)]  # Q decided: its older draft drops
     assert elsewhere == 1

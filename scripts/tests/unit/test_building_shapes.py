@@ -72,3 +72,8 @@ def test_rectangle_stays_one_and_slanted_shapes_are_refused():
 def test_drop_collinear_removes_midpoints():
     ring = [(0, 0, 0), (5, 0, 0), (10, 0, 0), (10, 8, 0), (0, 8, 0)]
     assert shapes.drop_collinear(ring) == [(0, 0, 0), (10, 0, 0), (10, 8, 0), (0, 8, 0)]
+
+
+def test_a_repeated_closing_point_is_no_corner_and_costs_none():
+    rect = [(0, 0, 0), (10, 0, 0), (10, 8, 0), (0, 8, 0)]
+    assert sorted(shapes.drop_collinear(rect + rect[:1])) == sorted(rect)

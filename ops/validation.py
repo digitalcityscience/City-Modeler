@@ -62,11 +62,12 @@ def last_checked(scene):
     return None if doc.get("left_out_only") else list(doc.get("buildings") or ()) or None
 
 
-def check_after(repair_job, ids, version, level, text, files=()):
+def check_after(back, ids, version, level, text, files=None, said=None):
     """The check that follows a finished repair (``Job.then``), so the list and the verdict stay true; its result line
-    is ``text``, what the repair did, and what is left. ``files``: what the repair's ``reusing_exports`` wrote."""
-    from ..shared import agent_api
-    back = repair_job.back
+    is ``text``, what the repair did, and what is left, or ``said(number of findings)``. ``back``: the repair's
+    ``Job.back``. ``files``: what the repair's ``reusing_exports`` wrote."""
+    from ..shared import agent_api, validation_findings
+    files = [] if files is None else files
 
     def steps(job):
         try:
@@ -77,13 +78,14 @@ def check_after(repair_job, ids, version, level, text, files=()):
             raise
         except Exception:  # noqa: BLE001 - the repair stands
             traceback.print_exc()
-            job.result('WARNING', "Repair done, but the re-check failed. Run Check Geometry.")
+            job.result('WARNING', f"{text} · the check after it failed. Run Check Geometry.")
             return
         if again["stale"]:   # maybe by Ctrl+Z on the repair: not a word about it
             job.result('WARNING', agent_api.STALE)
             return
-        left = sum(len(b["checks"]) for b in again["buildings"].values())
-        job.result('WARNING' if left else level, f"{text} · checked again: {left} finding{'s' * (left != 1)} left")
+        left = len(validation_findings.rows(again))
+        job.result('WARNING' if left else level, said(left) if said else
+                   f"{text} · checked again: {left} finding{'s' * (left != 1)} left")
     job = background_job.Job("Checking geometry", steps, undo=False, on_panel=True,
                              cleanup=partial(agent_api.drop_files, files))
     job.result('WARNING', f"{text} · not checked again")   # what is said after Esc
@@ -188,7 +190,7 @@ class CGML_OT_citydoctor_validate(background_job.JobOperator, Operator):
             agent_api.store_check(job.scene(), {
                 "path": path, "buildings": buildings, "summary": geometry_checks.summary(checks),
                 "citydoctor": cd["global"], "time": agent_api._now(), "stale": stale,
-                "scene": job.scene_print()}, replace=True)
+                "prints": job.prints()}, ids, replace=True)
             if stale:
                 job.result('WARNING', agent_api.STALE)
             else:
@@ -309,7 +311,7 @@ def repair_job(ids, codes, version, checked, told, refused=None):
         job.undo = job.changed
         level, text = told(results)
         if checked:
-            job.then = check_after(job, checked, version, level, text, files)
+            job.then = check_after(job.back, checked, version, level, text, files)
         else:
             agent_api.drop_files(files)
             background_job.edit_mode_again(job.back)
@@ -984,7 +986,7 @@ class CGML_OT_fix_finding(background_job.JobOperator, Operator):
                 return
             rr = res["evidence"].get("repair_result") or {}
             job.then = check_after(
-                job, checked, version, 'WARNING' if rr.get("after") else 'INFO',
+                job.back, checked, version, 'WARNING' if rr.get("after") else 'INFO',
                 f"{row['label']}: {rr.get('before', 0)} problems before, {rr.get('after', 0)} left ({row['building']})", files)
         return _one_building(f"Repairing {row['building']}", row["label"], command, after)
 

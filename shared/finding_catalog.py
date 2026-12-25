@@ -349,6 +349,8 @@ def review_todo(items, in_scene) -> tuple:
     latest, earlier = {}, {}
     for it in items:
         k = (it.get("building_id"), it.get("repair"))
+        if it["state"] == "AUTO_VALIDATED":   # it changed nothing: an earlier draft of that repair still waits
+            continue
         if k in latest:
             earlier[k] = earlier.get(k, 0) + (it["state"] == "NEEDS_HUMAN_REVIEW")
         else:

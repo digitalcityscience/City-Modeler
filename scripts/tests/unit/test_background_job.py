@@ -333,7 +333,7 @@ def test_an_edit_in_a_free_wait_is_seen(bj):
     bpy = sys.modules["bpy"]
 
     class City(dict):
-        type = 'EMPTY'
+        type, parent = 'EMPTY', None
 
         def __init__(self, uid, props):
             super().__init__(props)

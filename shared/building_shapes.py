@@ -64,7 +64,9 @@ def boundary_loop(faces) -> list:
 
 
 def drop_collinear(ring, tol: float = 1e-6) -> list:
-    """Remove points lying on the straight line between their neighbours."""
+    """Remove points that repeat the one before (an imported ring keeps its closing point as a corner of its own) or
+    lie on the straight line between their neighbours."""
+    ring = [p for i, p in enumerate(ring) if math.dist(p, ring[i - 1]) > 1e-5]
     out = []
     n = len(ring)
     for i, p in enumerate(ring):

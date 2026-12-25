@@ -38,7 +38,7 @@ error journal), always as `candidate`.
      restores the snapshot (`AUTO_REJECTED`); a pass keeps the draft as `NEEDS_HUMAN_REVIEW` with `after.gml`.
    - States: NOT_ATTEMPTED, REPAIR_RUNNING, AUTO_VALIDATED, AUTO_REJECTED, NEEDS_HUMAN_REVIEW, HUMAN_APPROVED,
      HUMAN_REJECTED (`geometry_review.jsonl` next to the incident log; `list_repair_reviews`). A draft is never an
-     approved product; one success never makes a procedure `verified`.
+     approved product (an attempt that changed nothing ends `AUTO_VALIDATED`: nothing to review); one success never makes a procedure `verified`.
    - What cannot be repaired safely ends `BLOCKED_GEOMETRY` with its evidence; the run always returns, it never waits.
    - At session start: `recover_interrupted_repairs()` (a crashed attempt becomes AUTO_REJECTED, the source and the
      snapshot stay).

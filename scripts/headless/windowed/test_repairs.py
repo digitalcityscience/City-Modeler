@@ -1,12 +1,14 @@
 # Blender Plugin: 3DCityDB / CityGML - Importer / Exporter
 # Year: 2026
 """Repair All, Fix on a finding and Fix Planarity as background jobs: the same scene as a script gets, Esc keeps the
-finished buildings whole and one undo removes them, only a person's OK starts a Fix. Join in a full scene. Prints GAP
+finished buildings whole and one undo removes them, only a person's OK starts a Fix. A check of one building keeps
+the list of the others. Join in a full scene. Prints GAP
 and FELT lines at 300 buildings."""
 import collections
 import json
 import os
 import sys
+import tempfile
 import time
 
 import bpy
@@ -97,7 +99,7 @@ def press(idname, confirmed=False, **kw):
         val._confirmed_by_person = lambda _op: True
     try:
         with view():
-            op('INVOKE_DEFAULT', **kw)
+            op('INVOKE_DEFAULT', True, **kw)   # with its undo step, as a click
     finally:
         rna.invoke, val._confirmed_by_person = invoke, asked
     return bj.running()
@@ -225,15 +227,19 @@ def fix_finding():
     queue = [i for i in finding_catalog.review_queue() if i["building_id"] == gid]
     check("Fix: recorded as approved by a person, not as a draft that waits", [i["state"] for i in queue]
           == ["HUMAN_APPROVED"] and not finding_catalog.review_todo(queue, {gid})[0], queue)
+    fixed, attempt = val.last_rows(bpy.context.scene), queue[0]["attempt_id"]
     undo()
     yield 0.2
     check("... one undo takes it back", shapes() == before)
+    check("... also its mark, so the history does not call it kept",
+          attempt not in bpy.context.scene.get(api.FIXED_KEY, "") and queue[0]["undoable"])
     with view():
         bpy.ops.ed.redo()
     yield 0.2
     text, found = val.verdict(bpy.context.scene)[0], val.last_rows(bpy.context.scene)
-    check("Fix, undo, redo: the list of all buildings, and that it is out of date", shapes() == now
-          and "changed since the check" in text and len(found or ()) == len(rows), (text, len(found or ())))
+    check("Fix, undo, redo: the list of all buildings as after the Fix", shapes() == now and found == fixed
+          and text.startswith("300 buildings checked") and attempt in bpy.context.scene.get(api.FIXED_KEY, ""),
+          (text, len(found or ()), len(fixed)))
     undo()
     yield 0.2
     code = val.FIXES["GE_S_NOT_CLOSED"]
@@ -243,6 +249,43 @@ def fix_finding():
     check("Fix: closed after the repair, before the check ...", shapes() != before)
     steps.close()
     check("... puts the building back", shapes() == before)
+
+
+def some_buildings():
+    """A check of one building renews its rows in the list of all; an attempt that changed nothing asks for no review."""
+    yield from opened()
+    scene = bpy.context.scene
+    with view():
+        bpy.ops.cgml.check_geometry()
+    rows, said = val.last_rows(scene), val.verdict(scene)[0]
+    bad = {r["building"] for r in rows}
+    clean, other = sorted(o for o in shapes() if o not in bad)[:2]
+    api.validate([clean])
+    check("Check of one clean building: the list of all stays", (val.last_rows(scene), val.verdict(scene)[0])
+          == (rows, said) and said.startswith("300 buildings checked"), (val.verdict(scene)[0], said))
+    api.autonomous_repair_building(clean, tempfile.mkdtemp())
+    check("... also after an agent looked at it", (val.last_rows(scene), val.verdict(scene)[0]) == (rows, said),
+          val.verdict(scene)[0])
+    wall = next(o for o in bpy.data.objects if o.get("cgml3_feature") == "WallSurface" and o.parent["gml_id"] == other)
+    wall.data.vertices[0].co += wall.data.polygons[0].normal * 0.3
+    wall.data.update()
+    yield 0.2
+    api.validate([clean])
+    check("An edit of another building: the list is out of date, whatever else is checked",
+          "changed since the check" in val.verdict(scene)[0], val.verdict(scene)[0])
+    api.validate([other])
+    now = val.last_rows(scene)
+    check("... until that one is checked", val.verdict(scene)[0].startswith("300 buildings checked")
+          and [r for r in now if r["building"] != other] == rows and len(now) > len(rows), val.verdict(scene)[0])
+
+    untouched, start = 0, shapes()
+    for gid in sorted({r["building"] for r in rows if r["code"] == "GE_R_SELF_INTERSECTION"})[:3]:
+        api.autonomous_repair_building(gid, tempfile.mkdtemp())
+        untouched += shapes()[gid] == start[gid]
+        waits = finding_catalog.review_todo(finding_catalog.review_queue(gid), {gid})[0]
+        check("An agent's attempt that changed nothing does not wait for a review", bool(waits)
+              == (shapes()[gid] != start[gid]) and finding_catalog.review_queue(gid), [w["item"]["note"] for w in waits])
+    check("... (some changed nothing)", untouched)
 
 
 def planarity():
@@ -278,13 +321,22 @@ def join():
     with view():
         for o in parts:
             o.select_set(True)
+        bpy.ops.cgml.check_geometry()   # the selection has no building: all of them
         bpy.ops.ed.undo_push(message="parts")
+    rows = val.last_rows(bpy.context.scene)
     yield 0.5
     n, t = len(bpy.data.objects), time.perf_counter()
-    with view():
-        bpy.ops.cgml3.join_object_parts('EXEC_DEFAULT', True, join_mode='INSTALLATION')
-    yield 0.5
+    jobs = []
+    press("cgml3.join_object_parts", join_mode='INSTALLATION')
+    yield from wait(jobs)
     now = shapes()
+    new, gid = val.last_rows(bpy.context.scene), wall.parent["gml_id"]
+    mine = sum(r["building"] == gid for r in new)
+    check("Join: says that the building has findings now", mine and NOTES[-1][1]
+          == f"Joined 3 objects. The building now has {mine} finding{'s' * (mine != 1)}: see Check."
+          and [r for r in new if r["building"] != gid] == [r for r in rows if r["building"] != gid]
+          and val.verdict(bpy.context.scene)[0].startswith("300 buildings checked"),
+          (NOTES[-1:], val.verdict(bpy.context.scene)[0]))
     check("Join: three parts in one wall, nothing else", len(bpy.data.objects) == n - 3 and len(bpy.data.scenes) == 1
           and [g for g in before if now.get(g) != before[g]] == [wall.parent["gml_id"]]
           and bpy.context.selected_objects == [wall], (n, len(bpy.data.objects)))
@@ -298,7 +350,7 @@ def join():
 def test():
     bpy.app.timers.register(beat, persistent=True)
     bj.notify = lambda level, text: NOTES.append((level, text))
-    for part in (repair_all, fix_finding, planarity, join):
+    for part in (repair_all, fix_finding, some_buildings, planarity, join):
         print(f"--- {part.__name__}", flush=True)
         yield from part()
 
