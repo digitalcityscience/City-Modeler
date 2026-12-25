@@ -92,20 +92,13 @@ def cache_dir() -> str:
     return os.path.join(os.path.dirname(default_cache_dir()), "cityjson_url")
 
 
-class CGML3_OT_CityJSONURLLoad(Operator):
+class CGML3_OT_CityJSONURLLoad(background_job.JobOperator, Operator):
     bl_idname = "cgml3.cityjson_url_load"
     bl_label = "Load CityJSON"
     bl_description = ("Load the buildings of a CityJSON web service (e.g. 3DBAG) around the selection, the 3D "
                       "cursor or a point, as city objects with surfaces and attributes")
 
-    @classmethod
-    def poll(cls, context):
-        if background_job.is_running():
-            cls.poll_message_set("Another load is running")
-            return False
-        return True
-
-    def execute(self, context):
+    def build_job(self, context):
         p, area = props(context), tiles3d.props(context)
         src = ca.SOURCES.get(p.source)
         why = default_point_reason(context, area, src)
@@ -138,11 +131,10 @@ class CGML3_OT_CityJSONURLLoad(Operator):
             fetcher = net.Fetcher(url, use_cache=False)
         except (ValueError, ImportError) as exc:
             self.report({'ERROR'}, str(exc))
-            return {'CANCELLED'}
+            return None
         key = p.source if p.source != "CUSTOM" else "cityjson"
         path = os.path.join(cache_dir(), f"{key}_{bbox[0]:.0f}_{bbox[1]:.0f}_{bbox[2]:.0f}_{bbox[3]:.0f}.city.json")
-        lod, max_features, scene_name = p.lod.strip() or None, p.max_features, context.scene.name
-        report = self.report if bpy.app.background else None
+        lod, max_features = p.lod.strip() or None, p.max_features
 
         def worker(job):
             doc, stats = ca.fetch_document(url, bbox, fetcher, max_features=max_features,
@@ -152,40 +144,31 @@ class CGML3_OT_CityJSONURLLoad(Operator):
                 json.dump(doc, fh, separators=(",", ":"))
             return stats
 
-        def on_done(stats, error, cancelled):
-            say = report or tiles3d._notify
-            if cancelled:
-                say({'WARNING'}, "CityJSON load cancelled")
-                return
-            if error is not None:
-                say({'ERROR'}, tiles3d.strip_queries(f"CityJSON load failed: {error}"))
-                return
-            say(*_open(bpy.data.scenes.get(scene_name), path, lod, stats))
+        def steps(job):
+            try:
+                stats = yield background_job.in_thread(worker, job, free=True)
+            except Exception as exc:
+                raise background_job.JobFailed(tiles3d.strip_queries(str(exc))) from None
+            job.scene()
+            yield background_job.last_step("building the scene")
+            job.result(*_open(path, lod, stats))
 
-        job = background_job.Job("cityjson_url", worker, on_done=on_done, label="CityJSON")
-        if background_job.start(job, context) is None:
-            self.report({'ERROR'}, "Another background job is running")
-            return {'CANCELLED'}
-        return {'FINISHED'}
+        return background_job.Job(f"Loading {src.label if src else 'CityJSON'}", steps, name="cityjson_url")
 
 
-def _open(scene, path, lod, stats):
-    """Build the downloaded file like Open does; ``(level set, message)``."""
+def _open(path, lod, stats):
+    """Build the downloaded file like Open does; ``(level, message)``."""
     from ..common.import_landing import ImportSnapshot, finish_import
-    from ..common.unified_builder import import_cityjson_with_builder
-    if scene is None:
-        return {'ERROR'}, "CityJSON load: the scene is gone"
-    ctx = bpy.context
-    if ctx.scene != scene:
-        return {'ERROR'}, "CityJSON load: switch back to the scene the load started in and load again"
+    from ..common.unified_builder import import_cityjson_with_builder, removed_on_failure
     snapshot = ImportSnapshot()
     try:
-        notices, not_loaded = import_cityjson_with_builder(path, ctx, lod=lod)
+        with removed_on_failure():
+            notices, not_loaded = import_cityjson_with_builder(path, bpy.context, lod=lod)
     except Exception as exc:   # CRS conflict, unreadable document, ...
-        return {'ERROR'}, f"CityJSON load failed: {exc}"
-    level, message, _summary = finish_import(ctx, snapshot, frame=not bpy.app.background, warnings=notices,
+        raise background_job.JobFailed(str(exc)) from exc
+    level, message, _summary = finish_import(bpy.context, snapshot, frame=not bpy.app.background, warnings=notices,
                                              not_loaded=not_loaded)
-    return {level}, f"{message} ({stats['buildings']} from the service, {stats['pages']} page(s))"
+    return level, f"{message} ({stats['buildings']} from the service, {stats['pages']} page(s))"
 
 
 classes = (CGML3_CityJSONURLProps, CGML3_OT_CityJSONURLLoad)

@@ -6,13 +6,15 @@
 ``with busy("Exporting"):`` sets the wait cursor and the status-bar text and puts both back when the outermost block
 ends, also after an error. A nested block (a check runs an export) shows its own text meanwhile. ``each_building`` and
 ``progress`` report a loop; what runs nested inside a reporting loop stays silent. Without a window (``blender -b``)
-nothing is shown."""
+nothing is shown. In a step of a background job the text goes to the job's status line instead."""
 from __future__ import annotations
 
 import time
 from contextlib import contextmanager
 
 import bpy
+
+from ..common import background_job
 
 REDRAW_S = 0.2   # at most one status-bar redraw per this time inside a loop
 
@@ -38,6 +40,11 @@ def _show(text):
 @contextmanager
 def busy(text):
     global _window, _loop
+    job = background_job.stepping()
+    if job is not None:  # redraw_timer inside the runner's modal operator would draw in the middle of its step
+        job.set_progress(0, 0, text)
+        yield
+        return
     wm = bpy.context.window_manager
     # an agent's call comes from a timer, where the context has no window
     window = _window or bpy.context.window or next(iter(wm.windows), None)
@@ -69,6 +76,10 @@ def busy(text):
 def progress(i, n, text):
     """The innermost open block works on item ``i`` (from 1) of ``n``: ``text`` says so ("Exporting 12 of 300 ...")."""
     global _loop
+    job = background_job.stepping()
+    if job is not None:
+        job.set_progress(0, 0, text)
+        return
     if not _texts or (_loop is not None and _loop < len(_texts)):
         return
     _loop = len(_texts)

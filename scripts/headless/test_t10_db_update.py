@@ -272,7 +272,8 @@ def case_terminate(uc, bc, s):
     old_tree = tree_ids([fid])
     others_before = checksum(exclude=old_tree)
     lm_before = last_modified(exclude=old_tree)
-    temp_before = set(os.listdir(bc._temp_dir)) if bc._temp_dir and os.path.isdir(bc._temp_dir) else set()
+    job_dirs = lambda: {n for n in os.listdir(tempfile.gettempdir()) if n.startswith("cgml_job_")}  # noqa: E731
+    temp_before = job_dirs()
     activate(root)
     t = time.perf_counter()
     res = call(bpy.ops.cgml3.db_update_feature, dry_run=False, mode='TERMINATE', confirmed=True,
@@ -305,7 +306,7 @@ def case_terminate(uc, bc, s):
     if r is not None:
         z = world_zmax(r)
         check(abs(z - edited_zmax) < 0.01, "reloaded model has the edited roof", f"{z:.3f} vs {edited_zmax:.3f}")
-    left = set(os.listdir(bc._temp_dir)) - temp_before if bc._temp_dir and os.path.isdir(bc._temp_dir) else set()
+    left = job_dirs() - temp_before
     check(not left, "temporary export removed", ", ".join(sorted(left)))
 
 

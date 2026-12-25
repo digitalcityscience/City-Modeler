@@ -29,10 +29,9 @@ from ..citydb import credentials, errors as db_errors, models
 from ..citydb.connection import (
     DEFAULT_MAINTENANCE_DB, DEFAULT_SCHEMA, SSL_MODES, CityDBTarget, ServerProfile, parse_port,
 )
-from ..common import background
+from ..common import background_job
 
 ADDON_PACKAGE = __package__.rsplit(".", 1)[0]
-DISCOVER_JOB = "citydb-discover"
 
 SSL_ITEMS = [
     ("disable", "Disable", "No SSL"),
@@ -87,7 +86,7 @@ def _unique_profile_name(prefs, base: str) -> str:
 # ---------------------------------------------------------------------------
 def _reset_discovery(context) -> None:
     wm = getattr(context, "window_manager", None) or bpy.context.window_manager
-    if wm is None or background.is_running(DISCOVER_JOB):
+    if wm is None or wm.cgml3_db_state == "RUNNING":
         return
     wm.cgml3_db_models.clear()
     wm.cgml3_db_models_index = -1
@@ -323,7 +322,7 @@ def _apply_discovery(wm, profile, scene, result, error) -> None:
     print(f"[3DCityDB] {models.discovery_summary(result)} ({result.seconds:.2f} s)")
 
 
-class CGML3_OT_DBDiscover(Operator):
+class CGML3_OT_DBDiscover(background_job.JobOperator, Operator):
     bl_idname = "cgml3.db_discover"
     bl_label = "Connect & Discover"
     bl_description = (
@@ -333,59 +332,52 @@ class CGML3_OT_DBDiscover(Operator):
 
     @classmethod
     def poll(cls, context):
-        if background.is_running(DISCOVER_JOB):
-            cls.poll_message_set("Discovery is running")
-            return False
         if active_profile(context) is None:
             cls.poll_message_set("Add a server first")
             return False
-        return True
+        return super().poll(context)
 
-    def execute(self, context):
+    def build_job(self, context):
         from ..citydb import client
 
         profile = active_profile(context)
         server = profile.server()
         if not server.host:
             self.report({'ERROR'}, "Enter a host name")
-            return {'CANCELLED'}
+            return None
         if not client.available():
             self.report({'ERROR'}, db_errors.user_message(db_errors.DRIVER_MISSING))
-            return {'CANCELLED'}
+            return None
 
-        wm = context.window_manager
         password, _source = credentials.lookup(server.key)
 
-        if bpy.app.background:
-            _result, error = discover_sync(context, profile, password)
-            if error:
-                self.report({'ERROR'}, error.message)
-                return {'CANCELLED'}
-            self.report({'INFO'}, wm.cgml3_db_message)
-            return {'FINISHED'}
-
-        wm.cgml3_db_state = "RUNNING"
-        wm.cgml3_db_message = f"Connecting to {server.host}:{server.port} ..."
         databases = profile.database_filter() or None
         profile_name = profile.name
-        scene_name = context.scene.name
 
-        def _work():
+        def work():
             return client.discover(server, password, databases=databases)
 
-        def _done(result, error):
-            wm_now = bpy.context.window_manager
+        def steps(job):
+            wm = bpy.context.window_manager
+            wm.cgml3_db_state = "RUNNING"
+            wm.cgml3_db_message = f"Connecting to {server.host}:{server.port} ..."
+            result = error = None
+            try:
+                result, _used = yield background_job.in_thread(work, free=True)
+            except Exception as exc:
+                error = exc
+            finally:
+                wm = bpy.context.window_manager
+                wm.cgml3_db_state, wm.cgml3_db_message = "IDLE", ""
             prefs = addon_prefs()
             prof = prefs.db_profiles.get(profile_name) if prefs else None
-            scene = bpy.data.scenes.get(scene_name) or bpy.context.scene
             if prof is None:
-                wm_now.cgml3_db_state = "IDLE"
                 return
-            _apply_discovery(wm_now, prof, scene, result[0] if result else None, error)
+            _apply_discovery(wm, prof, bpy.context.scene, result, error)
             refresh_password_state()
+            job.result('ERROR' if error else 'INFO', wm.cgml3_db_message)
 
-        background.run(DISCOVER_JOB, _work, _done)
-        return {'FINISHED'}
+        return background_job.Job(f"Connecting to {server.host}", steps, undo=False)
 
 
 # ---------------------------------------------------------------------------
@@ -438,9 +430,9 @@ class CGML3_OT_DBSetPassword(Operator):
         has_password = bool(self.password)
         self.password = ""
         refresh_password_state(context)
-        if has_password:
+        if has_password and bpy.ops.cgml3.db_discover.poll():
             # Usually the password was asked for because discovery needed it.
-            bpy.ops.cgml3.db_discover()
+            bpy.ops.cgml3.db_discover('INVOKE_DEFAULT')
         return {'FINISHED'}
 
 

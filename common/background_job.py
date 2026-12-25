@@ -1,312 +1,591 @@
 # Blender Plugin: 3DCityDB / CityGML - Importer / Exporter
 # Year: 2026
 # common/background_job.py
-"""Long jobs without freezing Blender (T08; T09 uses the same runner).
+"""The one runner for long operations: the window stays alive, Esc cancels, one undo step at the end.
 
-A :class:`Job` has a worker function that produces plain data in a thread and
-must not touch bpy. It hands results to the main thread with
-:meth:`Job.post`; a modal timer operator drains those messages with a time
-budget per tick (``TICK_BUDGET_S``), shows progress (``wm.progress_*`` and
-the status bar) and cancels on Esc. Only one job runs at a time.
+A job is a generator that runs on the main thread, ``Job(title, steps)`` with ``steps(job)`` returning it. It yields
 
-``bpy.app.background`` has no event loop: :func:`start` then runs the job
-synchronously, so headless tests see the same result. :class:`JobDriver`
-exposes the tick loop for benchmarks.
+- ``progress(done, total, text)``: a step ended ("120 of 300 buildings");
+- ``result = yield in_thread(fn, *args)``: ``fn`` runs in a worker thread (plain data only, never ``bpy``); with
+  ``free=True`` the user may work normally meanwhile, so hold no ``bpy`` reference across it;
+- ``last_step(text)``: what follows cannot be cancelled.
+
+``run(job)`` drives it to the end inside the call (scripts, agents, tests, ``blender -b``), ``start(job)`` from a modal
+timer operator. Same generator, same result. A cancelled or failed job is closed: roll back in the generator's
+``except BaseException`` / ``finally``. The rules for job authors are in AGENTS.md, section "Jobs".
 """
 
 from __future__ import annotations
 
 import queue
+import shutil
+import sys
+import tempfile
 import threading
 import time
 import traceback
-from typing import Any, Callable, Dict, Optional
+from collections import deque
+from contextlib import nullcontext
+from typing import Any, NamedTuple, Optional
 
 import bpy
 
-TICK_INTERVAL_S = 0.05
-TICK_BUDGET_S = 0.02
-
-_current: Optional["JobDriver"] = None
+INTERVAL_S = 0.01                        # between two timer events
+MIN_BUDGET_S, MAX_BUDGET_S = 0.016, 0.1  # work per tick: twice what a redraw costs, within these
+REDRAW_S = 0.08                          # between two redraws the runner asks for
+CANCEL_WAIT_S = 2.0                      # Esc: time a worker thread gets to stop by itself
+THREAD_SWITCH_S = 0.0005                 # with Python's 5 ms a busy worker thread leaves the window 4 frames per second
 
 
 class JobCancelled(Exception):
-    pass
+    """Raised by a worker that saw ``job.cancelled()``."""
+
+
+class JobFailed(Exception):
+    """An expected failure: its text is the reason the user reads, without a traceback."""
+
+
+class JobBusy(RuntimeError):
+    """A second job was run while one is running."""
+
+
+class progress(NamedTuple):
+    done: int
+    total: int
+    text: str = ""
+
+
+class last_step(NamedTuple):
+    text: str = ""
+
+
+class in_thread:
+    """``fn`` may take the job itself, for ``job.set_progress``, ``job.cancelled`` and ``job.post``; ``on_message``
+    gets what it posts, on the main thread and before the generator goes on."""
+
+    def __init__(self, fn, *args, free=False, on_message=None):
+        self.fn, self.args, self.free, self.on_message = fn, args, free, on_message
+        self.result = self.error = None
+        self.done = threading.Event()
+        self.thread: Optional[threading.Thread] = None
+
+    def work(self):
+        try:
+            self.result = self.fn(*self.args)
+        except BaseException as exc:  # raised again in the generator
+            self.error = exc
+        finally:
+            self.done.set()
+
+    def start(self):
+        self.thread = threading.Thread(target=self.work, name="city-modeler-job", daemon=True)
+        self.thread.start()
 
 
 class Job:
-    """Worker + main-thread callbacks.
+    """``title`` names it for the user ("Opening S.gml"). The generator tells its result with ``job.result(level,
+    text)``, sets ``job.changed`` once something stays in the scene even when it is cancelled, and ``job.then`` to a
+    job that follows. ``undo=False``: it changes nothing that Ctrl+Z should bring back. ``object_mode=True``: Edit
+    Mode is left before the first step."""
 
-    ``worker(job)`` runs in a thread (no bpy), may call ``job.post(msg)``,
-    ``job.set_progress(done, total, text)`` and should stop when
-    ``job.cancelled()``. ``on_message(msg)``, ``on_tick()`` (once per tick,
-    before the messages; returns True after heavy work so the tick drains
-    nothing more) and ``on_done(result, error, cancelled)`` run on the main
-    thread.
-    """
-
-    def __init__(
-        self,
-        name: str,
-        worker: Callable[["Job"], Any],
-        *,
-        on_message: Optional[Callable[[Any], None]] = None,
-        on_done: Optional[Callable[[Any, Optional[BaseException], bool], None]] = None,
-        on_tick: Optional[Callable[[], None]] = None,
-        label: str = "",
-    ):
-        self.name = name
-        self.label = label or name
-        self.worker = worker
-        self.on_message = on_message
-        self.on_done = on_done
-        self.on_tick = on_tick
+    def __init__(self, title: str, steps, *, name: str = "", undo: bool = True, object_mode: bool = False):
+        self.title, self.steps, self.name = title, steps, name
+        self.undo, self.object_mode = undo, object_mode
+        self.state = "waiting"          # then starting, running, and done, cancelled or failed
+        self.free = self.last = self.changed = False
+        self.level, self.message = 'INFO', ""
+        self.error: Optional[BaseException] = None
+        self.then: Optional[Job] = None
+        self.stats = {"ticks": 0, "max_tick_s": 0.0, "max_last_s": 0.0, "max_gap_s": 0.0}
+        self.progress = progress(0, 0)
+        self._scene = bpy.context.scene.session_uid
+        self._gen = self._task = self._dir = self._cancelled_at = self._tick_end = None
+        self._t0 = time.perf_counter()
         self._cancel = threading.Event()
         self._messages: "queue.SimpleQueue[Any]" = queue.SimpleQueue()
-        self._progress = (0, 0, "")
-        self._lock = threading.Lock()
 
-    # worker side
-    def post(self, msg: Any) -> None:
-        self._messages.put(msg)
-
+    # --- for the generator and its worker thread
     def set_progress(self, done: int, total: int, text: str = "") -> None:
-        with self._lock:
-            self._progress = (done, total, text)
+        self.progress = progress(done, total, text)
+
+    def what(self) -> str:
+        done, total, text = self.progress
+        return f"{done:,} of {total:,} {text}".rstrip() if total else text
 
     def cancelled(self) -> bool:
         return self._cancel.is_set()
 
-    # main-thread side
-    def cancel(self) -> None:
-        self._cancel.set()
+    def post(self, msg: Any) -> None:
+        self._messages.put(msg)
 
+    def result(self, level: str, text: str) -> None:
+        self.level, self.message = level, text
+
+    def temp_dir(self) -> str:
+        """A folder of this job, deleted when it ends."""
+        if self._dir is None:
+            self._dir = tempfile.mkdtemp(prefix="cgml_job_")
+        return self._dir
+
+    def scene(self):
+        """The scene the job was started in; fails when it is gone or another one is shown (after a free wait)."""
+        scene = next((s for s in bpy.data.scenes if s.session_uid == self._scene), None)
+        if scene is None:
+            raise JobFailed("the scene is gone")
+        if bpy.context.scene != scene:
+            raise JobFailed("switch back to the scene it was started in and try again")
+        return scene
+
+    # --- for the drivers
     @property
-    def progress(self):
-        with self._lock:
-            return self._progress
+    def finished(self) -> bool:
+        return self.state in {"done", "cancelled", "failed"}
 
+    def cancel(self) -> None:
+        if not self.last:
+            self._cancel.set()
 
-class JobDriver:
-    """Runs one :class:`Job`: worker thread + :meth:`tick` on the main thread."""
-
-    def __init__(self, job: Job):
-        self.job = job
-        self.result: Any = None
-        self.error: Optional[BaseException] = None
-        self.finished = False
-        self.worker_done = threading.Event()
-        self.thread: Optional[threading.Thread] = None
-        self.stats: Dict[str, Any] = {"ticks": 0, "max_tick_s": 0.0, "max_gap_s": 0.0}
-        self._last_tick_end: Optional[float] = None
-        self.t0 = time.perf_counter()
-
-    def _work(self):
-        try:
-            self.result = self.job.worker(self.job)
-        except JobCancelled:
-            self.job.cancel()
-        except BaseException as exc:  # handed to on_done
-            self.error = exc
-            traceback.print_exc()
-        finally:
-            self.worker_done.set()
-
-    def start_thread(self) -> None:
-        self.thread = threading.Thread(target=self._work, name=f"cgml3-{self.job.name}", daemon=True)
-        self.thread.start()
-
-    def run_in_this_thread(self) -> None:
-        self._work()
-
-    def tick(self, budget_s: float = TICK_BUDGET_S) -> bool:
-        """Drain messages for at most ``budget_s``; True once the job is finished."""
+    def tick(self, budget_s: float = MIN_BUDGET_S, sync: bool = False) -> bool:
+        """Work for about ``budget_s``; True once the job has ended. ``sync``: thread work runs right here."""
+        global _stepping
         if self.finished:
             return True
-        t_start = time.perf_counter()
-        if self._last_tick_end is not None:
-            gap = t_start - self._last_tick_end
-            if gap > self.stats["max_gap_s"]:
-                self.stats["max_gap_s"] = gap
-                self.stats["max_gap_at_s"] = round(t_start - self.t0, 3)
-        worker_done = self.worker_done.is_set()
-        deadline = t_start + budget_s
-        drained = True
-        # on_tick first: when it did heavy work (returned True) this tick does
-        # not drain messages too, so the two never add up to one long block
-        busy = False
-        if self.job.on_tick is not None:
-            try:
-                busy = bool(self.job.on_tick())
-            except Exception:
-                traceback.print_exc()
-        if busy and not worker_done:
-            deadline = t_start
-        while True:
-            if not worker_done and time.perf_counter() >= deadline:
-                drained = False
-                break
-            try:
-                msg = self.job._messages.get_nowait()
-            except queue.Empty:
-                break
-            if self.job.on_message is not None:
-                try:
-                    self.job.on_message(msg)
-                except Exception:
-                    traceback.print_exc()
-        done = worker_done and drained
-        if done:
-            self._finish()
-        t_end = time.perf_counter()
+        t0 = time.perf_counter()
+        if self._tick_end is not None:
+            self.stats["max_gap_s"] = max(self.stats["max_gap_s"], t0 - self._tick_end)
+        was_last = self.last
+        _stepping += 1
+        try:
+            if self._gen is None and not self.cancelled():
+                self._begin()
+            while True:
+                if self.cancelled():
+                    if self._thread_runs() and self._waited(t0) < CANCEL_WAIT_S:
+                        break
+                    raise JobCancelled
+                if not self._step(sync) or self.last != was_last or time.perf_counter() - t0 >= budget_s:
+                    break  # a new last step is shown before it blocks the window
+        except StopIteration:
+            self.finish("done")
+        except JobCancelled:
+            self.finish("cancelled")
+        except BaseException as exc:
+            self.finish("failed", exc)
+        finally:
+            _stepping -= 1
+        self._tick_end = time.perf_counter()
+        key = "max_last_s" if was_last else "max_tick_s"
         self.stats["ticks"] += 1
-        self.stats["max_tick_s"] = max(self.stats["max_tick_s"], t_end - t_start)
-        self._last_tick_end = t_end
-        return done
+        self.stats[key] = max(self.stats[key], self._tick_end - t0)
+        self.stats["seconds"] = self._tick_end - self._t0
+        return self.finished
 
-    def _finish(self) -> None:
-        self.finished = True
-        self.stats["seconds"] = time.perf_counter() - self.t0
-        if self.job.on_done is not None:
+    def _begin(self):
+        # its own state: the add-on's handlers still work, so leaving Edit Mode syncs windows and wall holes as always
+        self.state = "starting"
+        if self.object_mode and bpy.context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        self._gen = self.steps(self)
+        self.state = "running"
+
+    def _thread_runs(self) -> bool:
+        return self._task is not None and not self._task.done.is_set()
+
+    def _waited(self, now) -> float:
+        self._cancelled_at = self._cancelled_at or now
+        return now - self._cancelled_at
+
+    def _step(self, sync) -> bool:
+        """One step; False when there is nothing to do before the next tick."""
+        task = self._task
+        if task is None:
+            out = next(self._gen)
+        else:
+            ended = task.done.is_set()  # read before the messages: none can come after it
             try:
-                self.job.on_done(self.result, self.error, self.job.cancelled())
-            except Exception:
+                msg = self._messages.get_nowait()
+            except queue.Empty:
+                if not ended:
+                    return False
+            else:
+                if task.on_message is not None:
+                    task.on_message(msg)
+                return True
+            self._end_thread()
+            out = self._gen.throw(task.error) if task.error is not None else self._gen.send(task.result)
+        if isinstance(out, in_thread):
+            self._task, self.free = out, out.free
+            if sync:
+                out.work()
+            else:
+                _fast_switch(True)
+                out.start()
+        elif isinstance(out, last_step):
+            self.last = not self.cancelled()
+            self.progress = progress(0, 0, out.text)
+        elif isinstance(out, progress):
+            self.progress = out
+            if sync and not bpy.app.background:
+                from ..shared import busy
+                busy.progress(out.done or 1, out.total or 1, f"{self.title}: {self.what()}")
+        else:
+            raise TypeError(f"a job yields progress, in_thread or last_step, not {out!r}")
+        return True
+
+    def _end_thread(self):
+        self._task, self.free = None, False
+        _fast_switch(False)
+
+    def finish(self, state: str, error: Optional[BaseException] = None, push: bool = True) -> None:
+        """End the job: roll back, delete its temp folder, one undo step, the result line."""
+        if self.finished:
+            return
+        self.state, self.error = state, error
+        if state != "done":
+            self._cancel.set()  # an abandoned worker thread stops at its next look
+        self._end_thread()
+        if self._gen is not None:
+            try:
+                self._gen.close()
+            except BaseException as exc:
                 traceback.print_exc()
+                self.state, self.error = "failed", self.error or exc
+        if self._dir is not None:
+            shutil.rmtree(self._dir, ignore_errors=True)
+        if self.state != "done" and not self.message:
+            kept = "What was finished stays; Ctrl+Z removes it." if self.changed else "Nothing was changed."
+            if self.state == "cancelled":
+                self.result('WARNING', f"Cancelled: {self.title}. {kept}")
+            else:
+                why = (str(self.error).strip().splitlines() or [""])[-1][:300].rstrip(".")
+                self.result('ERROR', f"{self.title} failed: {why or type(self.error).__name__}. {kept}")
+        if self.error is not None and not isinstance(self.error, JobFailed):
+            traceback.print_exception(self.error)
+        if push and self.undo and (self.state == "done" or self.changed):
+            try:
+                bpy.ops.ed.undo_push(message=self.title)
+            except RuntimeError:  # blender -b without a window: no undo
+                pass
 
 
-def current() -> Optional[JobDriver]:
-    return _current if (_current is not None and not _current.finished) else None
+# --------------------------------------------------------------------------- one job at a time
+_queue: "deque[Job]" = deque()
+_current: Optional[Job] = None
+_stepping = 0            # > 0 while a job's own code runs: what it calls is not a second job
+_old_switch: Optional[float] = None
 
 
-def is_running() -> bool:
-    return current() is not None
+def _fast_switch(on: bool) -> None:
+    global _old_switch
+    if on and _old_switch is None:
+        _old_switch = sys.getswitchinterval()
+        sys.setswitchinterval(THREAD_SWITCH_S)
+    elif not on and _old_switch is not None:
+        sys.setswitchinterval(_old_switch)
+        _old_switch = None
+
+
+def running() -> Optional[Job]:
+    """The job that runs, or is about to."""
+    return _current or (_queue[0] if _queue else None)
+
+
+def refusal() -> str:
+    """Why no other job may start now, "" when it may. The job's own calls are not refused."""
+    job = running()
+    return f"{job.title} is still running: wait for it or press Esc" if job is not None and not _stepping else ""
+
+
+def stepping() -> Optional[Job]:
+    """The background job whose step makes this very call."""
+    return _current if _stepping and JobRunner.live is not None else None
+
+
+def in_scene_phase() -> bool:
+    """A job changes the scene between redraws: the add-on's handlers stay out of it."""
+    return JobRunner.live is not None and _current is not None and _current.state == "running" and not _current.free
 
 
 def cancel_current() -> bool:
-    drv = current()
-    if drv is None:
+    job = running()
+    if job is not None:
+        job.cancel()
+    return job is not None
+
+
+def _next() -> Optional[Job]:
+    global _current
+    if _current is None and _queue:
+        _current = _queue.popleft()
+    return _current
+
+
+def _ended(job: Job) -> None:
+    global _current
+    _current = None
+    if job.state == "done" and job.then is not None:
+        _queue.appendleft(job.then)
+
+
+def _shown(job: Job):
+    """A window that waits for ``run`` says why."""
+    if bpy.app.background:
+        return nullcontext()
+    from ..shared.busy import busy
+    return busy(job.title)
+
+
+def _drain(job: Job) -> Job:
+    """Drive ``job`` and what follows it to the end; the last one that ran."""
+    global _current
+    why = refusal()
+    if why:
+        raise JobBusy(why)
+    outer = _current
+    try:
+        while True:
+            _current = job
+            with _shown(job):
+                while not job.tick(float("inf"), sync=True):
+                    pass
+            if job.state != "done" or job.then is None:
+                return job
+            job = job.then
+    finally:
+        _current = outer
+
+
+def run(job: Job) -> Job:
+    """Drive ``job`` to the end inside this call; an error in it reaches the caller. Returns the last job that ran
+    (``job`` or one it named in ``then``)."""
+    job = _drain(job)
+    if job.error is not None:
+        raise job.error
+    return job
+
+
+def start(job: Job) -> None:
+    """Drive ``job`` in the background, after those that wait already."""
+    if bpy.app.background:  # no event loop
+        run(job)
+        return
+    _queue.append(job)
+    if JobRunner.live is None:
+        try:
+            with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
+                bpy.ops.cgml3.background_job('INVOKE_DEFAULT')
+        except BaseException:
+            _queue.remove(job)
+            job.finish("cancelled", push=False)
+            raise
+
+
+def cancel_all() -> None:
+    """Stop at once, without an undo step or a message: another file, quit, or the add-on goes."""
+    waiting = list(_queue)
+    _queue.clear()
+    job, live = _current, JobRunner.live
+    if live is not None:
+        live.stop()
+        if job is not None and not job.finished:
+            task = job._task
+            job._cancel.set()
+            if task is not None:
+                task.thread.join(1.0)  # it may still write into the job's folder
+            job.finish("cancelled", push=False)
+            _ended(job)
+    for job in waiting:
+        job.finish("cancelled", push=False)
+
+
+# --------------------------------------------------------------------------- operators
+def _poll_idle(cls, context):
+    why = refusal()
+    if why:
+        cls.poll_message_set(why)
+    return not why
+
+
+poll_idle = classmethod(_poll_idle)  # ``poll = background_job.poll_idle`` in an operator that is not a JobOperator
+
+
+class JobOperator:
+    """Mixin of an operator that starts a job: ``build_job(context)`` returns it, or None after a ``self.report``.
+    A button, menu or dialog starts it in the background; a script (EXEC) gets the finished result. No 'UNDO' in
+    ``bl_options``: the job pushes its own step."""
+
+    poll = poll_idle
+
+    def execute(self, context):
+        job = self.build_job(context)
+        if job is None:
+            return {'CANCELLED'}
+        if self.options.is_invoke and not bpy.app.background:
+            start(job)
+            return {'FINISHED'}
+        job = _drain(job)
+        if job.error is not None and not isinstance(job.error, JobFailed):
+            raise job.error
+        if job.message:
+            self.report({job.level}, job.message)
+        return {'FINISHED'} if job.state == "done" and job.level != 'ERROR' else {'CANCELLED'}
+
+
+_LOOK = {'NONE', 'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE', 'WINDOW_DEACTIVATE', 'MIDDLEMOUSE', 'TRACKPADPAN',
+         'TRACKPADZOOM', 'MOUSEROTATE', 'MOUSESMARTZOOM', 'NDOF_MOTION'}
+
+
+def _looks(e) -> bool:
+    """Events that only move the view. Alt+wheel changes the frame and Ctrl+Numpad 0 the camera: not those."""
+    return e.type in _LOOK or (not (e.ctrl or e.alt or e.oskey) and e.type != 'NUMPAD_ENTER'
+                               and e.type.startswith(('WHEEL', 'NUMPAD_')))
+
+
+def _filter(event):
+    job = running()
+    if job is None:
+        return {'PASS_THROUGH'}
+    if event.type == 'ESC' and event.value == 'PRESS' and not job.last:
+        job.cancel()
+        return {'RUNNING_MODAL'}
+    return {'PASS_THROUGH'} if job.free or event.type == 'TIMER' or _looks(event) else {'RUNNING_MODAL'}
+
+
+class CGML3_OT_job_guard(bpy.types.Operator):
+    """A modal operator sees the events of one window: this one keeps the others look-only"""
+    bl_idname = "cgml3.job_guard"
+    bl_label = "City Modeler Is Working"
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        return _filter(event) if JobRunner.live is not None else {'FINISHED', 'PASS_THROUGH'}
+
+
+class JobRunner(bpy.types.Operator):
+    """Drives the waiting jobs, one after the other"""
+    bl_idname = "cgml3.background_job"
+    bl_label = "City Modeler Is Working"
+    bl_options = {'INTERNAL'}
+
+    live = None  # the instance that runs
+    _shown_at = _tick_end = 0.0
+
+    def invoke(self, context, event):
+        if JobRunner.live is not None:
+            return {'CANCELLED'}
+        wm = context.window_manager
+        self._timer = wm.event_timer_add(INTERVAL_S, window=context.window)
+        wm.modal_handler_add(self)
+        self._guarded = {context.window.as_pointer()}
+        self._budget, self._redraw_at, self._drawn, self._text = MIN_BUDGET_S, 0.0, False, ""
+        JobRunner.live = self
+        return {'RUNNING_MODAL'}
+
+    def stop(self) -> None:
+        JobRunner.live = None
+        bpy.context.window_manager.event_timer_remove(self._timer)
+        try:
+            _redraw()
+        except Exception:  # Blender is closing
+            pass
+
+    def cancel(self, context):  # another file, quit, its window closed; not called for the other ends
+        if JobRunner.live is self:
+            cancel_all()
+
+    def modal(self, context, event):
+        if JobRunner.live is not self:
+            return {'CANCELLED', 'PASS_THROUGH'}
+        if event.type != 'TIMER':
+            return _filter(event)
+        try:
+            self._tick(context)
+        except Exception:  # Blender would drop the operator without cancel() and leave its timer
+            traceback.print_exc()
+            cancel_all()
+        return {'PASS_THROUGH'} if JobRunner.live is self else {'FINISHED', 'PASS_THROUGH'}
+
+    def _tick(self, context):
+        for window in context.window_manager.windows:
+            if window.as_pointer() not in self._guarded:
+                self._guarded.add(window.as_pointer())
+                with context.temp_override(window=window):
+                    bpy.ops.cgml3.job_guard('INVOKE_DEFAULT')
+        now = time.perf_counter()
+        if now < self._redraw_at:  # a second timer event before the last step's text is drawn
+            return
+        if self._drawn:
+            self._budget = min(MAX_BUDGET_S, max(MIN_BUDGET_S, 2 * (now - self._tick_end)))
+            self._drawn = False
+        job = _next()
+        was_last = job.last
+        if job.tick(self._budget):
+            _ended(job)
+            if job.message:
+                notify(job.level, job.message)
+            if not _queue:
+                self.stop()
+                return
+        text, now = status_text(), time.perf_counter()
+        if job.last and not was_last:
+            self._redraw_at = now + INTERVAL_S / 2
+        elif now - self._shown_at < REDRAW_S or (text == self._text and job._thread_runs()):
+            self._tick_end = now
+            return
+        _redraw()
+        self._text, self._shown_at, self._drawn = text, now, True
+        self._tick_end = time.perf_counter()
+
+
+# --------------------------------------------------------------------------- what the user reads
+def status_text() -> str:
+    job = running()
+    if job is None:
+        return ""
+    if job.cancelled():
+        return f"{job.title}: cancelling"
+    return " · ".join(filter(None, (": ".join(filter(None, (job.title, job.what()))),
+                                    "you can keep working" if job.free else "",
+                                    "cannot be cancelled" if job.last else "Esc cancels")))
+
+
+def draw_running(layout) -> bool:
+    """The running job and those that wait; False when there is none."""
+    job = running()
+    if job is None:
         return False
-    drv.job.cancel()
+    done, total, _text = job.progress
+    if total:
+        layout.progress(factor=min(1.0, done / total), type='BAR', text=status_text())
+    else:
+        layout.label(text=status_text(), icon='SORTTIME')
+    before = job
+    for waiting in _queue:
+        if waiting is not job:
+            layout.label(text=f"Waiting: {waiting.title} after {before.title}")
+            before = waiting
     return True
 
 
-def start(job: Job, context=None, *, manual: bool = False) -> Optional[JobDriver]:
-    """Start ``job``; None when another job is running.
+def _draw_status_bar(self, context):
+    draw_running(self.layout)
 
-    In the UI a modal timer operator ticks the job; in background mode it
-    runs synchronously before this returns. ``manual`` starts the worker
-    thread and leaves the ticking to the caller (benchmarks).
-    """
-    global _current
-    if is_running():
-        return None
-    drv = JobDriver(job)
-    _current = drv
-    if manual:
-        drv.start_thread()
-        return drv
+
+def notify(level: str, message: str) -> None:
+    """Tell the person something no operator can report any more: a popup, and the console."""
+    print(f"[City Modeler] {message}")
     if bpy.app.background:
-        drv.run_in_this_thread()
-        while not drv.tick(budget_s=1e9):
-            pass
-        return drv
-    drv.start_thread()
+        return
+    icon = {'INFO': 'INFO', 'WARNING': 'ERROR', 'ERROR': 'CANCEL'}.get(level, 'INFO')
     try:
-        res = bpy.ops.cgml3.background_job('INVOKE_DEFAULT')
-    except RuntimeError:
-        res = {'CANCELLED'}
-    if 'RUNNING_MODAL' not in res:
-        # no window to host the modal operator: plain timer, no Esc
-        def _poll():
-            return None if drv.tick() else TICK_INTERVAL_S
-        bpy.app.timers.register(_poll, first_interval=TICK_INTERVAL_S)
-    return drv
-
-
-def _status_text(drv: JobDriver) -> str:
-    done, total, text = drv.job.progress
-    pct = f" {100.0 * done / total:.0f}%" if total else ""
-    return f"{drv.job.label}{pct}{(' · ' + text) if text else ''} · Esc to cancel"
-
-
-class CGML3_OT_background_job(bpy.types.Operator):
-    """Progress and Esc handling of the running background job"""
-    bl_idname = "cgml3.background_job"
-    bl_label = "CityGML background job"
-    bl_options = {'INTERNAL'}
-
-    _timer = None
-    _last_tick = 0.0
-
-    def invoke(self, context, event):
-        drv = current()
-        if drv is None or context.window is None:
-            return {'CANCELLED'}
-        wm = context.window_manager
-        self._timer = wm.event_timer_add(TICK_INTERVAL_S, window=context.window)
-        wm.modal_handler_add(self)
-        wm.progress_begin(0, 100)
-        return {'RUNNING_MODAL'}
-
-    def _end(self, context):
-        wm = context.window_manager
-        if self._timer is not None:
-            wm.event_timer_remove(self._timer)
-            self._timer = None
-        try:
-            wm.progress_end()
-        except Exception:
-            pass
-        try:
-            context.workspace.status_text_set(None)
-        except Exception:
-            pass
-
-    def modal(self, context, event):
-        drv = _current
-        if drv is None or drv.finished:
-            self._end(context)
-            return {'FINISHED'}
-        if event.type == 'ESC' and event.value == 'PRESS':
-            drv.job.cancel()
-            try:
-                context.workspace.status_text_set(f"{drv.job.label} · cancelling")
-            except Exception:
-                pass
-            return {'RUNNING_MODAL'}
-        # Event has no reference to its timer: any TIMER event may tick, at most
-        # once per interval (other add-ons' timers must not speed it up).
-        if event.type != 'TIMER':
-            return {'PASS_THROUGH'}
-        now = time.perf_counter()
-        if now - self._last_tick < TICK_INTERVAL_S * 0.8:
-            return {'PASS_THROUGH'}
-        self._last_tick = now
-        finished = drv.tick()
-        done, total, _ = drv.job.progress
-        if total:
-            context.window_manager.progress_update(min(100.0, 100.0 * done / total))
-        try:
-            context.workspace.status_text_set(_status_text(drv))
-        except Exception:
-            pass
-        if finished:
-            self._end(context)
-            tag_redraw_all()
-            return {'FINISHED'}
-        return {'PASS_THROUGH'}
-
-    def cancel(self, context):
-        # Blender dropped the operator (window closed, file loaded): stop the
-        # job and let a plain timer finish it, so the next job can start.
-        self._end(context)
-        drv = _current
-        if drv is not None and not drv.finished:
-            drv.job.cancel()
-
-            def _poll():
-                return None if drv.tick() else TICK_INTERVAL_S
-            bpy.app.timers.register(_poll, first_interval=TICK_INTERVAL_S)
+        bpy.context.window_manager.popup_menu(lambda self, ctx: self.layout.label(text=message),
+                                              title="City Modeler", icon=icon)
+    except Exception:
+        pass
 
 
 def tag_redraw_all() -> None:
@@ -315,8 +594,33 @@ def tag_redraw_all() -> None:
         return
     for window in wm.windows:
         for area in window.screen.areas:
-            if area.type in {"VIEW_3D", "PROPERTIES"}:
+            if area.type in {'VIEW_3D', 'PROPERTIES', 'PREFERENCES'}:
                 area.tag_redraw()
 
 
-classes = (CGML3_OT_background_job,)
+def _redraw() -> None:
+    for window in bpy.context.window_manager.windows:
+        window.workspace.status_text_set(None)  # nothing else redraws the status bar
+    tag_redraw_all()
+
+
+@bpy.app.handlers.persistent
+def _on_undo_pre(*_args):
+    """A script's undo gets past the event filter, and every object the job holds is dead after it."""
+    if in_scene_phase():
+        _current.cancel()
+
+
+classes = (CGML3_OT_job_guard, JobRunner)
+
+
+def register():
+    bpy.types.STATUSBAR_HT_header.append(_draw_status_bar)
+    bpy.app.handlers.undo_pre.append(_on_undo_pre)
+
+
+def unregister():
+    """Before any class goes: Blender drops a running operator silently and leaves its timer."""
+    cancel_all()
+    bpy.types.STATUSBAR_HT_header.remove(_draw_status_bar)
+    bpy.app.handlers.undo_pre.remove(_on_undo_pre)

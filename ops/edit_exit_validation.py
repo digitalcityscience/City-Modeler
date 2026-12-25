@@ -42,6 +42,7 @@ from bpy.app.handlers import persistent
 from bpy.props import EnumProperty, StringProperty
 from bpy.types import Operator
 
+from ..common import background_job
 from ..shared.authoring_core.blender.guards import refuse_if_record_backed
 from ..shared.authoring_core.blender.registry import resolve
 from ..shared.edit_exit_validation import (
@@ -130,7 +131,7 @@ def _flag_ambiguous(pair) -> None:
         "guessing. Run 'Fit Opening to Wall Hole' or 'Fit Wall Hole to Opening' "
         "(Check > Repairs) to pick the authoritative side."
     )
-    if bpy.app.background:
+    if bpy.app.background or background_job.running() is not None:  # no dialog in the middle of a job
         return
     try:
         bpy.ops.cgml.resolve_ambiguous_sync('INVOKE_DEFAULT', **conflict._asdict())
@@ -276,6 +277,8 @@ def _process_mode_transitions() -> None:
 
 @persistent  # AB-16: opening a file must not switch the sync off
 def _on_depsgraph_update(scene, depsgraph):
+    if background_job.in_scene_phase():
+        return
     try:
         _process_mode_transitions()
     except Exception:

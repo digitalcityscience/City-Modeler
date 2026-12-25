@@ -23,14 +23,12 @@
 
 from __future__ import annotations
 
-import atexit
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Dict, Iterable, List, Optional, Sequence, Set
 
@@ -42,6 +40,7 @@ from ..citydb import errors as db_errors
 from ..citydb.catalog import CatalogRow
 from ..citydb.connection import CityDBTarget
 from ..common import background_job
+from ..common.unified_builder import removed_on_failure
 from ..shared.browse.gml_index import FeatureIndexEntry
 from ..shared.browse.proxy_geometry import build_proxy_arrays
 from ..shared.browse.selection import DEFAULT_LOAD_LIMIT, format_levels, limit_message, lod_summary
@@ -56,7 +55,6 @@ from .browse_gml import (
     _apply_origin,
     _browse_import_filters,
     _ensure_proxy,
-    _notify,
     _redraw_views,
     _remove_empty_collections,
     _remove_objects,
@@ -101,31 +99,6 @@ def _tool_prefs(context=None):
         use_docker=bool(getattr(p, "use_docker", False)),
         docker_image=str(getattr(p, "docker_image", "") or ""),
     )
-
-
-# --------------------------------------------------------------------------- temp files
-_temp_dir: Optional[str] = None
-_temp_counter = 0
-
-
-def _temp_export_path() -> str:
-    """``<session temp>/sel_<n>.gml``; the folder is removed when Blender quits."""
-    global _temp_dir, _temp_counter
-    if _temp_dir is None or not os.path.isdir(_temp_dir):
-        _temp_dir = tempfile.mkdtemp(prefix="cgml3_citydb_")
-        atexit.register(shutil.rmtree, _temp_dir, True)
-    _temp_counter += 1
-    return os.path.join(_temp_dir, f"sel_{_temp_counter}.gml")
-
-
-def _remove_file(path: str) -> None:
-    try:
-        os.remove(path)
-    except OSError:
-        pass
-    # citydb-tool may write textures next to the file
-    folder = os.path.splitext(path)[0] + "_appearance"
-    shutil.rmtree(folder, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- target
@@ -264,9 +237,9 @@ def view_rays(context):
 
 
 # --------------------------------------------------------------------------- query job
-def start_query(context, *, local_extent=None, crs_extent=None, classname: str = "",
-                after_id: int = 0, manual: bool = False, rays=None):
-    """Count and page the features in an extent; returns ``(session, driver)`` or raises.
+def query_job(context, *, local_extent=None, crs_extent=None, classname: str = "",
+              after_id: int = 0, rays=None):
+    """``(session, job)``: the job counts and pages the features in an extent.
 
     ``local_extent`` is in Blender coordinates (the view), ``crs_extent`` in
     the DB CRS (scripts). With the view ``rays`` (first query, no boxes to
@@ -276,8 +249,6 @@ def start_query(context, *, local_extent=None, crs_extent=None, classname: str =
     """
     from ..citydb import client
 
-    if background_job.is_running() or import_running():
-        raise RuntimeError("Another background job is running; wait for it or press Esc")
     if not client.available():
         raise db_errors.CityDBError(db_errors.DRIVER_MISSING, db_errors.user_message(db_errors.DRIVER_MISSING))
     classname = catalog.validate_classname(classname)
@@ -380,23 +351,12 @@ def start_query(context, *, local_extent=None, crs_extent=None, classname: str =
             session.add_rows(rows, entries)
             session.arrays.extend(arrays)
             session.dirty = True
-
-    def on_tick():
-        if session.dirty:
             write_proxy_mesh(session)
             _redraw_views()
-            return True
-        return False
 
-    def on_done(result, error, cancelled):
-        if cancelled:
-            session.message = "Query cancelled"
-            _notify("Query cancelled", 'WARNING')
-            return
-        if error is not None:
-            session.message = _error_text(error)
-            _notify(session.message, 'ERROR')
-            return
+    def steps(job):
+        with _told(session):
+            result = yield background_job.in_thread(worker, job, free=True, on_message=on_message)
         if session.dirty or session.proxy() is None:
             _ensure_proxy(bpy.context, session)
             write_proxy_mesh(session)
@@ -406,15 +366,25 @@ def start_query(context, *, local_extent=None, crs_extent=None, classname: str =
         session.last_query["shown"] = len(session.rows)
         session.message = query_message(result, session)
         _redraw_views()
-        level = 'WARNING' if result["count"] > result["rows"] and result["more"] else 'INFO'
-        _notify(session.message, level)
+        job.result('WARNING' if result["count"] > result["rows"] and result["more"] else 'INFO', session.message)
 
-    job = background_job.Job(QUERY_JOB, worker, on_message=on_message, on_done=on_done, on_tick=on_tick,
-                             label=f"3DCityDB {session.label}")
-    driver = background_job.start(job, context, manual=manual)
-    if driver is None:
-        raise RuntimeError("Another background job is running")
-    return session, driver
+    return session, background_job.Job(f"Loading outlines from {session.label}", steps, name=QUERY_JOB)
+
+
+@contextmanager
+def _told(session: DBBrowseSession):
+    """The Database box says as well how a job on ``session`` ended without a result."""
+    try:
+        yield
+    except (GeneratorExit, background_job.JobCancelled):
+        session.message = "Cancelled"
+        raise
+    except background_job.JobFailed as exc:
+        session.message = str(exc)
+        raise
+    except Exception as exc:
+        session.message = _error_text(exc)
+        raise background_job.JobFailed(session.message) from exc
 
 
 def query_message(result, session: DBBrowseSession) -> str:
@@ -552,14 +522,11 @@ def _move_to_loaded(context, new_objects, colls_before: Set[int]) -> None:
 
 
 # --------------------------------------------------------------------------- load job
-def start_load(context, session: DBBrowseSession, fids: Iterable[int], mode: str = 'LOD2', *,
-               manual: bool = False):
-    """Export ``fids`` with one citydb-tool call in the background and import the file.
+def load_job(context, session: DBBrowseSession, fids: Iterable[int], mode: str = 'LOD2'):
+    """The job that exports ``fids`` with one citydb-tool call and imports the file building by building.
 
-    Returns the driver; raises ``RuntimeError`` / ``InvalidId`` before anything starts.
+    Raises ``RuntimeError`` / ``InvalidId`` for a request that cannot be loaded.
     """
-    if background_job.is_running() or import_running():
-        raise RuntimeError("Another background job is running; wait for it or press Esc")
     fids = catalog.validate_feature_ids(fids)
     rows = {f: session.rows[session.fid_to_index[f]] for f in fids if f in session.fid_to_index}
     load_ids, missing, skipped = catalog.plan_groups(rows, mode)
@@ -569,15 +536,12 @@ def start_load(context, session: DBBrowseSession, fids: Iterable[int], mode: str
     target = session.target
     password = _password(target)
     prefs = _tool_prefs(context)
-    out = _temp_export_path()
     sslmode = target.server.sslmode
     loading = {session.fid_to_index[f] for f in load_ids}
-    session.failed -= loading
-    t_start = time.perf_counter()
     print(f"[CityDB Browse] export {len(load_ids)} feature(s): {catalog.sql_filter(load_ids)}"
           f" (as --filter \"{options['cql2_filter']}\"), --lod {','.join(options['lod'])} --lod-mode maximum")
 
-    def worker(job):
+    def worker(job, out):
         from .citydb_cli import CityDBTool
 
         def on_output(line):
@@ -605,41 +569,36 @@ def start_load(context, session: DBBrowseSession, fids: Iterable[int], mode: str
             index = index_file(out, cancel=job.cancelled)
         return {"ok": ok, "log": log, "members": members, "export_s": export_s, "index": index}
 
-    def on_done(result, error, cancelled):
-        if cancelled:
-            _remove_file(out)
-            session.message = "Load cancelled"
-            _notify(session.message, 'WARNING')
-            return
-        if error is not None or not result or not result["ok"]:
-            _remove_file(out)
-            session.failed |= loading
-            write_proxy_states(session)
-            log = (result or {}).get("log", "") if error is None else ""
-            if log:
-                from ..shared.export_helpers import log_text_to_blender
-                log_text_to_blender("citydb_export", log)
-            session.message = _error_text(error) if error is not None else "citydb export citygml failed (see text log)"
-            session.last_load = {"error": session.message}
-            _notify(session.message, 'ERROR')
-            return
-        if result["members"] == 0:
-            _remove_file(out)
-            session.message = "Feature not found"
-            session.last_load = {"error": session.message, "export_s": result["export_s"], "members": 0}
-            _notify(session.message, 'WARNING')
-            return
-        ImportRun(bpy.context, session, out, rows, load_ids, missing, skipped, mode, result, t_start).start()
+    def steps(job):
+        t_start = time.perf_counter()
+        session.failed -= loading
+        out = os.path.join(job.temp_dir(), "sel.gml")
+        with _told(session):
+            try:
+                result = yield background_job.in_thread(worker, job, out, free=True)
+                if not result["ok"]:
+                    from ..shared.export_helpers import log_text_to_blender
+                    log_text_to_blender("citydb_export", result["log"])
+                    raise background_job.JobFailed("citydb export citygml failed (see text log)")
+            except Exception as exc:
+                session.failed |= loading
+                write_proxy_states(session)
+                session.last_load = {"error": _error_text(exc)}
+                raise
+            if result["members"] == 0:
+                session.message = "Feature not found"
+                session.last_load = {"error": session.message, "export_s": result["export_s"], "members": 0}
+                job.undo = False
+                job.result('WARNING', session.message)
+                return
+            job.scene()
+            yield from _import_steps(job, ImportRun(bpy.context, session, out, rows, load_ids, missing, skipped, mode,
+                                                    result, t_start))
 
-    job = background_job.Job(LOAD_JOB, worker, on_done=on_done, label=f"Loading {len(load_ids)} from {session.label}")
-    driver = background_job.start(job, context, manual=manual)
-    if driver is None:
-        raise RuntimeError("Another background job is running")
-    return driver
+    return background_job.Job(f"Loading {len(load_ids)} building{'s' if len(load_ids) != 1 else ''} from "
+                              f"{session.label}", steps, name=LOAD_JOB)
 
 
-_import_run: Optional["ImportRun"] = None
-IMPORT_STEP_INTERVAL_S = 0.02
 # CityGML 3.0 reader modules (citydb-tool exports 3.0). Their first import pulls
 # lxml/numpy and took ~250 ms; done in the worker it never blocks the UI.
 # [1] is the heavy module whose presence means "already loaded" (existing_origin loads the small importer ones)
@@ -714,17 +673,25 @@ def _preload_importer() -> None:
             print(f"[CityDB Browse] preload {name}: {exc}")
 
 
-def import_running() -> bool:
-    return _import_run is not None and not _import_run.done
+def _import_steps(job, run: "ImportRun"):
+    """One building per step. Nothing can bring back the buildings this load replaces: then it is not cancelled."""
+    if run.start():
+        job.changed = True
+        yield background_job.last_step("replacing the loaded buildings")
+    with removed_on_failure():
+        n = len(run.queue)
+        for i in range(n):
+            run.step()
+            yield background_job.progress(i + 1, n, "buildings")
+        yield background_job.last_step("adding to the scene")
+        job.result(*run.finish())
 
 
 class ImportRun:
-    """Imports the citydb-tool export one building per main-thread step.
+    """Imports the citydb-tool export one building per ``step``.
 
     Each step cuts one member out of the export (T08 fragment, byte range from
-    the index the worker built) and hands it to the common importer, so the
-    UI gets control back between buildings. In background mode all steps run
-    at once.
+    the index the worker built) and hands it to the common importer.
     """
 
     def __init__(self, context, session: DBBrowseSession, path: str, rows: Dict[int, CatalogRow],
@@ -734,50 +701,21 @@ class ImportRun:
         self.result, self.t_start = result, t_start
         self.index = result.get("index")
         self.queue = list(range(len(self.index.entries))) if self.index is not None else []
-        self.done = False
         self.steps: List[float] = []
         self.import_s = 0.0
-        self.scene_name = context.scene.name
         self.untranslated: Set[str] = set()
 
-    def _context(self):
-        return bpy.context
-
-    def start(self) -> None:
-        global _import_run
-        context = self._context()
-        # the same feature (or another version of the same building) is replaced
+    def start(self) -> int:
+        """The number of objects removed: the same features (or other versions of them) are replaced."""
         objectids = {self.rows[f].objectid for f in self.load_ids if self.rows[f].objectid}
-        unload(self.session, fids=set(self.load_ids), objectids=objectids)
+        n = unload(self.session, fids=set(self.load_ids), objectids=objectids)
         from ..common.import_landing import ImportSnapshot
-        self.colls_before = {c.as_pointer() for c in context.scene.collection.children}
+        self.colls_before = {c.as_pointer() for c in bpy.context.scene.collection.children}
         self.snapshot = ImportSnapshot()
-        loading = {self.session.fid_to_index[f] for f in self.load_ids}
-        self.session.failed -= loading
-        _import_run = self
-        if bpy.app.background:
-            while self.step():
-                pass
-            self.finish()
-            return
-        bpy.app.timers.register(self._timer, first_interval=0.0)
+        return n
 
-    def _timer(self):
-        try:
-            more = self.step()
-        except Exception:
-            more = False
-            import traceback
-            traceback.print_exc()
-        if more:
-            return IMPORT_STEP_INTERVAL_S
-        self.finish()
-        return None
-
-    def step(self) -> bool:
-        """Import one building; False when nothing is left."""
-        if not self.queue:
-            return False
+    def step(self) -> None:
+        """Import one building."""
         from ..common import import_citygml_auto
         from ..shared.browse.fragment import build_fragment
 
@@ -785,27 +723,24 @@ class ImportRun:
         t = time.perf_counter()
         frag = build_fragment(self.index, [fi], origin=self.session.origin)
         self.untranslated |= set(frag.untranslated_namespaces or ())
-        tmp = f"{os.path.splitext(self.path)[0]}_{fi}.gml"
+        tmp = f"{os.path.splitext(self.path)[0]}_{fi}.gml"  # in the job's folder
         try:
             with open(tmp, "wb") as fh:
                 fh.write(frag.data)
-            context = self._context()
+            context = bpy.context
             with _browse_import_filters(context.scene, 2 if self.mode == 'LOD2' else None):
                 import_citygml_auto(tmp, context, import_appearance=True, data=frag.data)
         except Exception as exc:
             print(f"[CityDB Browse] import of {self.index.entries[fi].gml_id} failed: {exc}")
-        finally:
-            _remove_file(tmp)
         dt = time.perf_counter() - t
         self.steps.append(dt)
         self.import_s += dt
-        _redraw_views()
-        return bool(self.queue)
 
-    def finish(self) -> None:
+    def finish(self):
+        """``(level, message)``"""
         from ..common.import_landing import finish_import
 
-        context = self._context()
+        context = bpy.context
         session, rows = self.session, self.rows
         t = time.perf_counter()
         new_objects = self.snapshot.new_objects()
@@ -851,7 +786,6 @@ class ImportRun:
                         if o.get(OBJECTID_PROP) in by_objectid and by_objectid[o[OBJECTID_PROP]] in tagged}
         commit_citydb.stamp(context.scene, session, loaded_roots)
         self.steps.append(time.perf_counter() - t)
-        _remove_file(self.path)
         session.last_load = {
             "features": len(tagged), "requested": len(self.load_ids), "members": self.result["members"],
             "export_s": self.result["export_s"], "import_s": self.import_s, "objects": len(new_objects),
@@ -861,19 +795,15 @@ class ImportRun:
         }
         print(f"[CityDB Browse] {self.result['members']} feature(s) exported in {self.result['export_s']:.2f} s, "
               f"imported in {self.import_s:.2f} s ({len(self.steps)} steps, longest {max(self.steps) * 1000:.0f} ms)")
-        self.done = True
         session.message = f"DB: {message}"
-        _redraw_views()
-        _notify(session.message, level)
+        return level, session.message
 
 
 # --------------------------------------------------------------------------- find job
-def start_find(context, text: str, mode: str = 'HIGHEST', *, manual: bool = False):
-    """Look up ``text`` (objectid or feature id); one match is loaded, several are listed."""
+def find_job(context, text: str, mode: str = 'HIGHEST'):
+    """``(session, job)``: look up ``text`` (objectid or feature id); one match is loaded, several are listed."""
     from ..citydb import client
 
-    if background_job.is_running() or import_running():
-        raise RuntimeError("Another background job is running; wait for it or press Esc")
     catalog.parse_id_token(text)  # raises InvalidId before any connection
     session = _session_for_scene(context)
     session.find_text = text
@@ -898,25 +828,23 @@ def start_find(context, text: str, mode: str = 'HIGHEST', *, manual: bool = Fals
                     r.rings = rings.get(r.id, [])
         return {"rows": rows, "srid": int(info.srid or 0)}
 
-    def on_done(result, error, cancelled):
-        if cancelled:
-            return
-        if error is not None:
-            session.message = _error_text(error)
-            _notify(session.message, 'ERROR')
-            return
+    def steps(job):
+        with _told(session):
+            result = yield background_job.in_thread(worker, job, free=True)
+            show(job, result)
+
+    def show(job, result):
         rows = result["rows"]
         if not rows:
             session.message = f"Feature not found: {text}"
-            _notify(session.message, 'WARNING')
+            job.undo = False
+            job.result('WARNING', session.message)
             return
         session.srid = session.srid or result["srid"]
         if session.origin is None and not browse_gml._local_import(bpy.context):
             mismatch = crs_conflict(f"EPSG:{session.srid}", scene_crs_lock())
             if mismatch:
-                session.message = mismatch
-                _notify(mismatch, 'ERROR')
-                return
+                raise background_job.JobFailed(mismatch)
         if session.origin is None:
             origin = origin_hint
             if origin is None:
@@ -928,16 +856,12 @@ def start_find(context, text: str, mode: str = 'HIGHEST', *, manual: bool = Fals
             session.id_matches = rows
             session.message = f"{text}: {catalog.versions_label(rows)} - pick one to load"
             set_selection_fids(session, [r.id for r in rows])
-            _notify(session.message, 'INFO')
+            job.result('INFO', session.message)
             return
         set_selection_fids(session, [rows[0].id])
-        _defer(lambda: _start_load_safe(session, [rows[0].id], mode))
+        job.then = load_job(bpy.context, session, [rows[0].id], mode)
 
-    job = background_job.Job(FIND_JOB, worker, on_done=on_done, label=f"Finding {text}")
-    driver = background_job.start(job, context, manual=manual)
-    if driver is None:
-        raise RuntimeError("Another background job is running")
-    return session, driver
+    return session, background_job.Job(f"Loading {text} from {session.label}", steps, name=FIND_JOB)
 
 
 def add_rows(session: DBBrowseSession, rows: Sequence[CatalogRow]) -> List[int]:
@@ -984,26 +908,6 @@ def replace_rows(session: DBBrowseSession, remove_ids: Iterable[int], rows: Sequ
     _redraw_views()
 
 
-def _defer(fn) -> None:
-    """Run ``fn`` after the current job finished (synchronously in background mode)."""
-    if bpy.app.background:
-        fn()
-        return
-
-    def _run():
-        fn()
-        return None
-    bpy.app.timers.register(_run, first_interval=0.01)
-
-
-def _start_load_safe(session, fids, mode):
-    try:
-        start_load(bpy.context, session, fids, mode)
-    except Exception as exc:
-        session.message = str(exc)
-        _notify(session.message, 'ERROR')
-
-
 def set_selection_fids(session: DBBrowseSession, fids: Iterable[int], action: str = 'SET') -> int:
     return browse_gml.set_selection(session, [session.fid_to_index[f] for f in fids if f in session.fid_to_index],
                                     action)
@@ -1026,12 +930,11 @@ def selection_summary(session: DBBrowseSession):
 
 
 # --------------------------------------------------------------------------- operators
-def _report_start_error(op, exc) -> set:
+def _report_start_error(op, exc) -> None:
     op.report({'ERROR'}, _error_text(exc) if not isinstance(exc, RuntimeError) else str(exc))
-    return {'CANCELLED'}
 
 
-class CGML3_OT_db_browse_view(bpy.types.Operator):
+class CGML3_OT_db_browse_view(background_job.JobOperator, bpy.types.Operator):
     """Outline the buildings of the city model inside the area the 3D view shows; nothing is loaded yet"""
     bl_idname = "cgml3.db_browse_view"
     bl_label = "Find Buildings in View"
@@ -1044,14 +947,14 @@ class CGML3_OT_db_browse_view(bpy.types.Operator):
     next_page: BoolProperty(name="Next page", default=False, options={'SKIP_SAVE'},
                             description="Continue the last query after its last feature")
 
-    def execute(self, context):
+    def build_job(self, context):
         s = active_session(context)
         local, crs, after, rays = None, None, 0, None
         classname = context.window_manager.cgml3_db_type_filter
         if self.next_page:
             if s is None or not s.last_query.get("extent"):
                 self.report({'ERROR'}, "Find buildings in view first")
-                return {'CANCELLED'}
+                return None
             crs, after = s.last_query["extent"], int(s.last_query.get("last_id", 0))
             classname = s.last_query.get("classname", "")
         elif self.use_extent:
@@ -1060,7 +963,7 @@ class CGML3_OT_db_browse_view(bpy.types.Operator):
             rays = view_rays(context)
             if rays is None:
                 self.report({'ERROR'}, "No 3D view to take the area from")
-                return {'CANCELLED'}
+                return None
             local = ground_extent(rays, 0.0)
             # cut the rays at the height of the buildings already shown, not at the model's lowest point
             origin = (s.origin or s.fixed_origin) if s is not None else None
@@ -1070,14 +973,10 @@ class CGML3_OT_db_browse_view(bpy.types.Operator):
                     local = ground_extent(rays, z)
                 rays = None  # the worker only looks the plane up when no boxes are shown
         try:
-            session, driver = start_query(context, local_extent=local, crs_extent=crs, classname=classname,
-                                          after_id=after, rays=rays)
+            return query_job(context, local_extent=local, crs_extent=crs, classname=classname, after_id=after,
+                             rays=rays)[1]
         except Exception as exc:
             return _report_start_error(self, exc)
-        if driver.finished and driver.error is not None:
-            self.report({'ERROR'}, session.message)
-            return {'CANCELLED'}
-        return {'FINISHED'}
 
 
 class CGML3_OT_db_browse_select(bpy.types.Operator):
@@ -1109,7 +1008,7 @@ class CGML3_OT_db_browse_select(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class CGML3_OT_db_browse_load(bpy.types.Operator):
+class CGML3_OT_db_browse_load(background_job.JobOperator, bpy.types.Operator):
     """Load the picked buildings from 3DCityDB (one citydb-tool export of only these ids)"""
     bl_idname = "cgml3.db_browse_load"
     bl_label = "Load Picked"
@@ -1130,11 +1029,11 @@ class CGML3_OT_db_browse_load(bpy.types.Operator):
             return "Load the highest LoD of the picked buildings from 3DCityDB"
         return "Load the LoD2 geometry of the picked buildings from 3DCityDB"
 
-    def execute(self, context):
+    def build_job(self, context):
         s = active_session(context)
         if s is None:
             self.report({'ERROR'}, "No 3DCityDB buildings found yet (Find Buildings in View)")
-            return {'CANCELLED'}
+            return None
         if self.feature_id:
             fids = [self.feature_id]
             set_selection_fids(s, fids)
@@ -1143,21 +1042,14 @@ class CGML3_OT_db_browse_load(bpy.types.Operator):
             msg = limit_message(len(fids), load_limit(context))
             if msg:
                 self.report({'ERROR'}, msg)
-                return {'CANCELLED'}
+                return None
         try:
-            driver = start_load(context, s, fids, self.mode)
+            return load_job(context, s, fids, self.mode)
         except Exception as exc:
             return _report_start_error(self, exc)
-        if driver.finished:
-            err = s.last_load.get("error")
-            if err:
-                self.report({'ERROR' if err != "Feature not found" else 'WARNING'}, err)
-                return {'CANCELLED'}
-            self.report({'INFO'}, s.message)
-        return {'FINISHED'}
 
 
-class CGML3_OT_db_browse_find(bpy.types.Operator):
+class CGML3_OT_db_browse_find(background_job.JobOperator, bpy.types.Operator):
     """Load a feature by objectid or feature id; several matches are listed"""
     bl_idname = "cgml3.db_browse_find"
     bl_label = "Load by ID"
@@ -1168,18 +1060,12 @@ class CGML3_OT_db_browse_find(bpy.types.Operator):
         ('LOD2', "LoD2", ""), ('HIGHEST', "Highest", ""),
     ], default='HIGHEST')
 
-    def execute(self, context):
+    def build_job(self, context):
         text = self.text or context.window_manager.cgml3_db_find_text
         try:
-            session, driver = start_find(context, text, self.mode)
+            return find_job(context, text, self.mode)[1]
         except Exception as exc:
             return _report_start_error(self, exc)
-        if driver.finished:
-            level = 'WARNING' if session.message.startswith("Feature not found") else 'INFO'
-            self.report({level}, session.message)
-            if level == 'WARNING':
-                return {'CANCELLED'}
-        return {'FINISHED'}
 
 
 class CGML3_OT_db_browse_unload(bpy.types.Operator):
@@ -1189,6 +1075,8 @@ class CGML3_OT_db_browse_unload(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     all: BoolProperty(name="All", default=False, description="Unload every building loaded from this city model")
+
+    poll = background_job.poll_idle
 
     def invoke(self, context, event):
         return browse_gml.confirm_unshow(self, context, event)
@@ -1217,9 +1105,9 @@ class CGML3_OT_db_browse_close(bpy.types.Operator):
         s = active_session(context)
         if s is None:
             return {'CANCELLED'}
-        drv = background_job.current()
-        if drv is not None and drv.job.name in (QUERY_JOB, LOAD_JOB, FIND_JOB):
-            background_job.cancel_current()
+        job = background_job.running()
+        if job is not None and job.name in (QUERY_JOB, LOAD_JOB, FIND_JOB):
+            job.cancel()
         close(s)
         return {'FINISHED'}
 

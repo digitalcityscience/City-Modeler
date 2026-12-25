@@ -86,7 +86,7 @@ def main():
               georef_mod.crs_conflict("EPSG:25832", "EPSG:25832") is None)
 
         try:
-            browse_gml.start_browse(bpy.context, other, use_cache=False, manual=True)
+            browse_gml.browse_job(bpy.context, other, use_cache=False)
             refused = False
         except georef_mod.CrsMismatch:
             refused = True

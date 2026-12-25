@@ -21,6 +21,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator
 
+from ..common import background_job
 from ..shared import cityjson_open as co
 from ..shared import cityjson_writer as cw
 from ..shared import cjval
@@ -339,6 +340,9 @@ class CGML3_OT_SaveCityJSONSource(Operator):
 
     @classmethod
     def poll(cls, ctx):
+        if background_job.refusal():
+            cls.poll_message_set(background_job.refusal())
+            return False
         return bool(co.sources(gr.world()))
 
     def _path(self):
@@ -437,6 +441,8 @@ class CGML3_OT_ExportCityJSONFile(Operator):
             col.prop(self, "scope_gml_ids")
         col.prop(self, "sequence")
         col.prop(self, "precision")
+
+    poll = background_job.poll_idle
 
     def invoke(self, ctx, evt):
         # Blender hands the last file name back; the Format of the Save tab decides the extension

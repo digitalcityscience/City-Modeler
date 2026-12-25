@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 ENV = "CITYDOCTOR_VALIDATE_SH"
@@ -108,7 +109,7 @@ def report_path(gml_path: str) -> str:
     return str(gml_path) + ".citydoctor-report.xml"
 
 
-def run(validator: str, gml_path: str, timeout: float = 900.0) -> str:
+def run(validator: str, gml_path: str, timeout: float = 900.0, cancelled=lambda: False) -> str:
     """Validate ``gml_path``; returns the report path. ``RuntimeError`` when no report appears."""
     rep = report_path(gml_path)
     if os.path.exists(rep):
@@ -120,16 +121,21 @@ def run(validator: str, gml_path: str, timeout: float = 900.0) -> str:
     except FileNotFoundError:
         raise RuntimeError(f"Could not start {argv[0]}: use the CityDoctor zip made for this system "
                            "(Java is inside) or install Java 17+")
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=0.25)
+            break
+        except subprocess.TimeoutExpired:
+            if time.monotonic() < end and not cancelled():
+                continue
         # with its children: a validator script's Java would keep the pipes open, and us waiting
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
         proc.communicate()
-        raise RuntimeError(f"no result after {timeout:.0f} s, stopped")
+        raise RuntimeError("cancelled" if cancelled() else f"no result after {timeout:.0f} s, stopped")
     if not os.path.isfile(rep):
         tail = (stderr or stdout or "").strip().splitlines()[-3:]
         raise RuntimeError(f"CityDoctor wrote no report (exit {proc.returncode}): " + " | ".join(tail))

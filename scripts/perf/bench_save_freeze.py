@@ -390,8 +390,12 @@ def worker(src, result_path, sizes, steps, repeats):
         bpy.ops.wm.read_homefile(use_empty=True)
         bg = mod("ops.browse_gml")
         session = []
-        measure("Pick Buildings: index + preview (worker + ticks)", lambda: session.append(
-            bg.start_browse(bpy.context, src, use_cache=False)[0]), profile=False, n=1)
+        
+        def index():
+            s, job = bg.browse_job(bpy.context, src, use_cache=False)
+            mod("common.background_job").run(job)
+            session.append(s)
+        measure("Pick Buildings: index + preview (in one call)", index, profile=False, n=1)
         for s in sizes:
             n = min(s or 10 ** 9, len(session[0].entries))
             measure(f"load picked buildings [{n}]", lambda: {"level": bg.load_features(

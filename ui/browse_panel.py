@@ -47,12 +47,10 @@ class CGML3_PT_Browse(Panel):
         if skipped:
             box.label(text=skipped, icon='INFO')
 
-        drv = background_job.current()
-        if drv is not None and drv.job.name == browse_gml.JOB_NAME and not s.complete:
-            done, total, text = drv.job.progress
-            pct = 100.0 * done / total if total else 0.0
+        job = background_job.running()
+        if job is not None and job.name == browse_gml.JOB_NAME and not s.complete:
             row = box.row()
-            row.label(text=f"Indexing {pct:.0f}% · {text}", icon='TIME')
+            row.label(text=job.what() or job.title, icon='TIME')
             row.operator("cgml3.browse_cancel", text="", icon='CANCEL')
         elif s.complete:
             note = "from cache" if s.from_cache else f"{s.stats.get('index_s', 0.0):.1f} s"

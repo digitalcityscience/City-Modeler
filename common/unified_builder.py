@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
 import bpy
@@ -409,6 +410,18 @@ def remove_since(start: int) -> None:
     """Remove every object, mesh, material and image created since ``start = next_uid()``."""
     bpy.data.batch_remove([b for blocks in (bpy.data.objects, bpy.data.meshes, bpy.data.materials, bpy.data.images)
                            for b in blocks if b.session_uid >= start])
+
+
+@contextmanager
+def removed_on_failure():
+    """A load that fails or is cancelled leaves nothing: what was created since goes, collections too."""
+    start = next_uid()
+    try:
+        yield
+    except BaseException:  # GeneratorExit: a cancelled job
+        remove_since(start)
+        bpy.data.batch_remove([c for c in bpy.data.collections if c.session_uid >= start])
+        raise
 
 
 def _roll_back(ctx, start: int) -> None:

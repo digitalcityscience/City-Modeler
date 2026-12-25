@@ -154,19 +154,16 @@ def _worker_browse(gml, result_path, n_load):
     cache_dir = tempfile.mkdtemp(prefix="cgml3_bench_cache_")
     os.environ["CGML3_INDEX_CACHE_DIR"] = cache_dir
     browse = __import__(f"{addon}.ops.browse_gml", fromlist=["x"])
-    job = __import__(f"{addon}.common.background_job", fromlist=["x"])
     result["rss_before_mb"] = round(peak_rss_bytes() / 2**20, 1)
 
     # index in the worker thread; the main thread ticks like the modal timer
-    session, drv = browse.start_browse(bpy.context, gml, use_cache=True, manual=True)
+    session, drv = browse.browse_job(bpy.context, gml, use_cache=True)
     while not drv.tick():
-        time.sleep(job.TICK_INTERVAL_S)
+        time.sleep(0.01)
     result["index_s"] = round(drv.stats["seconds"], 3)
     result["ticks"] = drv.stats["ticks"]
     result["longest_main_thread_block_s"] = round(drv.stats["max_tick_s"], 4)
     result["max_tick_gap_s"] = round(drv.stats["max_gap_s"], 4)
-    result["max_tick_gap_at_s"] = drv.stats.get("max_gap_at_s")
-    result["tick_interval_s"] = job.TICK_INTERVAL_S
     result["first_boxes_s"] = round(session.stats.get("first_boxes_s", float("nan")), 3)
     result["max_proxy_write_s"] = round(session.stats.get("max_proxy_write_s", 0.0), 4)
     result["peak_rss_mb"] = round(peak_rss_bytes() / 2**20, 1)

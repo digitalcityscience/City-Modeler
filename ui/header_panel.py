@@ -13,6 +13,7 @@
 import re
 
 import bpy
+from ..common import background_job
 from ..shared import georef as gr
 from ..shared.authoring_core.blender.registry import scene_fact
 
@@ -153,6 +154,7 @@ class VCS3DCityDB_PT_HeaderPanel(bpy.types.Panel):
         col = self.layout.column(align=True)
         n = scene_fact(context, "feature count", lambda: top_level_feature_count(context.scene))
         epsg = scene_epsg(context.scene)
+        background_job.draw_running(col)
         parts = [f"{n} city object{'s' if n != 1 else ''}" if n else "Nothing open yet"]
         if epsg or n:
             parts.append(epsg or "no CRS")

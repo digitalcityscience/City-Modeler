@@ -13,7 +13,6 @@ import bpy
 from bpy.types import Panel, UIList
 
 from ..citydb import credentials, models
-from ..common import background
 from ..ops import citydb_connection as dbc
 from . import colors
 
@@ -88,7 +87,7 @@ class CGML3_UL_DBModels(UIList):
 
 def _draw_status(layout, context, wm):
     state = wm.cgml3_db_state
-    if state == "RUNNING" or background.is_running(dbc.DISCOVER_JOB):
+    if state == "RUNNING":
         _label_wrapped(layout, context, wm.cgml3_db_message or "Checking ...", icon='SORTTIME')
     elif state == "OK":
         col = _label_wrapped(layout, context, wm.cgml3_db_message, icon='CHECKMARK')
@@ -237,7 +236,7 @@ class CGML3_PT_CityDB(Panel):
         # 2) Connect
         row = box.row()
         row.scale_y = 1.3
-        running = background.is_running(dbc.DISCOVER_JOB)
+        running = wm.cgml3_db_state == "RUNNING"
         row.operator("cgml3.db_discover", depress=not connected, icon='FILE_REFRESH',
                      text="Connecting ..." if running else ("Reconnect" if connected else "Connect"))
         _draw_status(box.column(), context, wm)

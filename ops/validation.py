@@ -97,6 +97,8 @@ class CGML_OT_check_geometry(Operator):
     bl_label = "Check Geometry"
     bl_options = {'REGISTER'}
 
+    poll = background_job.poll_idle
+
     def execute(self, context):
         from ..shared import agent_api
         with in_object_mode(context), busy("Checking geometry"):
@@ -109,7 +111,7 @@ class CGML_OT_check_geometry(Operator):
         return {'FINISHED'}
 
 
-class CGML_OT_citydoctor_validate(Operator):
+class CGML_OT_citydoctor_validate(background_job.JobOperator, Operator):
     """Validate what an export writes with CityDoctor (installed separately; set its validator in Preferences)"""
     bl_idname = "cgml.citydoctor_validate"
     bl_label = "CityDoctor"
@@ -122,9 +124,9 @@ class CGML_OT_citydoctor_validate(Operator):
             cls.poll_message_set("CityDoctor is not set up: see Check > More Checks "
                                  f"(path e.g. {citydoctor.path_hint()})")
             return False
-        return not background_job.is_running()
+        return super().poll(context)
 
-    def execute(self, context):
+    def build_job(self, context):
         import os
         import tempfile
         from ..shared import agent_api, citydoctor, geometry_checks
@@ -136,41 +138,27 @@ class CGML_OT_citydoctor_validate(Operator):
                                    xsd=False)
         if not res["ok"]:
             self.report({'ERROR'}, f"{res['error_code']}: {res['message']}")
-            return {'CANCELLED'}
-        scene = context.scene
-        report = self.report if bpy.app.background else None
+            return None
 
         def worker(job):
-            job.set_progress(0, 0, "CityDoctor (Java)")
-            cd = citydoctor.parse_report(citydoctor.run(validator, path))
+            cd = citydoctor.parse_report(citydoctor.run(validator, path, cancelled=job.cancelled))
             return cd, geometry_checks.add_left_out(geometry_checks.check_file(path),
                                                     res["export"].get("geometry_skipped"))
 
-        def on_done(result, error, cancelled):
-            say = report or (lambda level, text: background_job_notify(text, next(iter(level))))
-            if cancelled:
-                say({'WARNING'}, "CityDoctor cancelled")
-                return
-            if error is not None:
-                say({'ERROR'}, f"CityDoctor failed: {error}")
-                return
-            cd, checks = result
+        def steps(job):
+            job.set_progress(0, 0, "CityDoctor (Java)")
+            try:
+                cd, checks = yield background_job.in_thread(worker, job, free=True)
+            except RuntimeError as exc:
+                raise background_job.JobFailed(str(exc)) from exc
             buildings = agent_api.merge_validation(checks, cd)
-            scene[agent_api.LAST_VALIDATION_KEY] = json.dumps(
+            job.scene()[agent_api.LAST_VALIDATION_KEY] = json.dumps(
                 {"path": path, "buildings": buildings, "summary": geometry_checks.summary(checks),
                  "citydoctor": cd["global"], "time": agent_api._now()})
-            _report_findings(say, buildings, geometry_checks.summary(checks), cd["global"])
+            _report_findings(lambda level, text: job.result(next(iter(level)), text), buildings,
+                             geometry_checks.summary(checks), cd["global"])
 
-        job = background_job.Job("citydoctor", worker, on_done=on_done, label="CityDoctor")
-        if background_job.start(job, context) is None:
-            self.report({'ERROR'}, "Another background job is running")
-            return {'CANCELLED'}
-        return {'FINISHED'}
-
-
-def background_job_notify(text, level):
-    from .browse_gml import _notify
-    _notify(text, level)
+        return background_job.Job("Checking geometry with CityDoctor", steps, name="citydoctor", undo=False)
 
 
 def draw_citydoctor_setup(layout, prefs):
@@ -244,6 +232,8 @@ class CGML_OT_repair_geometry(Operator):
         items = bpy.ops.cgml.repair_geometry.get_rna_type().properties["code"].enum_items
         return ask_first(self, context, event, len(scope_ids(context, fresh=True)), items[self.code].name, unsafe)
 
+    poll = background_job.poll_idle
+
     def execute(self, context):
         from ..shared.agent_api import reusing_exports
         with in_object_mode(context), busy("Repairing"), reusing_exports():
@@ -286,6 +276,8 @@ class CGML_OT_repair_all(Operator):
 
     def invoke(self, context, event):
         return ask_first(self, context, event, len(scope_ids(context, fresh=True)), self.bl_label, "This runs repairs that are NOT SAFE.")
+
+    poll = background_job.poll_idle
 
     def execute(self, context):
         from ..shared.agent_api import reusing_exports
@@ -697,6 +689,8 @@ class CGML_OT_approve_repair(Operator):
     repair: bpy.props.StringProperty(name="Repair")
     finding_code: bpy.props.StringProperty(name="Finding")
 
+    poll = background_job.poll_idle
+
     def invoke(self, context, event):
         from ..shared import agent_api
         p = agent_api.preview_geometry_repair(self.building, self.repair)
@@ -737,6 +731,8 @@ class CGML_OT_review_repair(Operator):
                                     description="On reject, put the building back to before.gml")
     note: bpy.props.StringProperty(name="Note")
 
+    poll = background_job.poll_idle
+
     def invoke(self, context, event):
         self._asked = True
         return context.window_manager.invoke_props_dialog(self, width=420)
@@ -766,6 +762,8 @@ class CGML_OT_restore_repair_version(Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     attempt_id: bpy.props.StringProperty(options={'HIDDEN'})
+
+    poll = background_job.poll_idle
 
     def invoke(self, context, event):
         self._asked = True
@@ -848,6 +846,8 @@ class CGML_OT_fix_finding(Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     index: bpy.props.IntProperty(options={'HIDDEN'})
+
+    poll = background_job.poll_idle
 
     def invoke(self, context, event):
         self._asked = True  # execute grants an approval only after this dialog (a person pressed OK)

@@ -60,7 +60,7 @@ def run(req: LoadRequest, fetcher: Fetcher, progress=lambda done, total, text: N
     placement = geo.Placement(req.source, req.scene_crs)
     root = fetcher.root_tileset()
     rect = placement.aoi_rect(*req.aoi)
-    progress(0, 0, "Finding tiles")
+    progress(0, 0, "finding tiles")
     contents, stats = fmt.select_contents(root, req.source.url, rect, fetcher.get_json, notes,
                                           req.max_contents, cancelled)
     stats.update(contents_selected=len(contents), features_decoded=0, buildings_outside_aoi=0,
@@ -71,7 +71,7 @@ def run(req: LoadRequest, fetcher: Fetcher, progress=lambda done, total, text: N
     for i, sc in enumerate(contents):
         if cancelled():
             raise InterruptedError("cancelled")
-        progress(i, len(contents), f"Tile {i + 1} of {len(contents)}")
+        progress(i, len(contents), "tiles")
         try:
             data = fetcher.get(sc.url)
             content = fmt.decode_content(data, sc.url, with_textures=req.with_textures,
@@ -107,7 +107,7 @@ def run(req: LoadRequest, fetcher: Fetcher, progress=lambda done, total, text: N
         origin = center_origin(lo.tolist(), hi.tolist())
     if req.check_geometry:
         for i, b in enumerate(buildings):
-            progress(i, len(buildings), "Checking geometry")
+            progress(i, len(buildings), "buildings checked")
             b.geometry_check = geo.check_mesh(b.vertices, b.triangles)
     stats["buildings"] = len(buildings)
     stats["triangles"] = int(sum(len(b.triangles) for b in buildings))

@@ -15,6 +15,7 @@ from contextlib import contextmanager
 import bpy
 from mathutils import Vector
 
+from ..common import background_job
 from .busy import busy
 from .export_scope import top_level_features
 from .facade_surface_resolver import compute_facade_frame
@@ -284,6 +285,7 @@ ERRORS = {
     "EXPORT_FAILED": "the export did not write a file",
     "CLOSE_REFUSED": "the shell cannot be closed here (scene and file coordinates differ by more than the origin)",
     "INTERNAL": "unexpected error in the add-on (see message and the console)",
+    "BUSY": "a longer operation the user started is still running; wait for it and call again",
     "REPAIR_NEEDS_REVIEW": "the knowledge base does not allow this repair or review as asked (unsafe, not unattended, no person)",
     "REPAIR_REJECTED": "the repair changed something protected or made a check worse; the building was restored",
 }
@@ -320,6 +322,9 @@ def _command(fn):
 
     @functools.wraps(fn)
     def run(*args, **kwargs):
+        why = "" if fn.__name__.startswith(("get_", "list_", "find_", "errors", "report_")) else background_job.refusal()
+        if why:
+            return result(False, "BUSY", why, advice=_error_advice("BUSY"))
         try:
             res = fn(*args, **kwargs)
         except CommandError as e:

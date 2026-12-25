@@ -15,6 +15,8 @@ import bpy
 from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
 
+from ..common import background_job
+
 FACADE_TOOLS = ("cgml.window_tool", "cgml.door_tool", "cgml.stamp_tool",  # B70: same for every facade element
                 "cgml.balcony_tool")  # B71: not the chimney: a roof is not turned to (Shift+F still does)
 # saved: the view before facing (area pointer + view + shading); plane: the plane faced last
@@ -175,6 +177,8 @@ def _deferred_restore():
 
 @persistent
 def _on_depsgraph_update(scene, depsgraph):
+    if background_job.in_scene_phase():
+        return
     context = bpy.context
     if context.mode != 'EDIT_MESH':
         # Balcony / entrance door placement dips into Object Mode and back inside one operator; restoring

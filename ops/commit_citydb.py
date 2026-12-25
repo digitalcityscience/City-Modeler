@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from array import array
 from typing import Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -250,15 +251,13 @@ def selected_shown(context) -> List[str]:
 
 
 # --------------------------------------------------------------------------- job
-def start_commit(context, objectids: Optional[Iterable[str]] = None, *, manual: bool = False):
-    """Write the pending changes (all, or those of ``objectids``); returns ``(session, driver)``.
+def commit_job(context, objectids: Optional[Iterable[str]] = None):
+    """The job that writes the pending changes (all, or those of ``objectids``).
 
     Raises ``RuntimeError`` / ``InvalidId`` / ``CityDBError`` before anything is written.
     """
     from ..citydb import client
 
-    if background_job.is_running() or bc.import_running():
-        raise RuntimeError("Another background job is running; wait for it or press Esc")
     if context.mode != 'OBJECT':
         try:
             bpy.ops.object.mode_set(mode='OBJECT')
@@ -282,14 +281,14 @@ def start_commit(context, objectids: Optional[Iterable[str]] = None, *, manual: 
     target = session.target
     password = bc._password(target)
     prefs = bc._tool_prefs(context)
-    scene_name = context.scene.name
     write = [c for c in todo if c.kind in (NEW, CHANGED)]
     write_ids = [c.objectid for c in write]
     replaced = sum(1 for c in write if c.kind == CHANGED)
 
-    path = ""
+    title = f"Committing {changes.summary(todo)}"
+    job = background_job.Job(title, lambda job: steps(job), name=COMMIT_JOB)
     if write:
-        path = bc._temp_export_path()
+        path = os.path.join(job.temp_dir(), "commit.gml")
         try:
             res = bpy.ops.cgml3.export_gml_file(filepath=path, citygml_version='3.0', scope='IDS',
                                                 scope_gml_ids=",".join(write_ids),
@@ -299,96 +298,93 @@ def start_commit(context, objectids: Optional[Iterable[str]] = None, *, manual: 
             problem = "Export failed: " + (str(exc).strip().splitlines() or ["?"])[-1][:300]
         problem = problem or changes.export_problem(path, write_ids)
         if problem is not None:
-            bc._remove_file(path)
+            job.finish("cancelled", push=False)
             raise RuntimeError(problem)
     left_out = (export_scope.last_export(context.scene) or {}).get("geometry_skipped") if write else None
     print(f"[CityDB Commit] {session.label}: {changes.summary(todo)}")
 
-    def worker(job):
+    conn_kw = dict(host=target.server.host, port=str(target.server.port), db=target.database,
+                   user=target.server.user, password=password, db_schema=target.schema,
+                   sslmode=target.server.sslmode)
+
+    def versions(used):
+        with client.connect(target.server, target.database, used) as conn:
+            return {c.objectid: catalog.active_versions(conn, target.schema, c.objectid) for c in todo}
+
+    def on_output(line):
+        job.set_progress(0, 0, f"citydb-tool: {line[-60:]}")
+
+    def preview():
+        """What the database would do; it writes nothing and may be cancelled."""
         from .citydb_cli import CityDBTool
-
-        def on_output(line):
-            job.set_progress(0, 0, f"citydb-tool: {line[-60:]}")
-
-        def versions(used):
-            with client.connect(target.server, target.database, used) as conn:
-                return {c.objectid: catalog.active_versions(conn, target.schema, c.objectid) for c in todo}
-
-        conn_kw = dict(host=target.server.host, port=str(target.server.port), db=target.database,
-                       user=target.server.user, password=password, db_schema=target.schema,
-                       sslmode=target.server.sslmode)
         _info, used = client.verify_target(target, password)
         before = versions(used)
-        result = {"before": before, "log": "", "written": False, "removed": False,
+        result = {"before": before, "log": "", "written": False, "used": used, "tool": CityDBTool(prefs),
                   "conflicts": changes.conflicts(todo, {oid: [r.id for r in rows] for oid, rows in before.items()})}
-        if result["conflicts"]:
+        if result["conflicts"] or not write:
             return result
-        tool = CityDBTool(prefs)
+        job.set_progress(0, 0, "citydb-tool: preview")
+        ok, log = result["tool"].import_citygml_to_db(
+            path, **conn_kw, **update.import_options('TERMINATE', preview=True), on_output=on_output,
+            cancelled=job.cancelled)
+        result["log"] = log
+        report = update.parse_import_log(log)
+        if not ok:
+            result["problem"] = "citydb-tool preview failed (see text log citydb_commit); nothing written"
+        elif report.duplicates != replaced:
+            result["problem"] = (f"citydb-tool would replace {report.duplicates} row(s), the commit changes "
+                                 f"{replaced}; nothing written")
+        elif report.problems:
+            result["problem"] = f"citydb-tool preview reported: {report.problems[0]}; nothing written"
+        return result
+
+    def commit(result):
+        tool = result["tool"]
         if write:
-            job.set_progress(0, 0, "citydb-tool: preview")
-            ok, log = tool.import_citygml_to_db(path, **conn_kw, **update.import_options('TERMINATE', preview=True),
-                                                on_output=on_output, cancelled=job.cancelled)
-            if job.cancelled():
-                raise background_job.JobCancelled()
-            result["log"] = log
-            preview = update.parse_import_log(log)
-            if not ok:
-                result["problem"] = "citydb-tool preview failed (see text log citydb_commit); nothing written"
-            elif preview.duplicates != replaced:
-                result["problem"] = (f"citydb-tool would replace {preview.duplicates} row(s), the commit changes "
-                                     f"{replaced}; nothing written")
-            elif preview.problems:
-                result["problem"] = f"citydb-tool preview reported: {preview.problems[0]}; nothing written"
-            if result.get("problem"):
-                return result
-            # not cancelled half way: citydb-tool writes one transaction
-            job.set_progress(0, 0, "citydb-tool: import")
             ok, log = tool.import_citygml_to_db(path, **conn_kw, **update.import_options('TERMINATE', preview=False),
                                                 on_output=on_output)
             result["log"] += "\n" + log
             if not ok:
                 result["problem"] = "citydb import citygml failed (see text log citydb_commit); nothing written"
-                return result
+                return
             result["written"] = True
-        gone = [c.objectid for c in todo if c.kind == DELETED and before[c.objectid]]
+        gone = [c.objectid for c in todo if c.kind == DELETED and result["before"][c.objectid]]
         if gone:
             job.set_progress(0, 0, "citydb-tool: delete")
             ok, log = tool.delete_features_from_db(**conn_kw, delete_mode="terminate", feature_ids=gone,
                                                    on_output=on_output)
             result["log"] += "\n" + log
-            result["removed"] = ok
             if not ok:
                 result["problem"] = ("citydb delete failed (see text log citydb_commit)"
                                      + ("; new and changed features were written" if write else ""))
-        result["after"] = versions(used)
-        return result
+        result["after"] = versions(result["used"])
 
-    def on_done(result, error, cancelled):
-        if path:
-            bc._remove_file(path)
+    def steps(job):
+        with update_citydb.recorded(job, session, commit=True):
+            # not free waits: an edit made meanwhile would be stamped below as if it had been written
+            result = yield background_job.in_thread(preview)
+            try:
+                if not result["conflicts"] and "problem" not in result:
+                    # not cancelled half way: citydb-tool writes one transaction
+                    yield background_job.last_step("citydb-tool: import")
+                    yield background_job.in_thread(commit, result)
+            finally:
+                if result["log"]:
+                    from ..shared.export_helpers import log_text_to_blender
+                    log_text_to_blender("citydb_commit", result["log"])
+            show(job, result)
+
+    def show(job, result):
         REGISTRY.mark_dirty()
-        session.last_update = {"commit": True}
-        finish = update_citydb._finish
-        if cancelled:
-            finish(session, "Commit cancelled, nothing written", 'WARNING')
-            return
-        if error is not None:
-            finish(session, bc._error_text(error), 'ERROR', error=True)
-            return
-        if result.get("log"):
-            from ..shared.export_helpers import log_text_to_blender
-            log_text_to_blender("citydb_commit", result["log"])
         if result["conflicts"]:
             session.last_update["conflicts"] = {
                 oid: {"why": why, "ids": [r.id for r in result["before"][oid]]}
                 for oid, why in result["conflicts"].items()}
-            finish(session, f"Nothing written: {len(result['conflicts'])} conflict(s) with the database "
-                            "(listed in the Save tab)", 'ERROR', error=True)
-            return
+            raise background_job.JobFailed(f"{len(result['conflicts'])} conflict(s) with the database "
+                                           "(listed in the Save tab), nothing written")
         if "after" not in result:
-            finish(session, result["problem"], 'ERROR', error=True)
-            return
-        scene = bpy.data.scenes.get(scene_name) or bpy.context.scene
+            raise background_job.JobFailed(result["problem"])
+        scene = job.scene()
         roots = export_scope.top_level_feature_objects(scene)
         done = {NEW: 0, CHANGED: 0, DELETED: 0}
         stamps: Dict[str, Tuple[object, int]] = {}
@@ -419,18 +415,14 @@ def start_commit(context, objectids: Optional[Iterable[str]] = None, *, manual: 
                 f"{done[DELETED]} removed")
         if left_out:
             text += f"; {export_scope.skipped_text(left_out)}"
+        session.message = text
         if result.get("problem"):
-            finish(session, f"{text} · {result['problem']}", 'ERROR', error=True)
-        else:
-            finish(session, text, 'INFO')
+            job.changed = True
+            job.result('ERROR', f"{text} · {result['problem']}")
+            raise background_job.JobFailed(job.message)
+        job.result('INFO', text)
 
-    job = background_job.Job(COMMIT_JOB, worker, on_done=on_done, label=f"Committing {changes.summary(todo)}")
-    driver = background_job.start(job, context, manual=manual)
-    if driver is None:
-        if path:
-            bc._remove_file(path)
-        raise RuntimeError("Another background job is running")
-    return session, driver
+    return job
 
 
 # --------------------------------------------------------------------------- operators
@@ -444,7 +436,7 @@ class CGML3_DBChangeItem(bpy.types.PropertyGroup):
 _ICONS = {NEW: 'ADD', CHANGED: 'GREASEPENCIL', DELETED: 'TRASH', changes.SYNCED: 'CHECKMARK'}
 
 
-class CGML3_OT_db_commit(bpy.types.Operator):
+class CGML3_OT_db_commit(background_job.JobOperator, bpy.types.Operator):
     """Write the pending changes of the scene to the 3DCityDB city model. Nothing reaches the database before"""
     bl_idname = "cgml3.db_commit"
     bl_label = "Commit to 3DCityDB"
@@ -498,22 +490,15 @@ class CGML3_OT_db_commit(bpy.types.Operator):
         layout.label(text="Replaced and removed versions stay in the database as history (terminated).",
                      icon='INFO')
 
-    def execute(self, context):
+    def build_job(self, context):
         ids = self._ids(context)
         if ids is not None and not ids:
             self.report({'WARNING'}, "Nothing chosen: nothing written")
-            return {'CANCELLED'}
+            return None
         try:
-            session, driver = start_commit(context, ids)
+            return commit_job(context, ids)
         except Exception as exc:
             return bc._report_start_error(self, exc)
-        if driver.finished:
-            err = session.last_update.get("error")
-            if err:
-                self.report({'ERROR'}, err)
-                return {'CANCELLED'}
-            self.report({'INFO'}, session.message)
-        return {'FINISHED'}
 
 
 class CGML3_OT_db_keep(bpy.types.Operator):

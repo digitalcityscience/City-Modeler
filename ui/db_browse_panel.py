@@ -42,22 +42,16 @@ class CGML3_PT_DBBrowse(Panel):
         col = box.column(align=True)
         row = col.row(align=True)
         row.scale_y = 1.2
-        drv = background_job.current()
-        busy = drv is not None and drv.job.name in (browse_citydb.QUERY_JOB, browse_citydb.LOAD_JOB,
-                                                     browse_citydb.FIND_JOB)
-        importing = browse_citydb.import_running()
+        job = background_job.running()
+        busy = job is not None and job.name in (browse_citydb.QUERY_JOB, browse_citydb.LOAD_JOB,
+                                                browse_citydb.FIND_JOB)
         row.operator("cgml3.db_browse_view", icon='VIEWZOOM', depress=s is None,
-                     text="Querying ..." if busy and drv.job.name == browse_citydb.QUERY_JOB else "Find Buildings in View")
+                     text="Querying ..." if busy and job.name == browse_citydb.QUERY_JOB else "Find Buildings in View")
         col.prop(wm, "cgml3_db_type_filter", text="Type")
         if busy:
-            _done, _total, text = drv.job.progress
             r = box.row()
-            r.label(text=text or drv.job.label, icon='TIME')
+            r.label(text=job.what() or job.title, icon='TIME')
             r.operator("cgml3.browse_cancel", text="", icon='CANCEL')
-        elif importing:
-            run = browse_citydb._import_run
-            box.label(text=f"Importing {len(run.steps)} / {len(run.steps) + len(run.queue)} buildings", icon='TIME')
-            busy = True
 
         if s is None:  # write back lives in 3 · Save (B83; `_draw_update` did not exist here)
             _draw_advanced_import(layout)
@@ -147,12 +141,11 @@ def draw_changes(layout, context) -> None:
         box.label(text="Not connected (Open > Database)", icon='NETWORK_DRIVE')
         return
     box.label(text=f"3DCityDB: {sc.db_target_label or sc.db_schema}", icon='NETWORK_DRIVE')
-    drv = background_job.current()
-    busy = drv is not None or browse_citydb.import_running()
-    if drv is not None and drv.job.name in (commit_citydb.COMMIT_JOB, update_citydb.UPDATE_JOB):
-        _done, _total, text = drv.job.progress
+    job = background_job.running()
+    busy = job is not None
+    if busy and job.name in (commit_citydb.COMMIT_JOB, update_citydb.UPDATE_JOB):
         r = box.row()
-        r.label(text=text or drv.job.label, icon='TIME')
+        r.label(text=job.what() or job.title, icon='TIME')
         r.operator("cgml3.browse_cancel", text="", icon='CANCEL')
         return
     box.label(text="Blender is a working copy:", icon='INFO')

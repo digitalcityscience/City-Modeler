@@ -38,7 +38,7 @@ Reused unchanged: `common/background_job` (worker + main-thread steps), `shared/
    - Stop before downloading when the selection exceeds **Max tiles** (default 40).
    - Download (cached), decode, transform every vertex in float64, and keep each building whose bbox meets the AOI. Buildings are kept whole, never clipped.
    - Optionally run the geometry check.
-3. **Main thread** (`LoadRun`, 8 buildings per timer step; all at once under `-b`):
+3. **Main thread** (`LoadRun`, one building per step of the job, `common/background_job.py`):
    - In an empty scene, set the World CRS and origin (source scene CRS; T01 rule: centre rounded to 100 m, Z = min).
    - Build one mesh object per building in the collection `3D Tiles: <source>`.
    - Write the load record to `scene["cgml3_tiles3d_last"]` and to the text block `tiles3d_load`, and report a summary with every unsupported item.

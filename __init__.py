@@ -274,15 +274,6 @@ def _write_scene_gml_scoped(op, ctx, out_path: str) -> list:
     return skipped
 
 
-def _job_report(op):
-    """``report(level, text)`` for a job's ``on_done``: the operator itself in background mode (the job
-    ends before ``execute`` returns), else a popup (the operator is gone by then)."""
-    if bpy.app.background:
-        return op.report
-    from .ops.browse_gml import _notify
-    return lambda level, text: _notify(text, next(iter(level)))
-
-
 # ---------------- Reload UI ----------------
 class CGML3_PT_Reload(Panel):
     bl_label = "Developer"
@@ -1177,6 +1168,8 @@ class CGML3_OT_ImportGMLFile(Operator):
 
     _sniff_cache = {}
 
+    poll = background_job.poll_idle
+
     def invoke(self, ctx, evt):
         # Drag & drop (FileHandler) and scripted calls pass a path: no file browser.
         if self.filepath:
@@ -1267,7 +1260,7 @@ class CGML3_OT_ImportGMLFile(Operator):
             self.report({'ERROR'}, load_all_refusal(summary))
             return {'CANCELLED'}
         if self.load_mode == 'BROWSE' or summary.format == "CityJSONSeq":
-            return bpy.ops.cgml3.browse_gml_file(filepath=self.filepath)
+            return self._browse()
         if self._undecided(ctx):
             return self._answer_missing(ctx, summary)
         lod = self.cityjson_lod if self.cityjson_lod in summary.lods else None
@@ -1283,6 +1276,10 @@ class CGML3_OT_ImportGMLFile(Operator):
             ctx, snapshot, frame=_frame_view_after_import(ctx), warnings=warnings, not_loaded=not_loaded)
         self.report({level}, message)
         return {'FINISHED'}
+
+    def _browse(self):
+        return bpy.ops.cgml3.browse_gml_file('INVOKE_DEFAULT' if self.options.is_invoke else 'EXEC_DEFAULT',
+                                             filepath=self.filepath)
 
     def _undecided(self, ctx):
         """The summary of a large file nobody has chosen Pick Buildings or Load All for yet, else None. Background
@@ -1349,7 +1346,7 @@ class CGML3_OT_ImportGMLFile(Operator):
             return {'CANCELLED'}
 
         if self.load_mode == 'BROWSE':
-            return bpy.ops.cgml3.browse_gml_file(filepath=self.filepath)
+            return self._browse()
         if self._undecided(ctx):
             return self._answer_missing(ctx, summary)
 
@@ -1604,6 +1601,8 @@ class CGML3_OT_ExportGMLFile(Operator):
         box.prop(self, "export_relief")
         box.prop(self, "export_generics")
 
+    poll = background_job.poll_idle
+
     def invoke(self, ctx, evt):
         # Set default filename if not already set
         if not self.filepath:
@@ -1761,7 +1760,7 @@ class CGML3_OT_ExportGMLFile(Operator):
         return {'FINISHED'}
 
 # ---------------- Operator: DB-Import (Export->Datei->lesen) ----------------
-class CGML3_OT_ImportFromDB(Operator):
+class CGML3_OT_ImportFromDB(background_job.JobOperator, Operator):
     bl_idname = "cgml3.import_from_db"
     bl_label = "Import from 3DCityDB"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1944,23 +1943,20 @@ class CGML3_OT_ImportFromDB(Operator):
         from .shared.export_helpers import log_text_to_blender
         log_text_to_blender(name_prefix, content)
 
-    def execute(self, ctx):
-        import shutil, tempfile, time
+    def build_job(self, ctx):
+        import time
         from .ops.citydb_cli import CityDBTool
         from .shared.export_helpers import log_text_to_blender
 
         if self._missing_area(ctx):
             self.report({'ERROR'}, "Pick an area first (Area: Current view) or use Open > Database > Buildings; "
                                    "the whole city model is not loaded")
-            return {'CANCELLED'}
+            return None
         _db_target_from_scene(self, ctx)
         resolved = _resolve_db_target(self, ctx)
         if resolved is None:
-            return {'CANCELLED'}
+            return None
         db_password, db_sslmode = resolved
-        if browse_citydb.import_running():
-            self.report({'ERROR'}, "Another load from 3DCityDB is running; wait for it or press Esc")
-            return {'CANCELLED'}
 
         type_names = [s.strip() for s in self.type_names.split(",") if s.strip()] or None
         lod = [s.strip() for s in self.lod.split(",") if s.strip()] or None
@@ -2025,10 +2021,7 @@ class CGML3_OT_ImportFromDB(Operator):
         elif self.cql2_filter:
             combined_cql2 = self.cql2_filter
 
-        tmp = tempfile.mkdtemp(prefix="cgml3_")
-        out_gml = os.path.join(tmp, "export.gml")
         export_kw = dict(
-            output=out_gml,
             host=self.db_host, port=self.db_port, db=self.db_name,
             user=self.db_user, password=db_password, sslmode=db_sslmode,
             db_schema=schema,
@@ -2064,85 +2057,63 @@ class CGML3_OT_ImportFromDB(Operator):
         )
         tool = CityDBTool(_get_citydb_prefs(ctx))
         xsd, lenient = ctx.scene.cgml3.xsd_validate, ctx.scene.cgml3.xsd_lenient_validation
-        report = _job_report(self)
-        outcome = {}
         t0 = time.time()
 
         # citydb-tool and the XML checks in a thread; only the scene build runs on the main thread
-        def worker(job):
+        def worker(job, out_gml):
             job.set_progress(0, 0, "citydb-tool: export")
             ok, log = tool.export_db_to_citygml(
-                **export_kw, cancelled=job.cancelled,
+                output=out_gml, **export_kw, cancelled=job.cancelled,
                 on_output=lambda line: job.set_progress(0, 0, f"citydb-tool: {line[-60:]}"))
-            if job.cancelled():
-                raise background_job.JobCancelled()
             if not ok:
                 return ok, log, None, None, None
             job.set_progress(0, 0, "XSD validation" if xsd else "XML check")
             return (ok, log) + _validate_citygml(out_gml, xsd, lenient)
 
-        def build(result, error, cancelled) -> bool:
+        def steps(job):
             from .common.import_landing import ImportSnapshot, finish_import, report_import_error
+            from .common.unified_builder import removed_on_failure
 
-            if cancelled:
-                report({'WARNING'}, "DB import cancelled, nothing imported")
-                return False
-            if error is not None:
-                report({'ERROR'}, f"DB import failed: {error}")
-                return False
-            ok, log, problem, warning, xsd_log = result
+            out_gml = os.path.join(job.temp_dir(), "export.gml")
+            print("[CityGML DB-Import] Start DB export (3DCityDB v5)...")
+            ok, log, problem, warning, xsd_log = yield background_job.in_thread(worker, job, out_gml, free=True)
             log_text_to_blender("citydb_export", log)
             if not ok:
-                report({'ERROR'}, _citydb_tool_unsupported_message(log)
-                       or "citydb export citygml failed (see text log)")
-                return False
+                raise background_job.JobFailed(_citydb_tool_unsupported_message(log)
+                                               or "citydb export citygml failed (see text log)")
             print(f"[CityGML DB-Import] DB export completed ({time.time() - t0:.1f}s, 3DCityDB v5)")
             if xsd_log:
                 log_text_to_blender("citygml_xsd_check", xsd_log)
             if problem:
-                report({'ERROR'}, problem)
-                return False
-            if warning:
-                print(f"[CityGML Export] XSD warning (tolerated): {warning}")
-                report({'WARNING'}, f"XSD warning (3DCityDB): DB export will continue despite: {warning[:100]}...")
+                raise background_job.JobFailed(problem)
 
+            job.scene()
+            yield background_job.last_step("building the scene")
             context = bpy.context
             snapshot = ImportSnapshot()
             try:
-                warnings = import_citygml_auto(out_gml, context)
-            except ImportTooLarge:
-                report({'ERROR'}, f"The export is too large to import at once (at most {LOAD_ALL_MAX_FEATURES:,} "
-                                  f"features, {LOAD_ALL_MAX_MB:,.0f} MB) and nothing was imported: add a filter, or use 'Find Buildings "
-                                  "in View' (Open > Database > Buildings) and load the buildings you need")
-                return False
+                with removed_on_failure():
+                    warnings = list(import_citygml_auto(out_gml, context) or ())
+            except ImportTooLarge as exc:
+                raise background_job.JobFailed(
+                    f"The export is too large to import at once (at most {LOAD_ALL_MAX_FEATURES:,} "
+                    f"features, {LOAD_ALL_MAX_MB:,.0f} MB) and nothing was imported: add a filter, or use 'Find Buildings "
+                    "in View' (Open > Database > Buildings) and load the buildings you need") from exc
             except Exception as exc:
-                report_import_error(SimpleNamespace(report=report), exc, "citydb_import_error")
-                return False
+                report_import_error(SimpleNamespace(report=lambda level, text: job.result(next(iter(level)), text)),
+                                    exc, "citydb_import_error")
+                raise background_job.JobFailed(job.message) from exc
             print(f"[CityGML DB-Import] DB import completed ({time.time() - t0:.1f}s)")
+            if warning:
+                warnings.append(f"XSD warning (3DCityDB): {warning[:100]}")
             level, message, _summary = finish_import(context, snapshot, frame=_frame_view_after_import(context),
                                                      warnings=warnings)
-            report({level}, f"DB: {message}")
-            return True
+            job.result(level, f"DB: {message}")
 
-        def on_done(result, error, cancelled):
-            try:
-                outcome["ok"] = build(result, error, cancelled)
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
-
-        print("[CityGML DB-Import] Start DB export (3DCityDB v5)...")
-        job = background_job.Job("cgml3_db_import", worker, on_done=on_done, label="Import from 3DCityDB")
-        if background_job.start(job, ctx) is None:
-            shutil.rmtree(tmp, ignore_errors=True)
-            self.report({'ERROR'}, "Another background job is running; wait for it or press Esc")
-            return {'CANCELLED'}
-        # background mode ran the job already; in the UI it reports when it ends
-        if bpy.app.background and not outcome.get("ok"):
-            return {'CANCELLED'}
-        return {'FINISHED'}
+        return background_job.Job("Loading from 3DCityDB", steps)
 
 # ---------------- Operator: DB-Export (File->Import in DB) ----------------
-class CGML3_OT_ExportToDB(Operator):
+class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
     bl_idname = "cgml3.export_to_db"
     bl_label = "Export to 3DCityDB"
     bl_options = {'REGISTER'}
@@ -2452,8 +2423,7 @@ class CGML3_OT_ExportToDB(Operator):
         from .shared.export_helpers import log_text_to_blender
         log_text_to_blender(name_prefix, content)
 
-    def execute(self, ctx):
-        import shutil, tempfile
+    def build_job(self, ctx):
         from .ops.citydb_cli import CityDBTool
         from .shared.export_helpers import log_text_to_blender
         from .shared.lod_helpers import normalize_scene_top_level_lods, LOD_EXPORT_POLICY_NAME
@@ -2462,7 +2432,7 @@ class CGML3_OT_ExportToDB(Operator):
         _db_target_from_scene(self, ctx)
         resolved = _resolve_db_target(self, ctx)
         if resolved is None:
-            return {'CANCELLED'}
+            return None
         db_password, db_sslmode = resolved
 
         if self.pre_delete_existing_features and self.import_mode in {'delete', 'terminate'}:
@@ -2472,7 +2442,7 @@ class CGML3_OT_ExportToDB(Operator):
             )
             self._log_text("citydb_delete", msg)
             self.report({'ERROR'}, msg)
-            return {'CANCELLED'}
+            return None
 
         if self.import_mode == 'delete' and not self.import_no_appearances:
             msg = (
@@ -2482,7 +2452,7 @@ class CGML3_OT_ExportToDB(Operator):
             )
             self._log_text("citydb_import", msg)
             self.report({'ERROR'}, msg)
-            return {'CANCELLED'}
+            return None
 
         # ── Prepare Scene Filters for DB Import ──
 
@@ -2571,104 +2541,71 @@ class CGML3_OT_ExportToDB(Operator):
                 count = len(normalization["normalized"])
                 self.report({'INFO'}, f"Normalized mixed LoDs for {count} top-level object(s) before export")
 
-        tmp = tempfile.mkdtemp(prefix="cgml3_")
-        gml = os.path.join(tmp, "upload.gml")
+        job = background_job.Job("Exporting to 3DCityDB", lambda job: steps(job), undo=False)
+        gml = os.path.join(job.temp_dir(), "upload.gml")
         try:
             rec = _write_scene_gml(self, ctx, gml, target="db")  # bpy: main thread
         except ValueError as e:  # scope (B56): nothing written
-            shutil.rmtree(tmp, ignore_errors=True)
+            job.finish("cancelled", push=False)
             self.report({'ERROR'}, f"Export to DB cancelled: {e}")
-            return {'CANCELLED'}
+            return None
         except Exception:
-            shutil.rmtree(tmp, ignore_errors=True)
+            job.finish("cancelled", push=False)
             raise
         from .shared.export_scope import summary
         self.report({'WARNING'} if rec["skipped"] or rec.get("not_citygml") else {'INFO'}, summary(rec))
         if _pre_delete_from_file:
             if not rec["written"]:
-                shutil.rmtree(tmp, ignore_errors=True)
+                job.finish("cancelled", push=False)
                 msg = ("Pre-delete by GML-ID could not derive any IDs: no feature with a gml:id was written. "
                        "Please check if the objects have valid gml_id properties.")
                 self._log_text("citydb_delete", msg)
                 self.report({'ERROR'}, msg)
-                return {'CANCELLED'}
+                return None
             delete_kw["feature_ids"] = list(rec["written"])
             print(f"[3DCityDB] Pre-Delete: {len(rec['written'])} IDs = the features written to the upload file")
 
         tool = CityDBTool(_get_citydb_prefs(ctx))
         xsd, lenient = ctx.scene.cgml3.xsd_validate, ctx.scene.cgml3.xsd_lenient_validation
-        report = _job_report(self)
-        outcome = {}
 
-        # XML checks and citydb-tool in a thread; nothing here touches bpy
-        def worker(job):
-            def progress(line):
-                job.set_progress(0, 0, f"citydb-tool: {line[-60:]}")
+        def progress(line):
+            job.set_progress(0, 0, f"citydb-tool: {line[-60:]}")
 
-            result = {"logs": []}
+        def delete():
+            print(f"[3DCityDB] Pre-Delete: mode={delete_kw['delete_mode']}, ids={len(delete_kw['feature_ids'] or [])}")
+            return tool.delete_features_from_db(**delete_kw, on_output=progress)
+
+        def write():
+            return tool.import_citygml_to_db(gml, **import_kw, on_output=progress,
+                                             cancelled=None if delete_kw is not None else job.cancelled)
+
+        def steps(job):
             job.set_progress(0, 0, "XSD validation" if xsd else "XML check")
-            result["problem"], result["warning"], result["xsd_log"] = _validate_citygml(gml, xsd, lenient)
-            if result["problem"]:
-                return result
-            if job.cancelled():
-                raise background_job.JobCancelled()
+            problem, warning, xsd_log = yield background_job.in_thread(_validate_citygml, gml, xsd, lenient, free=True)
+            if xsd_log:
+                log_text_to_blender("citygml_xsd_check", xsd_log)
+            if problem:
+                raise background_job.JobFailed(problem)
+            if warning:
+                print(f"[CityGML Export] XSD warning (tolerated): {warning}")
+            todo = [("citydb-tool: import", write, "citydb_import", "CityGML import to DB failed (see text log).")]
             if delete_kw is not None:
-                print(f"[3DCityDB] Pre-Delete: mode={delete_kw['delete_mode']}, ids={len(delete_kw['feature_ids'] or [])}")
-                job.set_progress(0, 0, "citydb-tool: delete")
-                ok, log = tool.delete_features_from_db(**delete_kw, on_output=progress)
-                result["logs"].append(("citydb_delete", log))
+                # not cancelled half way: the old rows would be gone without the new ones
+                yield background_job.last_step("citydb-tool: delete")
+                todo.insert(0, ("citydb-tool: delete", delete, "citydb_delete", "Pre-delete failed (see text log)."))
+            for text, call, log_name, failed in todo:
+                job.set_progress(0, 0, text)
+                ok, log = yield background_job.in_thread(call, free=True)
+                log_text_to_blender(log_name, log)
                 if not ok:
-                    result["failed"] = log
-                    result["failed_text"] = "Pre-delete failed (see text log)."
-                    return result
-            # not cancelled half way once the delete ran: the old rows would be gone without the new ones
-            job.set_progress(0, 0, "citydb-tool: import")
-            ok, log = tool.import_citygml_to_db(gml, **import_kw, on_output=progress,
-                                                cancelled=None if delete_kw is not None else job.cancelled)
-            result["logs"].append(("citydb_import", log))
-            if not ok:
-                result["failed"] = log
-                result["failed_text"] = "CityGML import to DB failed (see text log)."
-            return result
+                    job.result('ERROR', _citydb_tool_unsupported_message(log) or failed)
+                    raise background_job.JobFailed(job.message)
+            if warning:
+                job.result('WARNING', f"Export to DB finished; XSD warning (3DCityDB): {warning[:100]}")
+            else:
+                job.result('INFO', "Export to DB finished")
 
-        def finish(result, error, cancelled) -> bool:
-            if cancelled:
-                report({'WARNING'}, "Export to DB cancelled")
-                return False
-            if error is not None:
-                report({'ERROR'}, f"Export to DB failed: {error}")
-                return False
-            if result["xsd_log"]:
-                log_text_to_blender("citygml_xsd_check", result["xsd_log"])
-            for prefix, log in result["logs"]:
-                log_text_to_blender(prefix, log)
-            if result["problem"]:
-                report({'ERROR'}, result["problem"])
-                return False
-            if result["warning"]:
-                print(f"[CityGML Export] XSD warning (tolerated): {result['warning']}")
-                report({'WARNING'}, f"XSD warning (3DCityDB): {result['warning'][:100]}... The export continues.")
-            if "failed" in result:
-                report({'ERROR'}, _citydb_tool_unsupported_message(result["failed"]) or result["failed_text"])
-                return False
-            report({'INFO'}, "Export to DB finished")
-            return True
-
-        def on_done(result, error, cancelled):
-            try:
-                outcome["ok"] = finish(result, error, cancelled)
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
-
-        job = background_job.Job("cgml3_db_export", worker, on_done=on_done, label="Export to 3DCityDB")
-        if background_job.start(job, ctx) is None:
-            shutil.rmtree(tmp, ignore_errors=True)
-            self.report({'ERROR'}, "Another background job is running; wait for it or press Esc")
-            return {'CANCELLED'}
-        # background mode ran the job already; in the UI it reports when it ends
-        if bpy.app.background and not outcome.get("ok"):
-            return {'CANCELLED'}
-        return {'FINISHED'}
+        return job
 
 # ---------------- File menu entries ----------------
 def menu_func_import(self, context):
@@ -2810,6 +2747,7 @@ def register():
     bpy.types.Scene.cgml3 = PointerProperty(type=CGML3_Runtime)
     _ensure_scene_props()
     citydb_connection.register_window_manager_props()
+    background_job.register()
     try:
         browse_gml.register()
         browse_citydb.register()
@@ -2862,6 +2800,7 @@ def register():
     code_freshness.snapshot(__package__ or __name__)
 
 def unregister():
+    background_job.unregister()  # first: it ends a running job while its classes still exist
     try:
         authoring_core_ops.unregister_keymaps()
     except Exception:

@@ -198,7 +198,7 @@ class Ctx:
         self.reset_step()
 
     def reset_step(self):
-        self.result, self.detail = None, {}
+        self.result, self.job, self.detail = None, None, {}
 
     # data
     @property
@@ -249,8 +249,13 @@ class Ctx:
 
     # acting like the user
     def op(self, idname, **kw):
+        """In a window an operator that starts a job is called like its button: ``wait_job`` has the outcome."""
         cat, name = idname.split(".")
-        self.result = getattr(getattr(bpy.ops, cat), name)('EXEC_DEFAULT', **kw)
+        bj, op = addon("common.background_job"), getattr(getattr(bpy.ops, cat), name)
+        rna = getattr(bpy.types, op.idname(), None)
+        button = self.run.live and rna is not None and issubclass(rna, bj.JobOperator)
+        self.result = op('INVOKE_DEFAULT' if button else 'EXEC_DEFAULT', **kw)
+        self.job = bj.running() if button else None
         return self.result
 
     def api(self, name, *args, **kw):
@@ -286,13 +291,18 @@ class Ctx:
 
     def wait_job(self):
         """Generator: until the add-on's background work is done (cancelled after JOB_LIMIT_S)."""
-        bj, t3 = addon("common.background_job"), addon("ops.tiles3d")
+        bj = addon("common.background_job")
         t0 = time.perf_counter()
-        while bj.is_running() or (t3._run is not None and not t3._run.done):
+        while bj.running() is not None:
             if time.perf_counter() - t0 > JOB_LIMIT_S:
                 bj.cancel_current()
                 raise StepTimeout(f"background job still running after {JOB_LIMIT_S} s")
             yield
+        job, self.job = self.job, None
+        if job is not None and job.state != "done":
+            if job.error is not None and not isinstance(job.error, bj.JobFailed):
+                raise job.error
+            raise Refused(job.message)
 
     def sessions(self):
         return addon("ops.browse_gml")._sessions
@@ -921,6 +931,29 @@ def wrong_load_twice(c):
         c.op("cgml3.browse_load", mode='HIGHEST')
 
 
+@step("wrong.press_while_busy", lambda c: c.run.live and room(c), weight=2)
+def press_while_busy(c):
+    """Press other things while a file is being read: each says that it has to wait, and the job goes on."""
+    c.op("cgml3.browse_gml_file", filepath=c.file("S"))
+    job, taken = c.job, []
+    for idname, kw in (("cgml3.import_gml_file", {"filepath": c.file("lod2_30"), "load_mode": 'ALL'}),
+                       ("cgml3.browse_gml_file", {"filepath": c.file("lod2_30")}),
+                       ("cgml3.export_gml_file", {"filepath": c.out("busy.gml")}), ("cgml.check_geometry", {})):
+        try:
+            c.op(idname, **kw)
+            taken.append(idname)
+        except RuntimeError as exc:
+            if "is still running" not in str(exc):
+                taken.append(f"{idname}: {exc}")
+    res = addon("shared.agent_api").validate()
+    if res["error_code"] != "BUSY":
+        taken.append(f"agent_api.validate: {res['message']}")
+    if taken:
+        c.run.broken("not-refused", f"while {job.title}: {taken}")
+    c.job = job
+    yield from c.wait_job()
+
+
 @step("wrong.two_exports", small, weight=1)
 def wrong_two_exports(c):
     for ext, idname in ((".gml", "cgml3.export_gml_file"), (".city.json", "cgml3.export_cityjson_file")):
@@ -1545,9 +1578,8 @@ def main(argv):
         with open(names, encoding="utf-8") as f:
             names = json.load(f)
     run = _prepare(names, a.out, a.seed, a.steps, a.network)
-    while (wait := _tick()) is not None:
-        if addon("common.background_job").is_running():
-            time.sleep(wait)
+    while _tick() is not None:   # blender -b: every job ended inside its operator
+        pass
     n = {}
     for r in run.doc["steps"]:
         n[r["status"]] = n.get(r["status"], 0) + 1

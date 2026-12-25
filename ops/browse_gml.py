@@ -141,7 +141,6 @@ class BrowseSession:
         self.index = FileIndex(path=self.path)
         self.complete = False
         self.from_cache = False
-        self.error = ""
         self.origin = None
         self.crs = ""
         self.fixed_origin = None
@@ -607,18 +606,6 @@ def frame_proxy(context, session: BrowseSession) -> None:
 
 
 # --------------------------------------------------------------------------- browse job
-def _notify(message: str, level: str = 'INFO') -> None:
-    print(f"[CityGML Browse] {message}")
-    if bpy.app.background:
-        return
-    icon = {'INFO': 'INFO', 'WARNING': 'ERROR', 'ERROR': 'CANCEL'}.get(level, 'INFO')
-    try:
-        bpy.context.window_manager.popup_menu(lambda self, ctx: self.layout.label(text=message),
-                                              title="CityGML Browse", icon=icon)
-    except Exception:
-        pass
-
-
 def _start_pick_mode():
     if bpy.app.background or CGML3_OT_browse_pick.running:
         return
@@ -638,15 +625,8 @@ def _start_pick_mode():
             return
 
 
-def start_browse(context, path: str, *, use_cache: bool = True, manual: bool = False):
-    """Start indexing ``path``; returns ``(session, driver)`` or raises RuntimeError.
-
-    ``manual`` (benchmarks): the worker runs in its thread and the caller
-    ticks the returned driver, as the modal timer would.
-    """
-    global _active_key
-    if background_job.is_running():
-        raise RuntimeError("Another background job is running; wait for it or press Esc")
+def browse_job(context, path: str, *, use_cache: bool = True):
+    """``(session, job)``: the job indexes ``path`` and shows its outlines."""
     old = _sessions.get(_key(path))
     session = BrowseSession(path)
     if old is not None:
@@ -667,14 +647,10 @@ def start_browse(context, path: str, *, use_cache: bool = True, manual: bool = F
         session.fixed_origin = existing_origin(context, summary.srs_name)
     if session.fixed_origin is None and not _local_import(context):
         gr.check_crs(summary.srs_name)  # the index would re-base the World (B31)
-    _sessions[_key(path)] = session
-    _active_key = _key(path)
-    _refresh_loaded(session)
 
     def worker(job):
         def progress(done, total, n):
-            est = max(session.estimate, n)
-            job.set_progress(done, total, f"{n:,} / ~{est:,}")
+            job.set_progress(n, max(session.estimate, n), "buildings")
         try:
             return run_browse_index(
                 path, job.post, fixed_origin=session.fixed_origin, progress=progress,
@@ -694,6 +670,10 @@ def start_browse(context, path: str, *, use_cache: bool = True, manual: bool = F
             session.add_entries(msg[1])
             session.arrays.extend(msg[2])
             session.dirty = True
+            if time.perf_counter() - session.last_write >= PROXY_WRITE_INTERVAL_S:
+                write_proxy_mesh(session)
+                if not session.framed:
+                    frame_proxy(bpy.context, session)
         elif kind == "final":
             idx, arrays, from_cache = msg[1], msg[2], msg[3]
             session.set_index(idx)
@@ -702,27 +682,22 @@ def start_browse(context, path: str, *, use_cache: bool = True, manual: bool = F
                 session.arrays = arrays
             session.dirty = True
 
-    def on_tick():
-        if session.dirty and time.perf_counter() - session.last_write >= PROXY_WRITE_INTERVAL_S:
-            write_proxy_mesh(session)
-            if not session.framed:
-                frame_proxy(bpy.context, session)
-            _redraw_views()
-            return True
-        return False
+    def steps(job):
+        global _active_key
+        _sessions[_key(path)] = session
+        _active_key = _key(path)
+        _refresh_loaded(session)
+        try:
+            yield background_job.in_thread(worker, job, free=True, on_message=on_message)
+            finish(job)
+        except BaseException as exc:
+            close_session(session, remove_proxy=True)
+            if isinstance(exc, GmlIndexError):
+                raise background_job.JobFailed(str(exc)) from exc
+            raise
 
-    def on_done(result, error, cancelled):
+    def finish(job):
         session.stats["index_s"] = time.perf_counter() - session.t0
-        if cancelled:
-            close_session(session, remove_proxy=True)
-            _notify("Indexing cancelled", 'WARNING')
-            return
-        if error is not None:
-            session.error = str(error)
-            msg = str(error) if isinstance(error, GmlIndexError) else f"Indexing failed: {error}"
-            close_session(session, remove_proxy=True)
-            _notify(msg, 'ERROR')
-            return
         session.complete = True
         if session.dirty or session.last_write == 0.0:
             write_proxy_mesh(session)
@@ -737,20 +712,13 @@ def start_browse(context, path: str, *, use_cache: bool = True, manual: bool = F
         skipped = not_indexed_text(session)
         if session.cityjson:    # count and LoDs from the index, not from the sniff's token scan
             skipped = " · ".join(t for t in ("LoD " + ", ".join(cji.lod_texts(session.entries)), skipped) if t)
-        _notify(
+        job.result(
+            'WARNING' if risks else 'INFO',
             f"{'Index from cache' if session.from_cache else 'Indexed'}: {n:,} features "
             f"in {session.stats['index_s']:.1f} s · preview: {session.preview()}"
-            + (f" · {risk_txt}" if risk_txt else "") + (f" · {skipped}" if skipped else ""),
-            'WARNING' if risks else 'INFO',
-        )
+            + (f" · {risk_txt}" if risk_txt else "") + (f" · {skipped}" if skipped else ""))
 
-    job = background_job.Job(JOB_NAME, worker, on_message=on_message, on_done=on_done,
-                             on_tick=on_tick, label=f"Indexing {session.stem}")
-    driver = background_job.start(job, context, manual=manual)
-    if driver is None:
-        _sessions.pop(_key(path), None)
-        raise RuntimeError("Another background job is running")
-    return session, driver
+    return session, background_job.Job(f"Opening {os.path.basename(path)}", steps, name=JOB_NAME)
 
 
 def not_indexed_text(session: BrowseSession) -> str:
@@ -1178,7 +1146,7 @@ def _session_or_report(op, context) -> Optional[BrowseSession]:
     return s
 
 
-class CGML3_OT_browse_gml_file(bpy.types.Operator):
+class CGML3_OT_browse_gml_file(background_job.JobOperator, bpy.types.Operator):
     """Show one flat outline per building of a CityGML or CityJSON file, then load only the buildings you pick"""
     bl_idname = "cgml3.browse_gml_file"
     bl_label = "Pick Buildings from File"
@@ -1195,41 +1163,36 @@ class CGML3_OT_browse_gml_file(bpy.types.Operator):
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
-    def execute(self, context):
+    def build_job(self, context):
         path = self.filepath
         if not path or not os.path.isfile(path):
             self.report({'ERROR'}, f"File not found: {path}")
-            return {'CANCELLED'}
+            return None
         low = path.lower()
         if low.endswith((".zip", ".gz", ".gzip")):
             self.report({'ERROR'}, "Extract the archive first: compressed files cannot be browsed")
-            return {'CANCELLED'}
+            return None
         summary = sniff_file(path)
         if summary.format in ("CityJSON", "CityJSONSeq", "JSON"):
             # CJ-05: previewed here like GML; only what cannot be indexed is refused
             kind, text = co.open_decision(summary)
             if kind == 'error':
                 self.report({'ERROR'}, text)
-                return {'CANCELLED'}
+                return None
         elif not summary.is_citygml:
             self.report({'ERROR'}, f"Not a CityGML file (no CityGML namespace in header): {os.path.basename(path)}")
-            return {'CANCELLED'}
+            return None
         try:
-            session, driver = start_browse(context, path, use_cache=self.use_cache)
+            session, job = browse_job(context, path, use_cache=self.use_cache)
         except RuntimeError as exc:
             self.report({'ERROR'}, str(exc))
-            return {'CANCELLED'}
-        if driver.finished and session.error:
-            self.report({'ERROR'}, session.error)
-            return {'CANCELLED'}
-        if not session.complete and driver.finished:
-            return {'CANCELLED'}
+            return None
         # a dropped file: show the preview box, whatever tab or source was open
         bpy.ops.cgml.goto_tab(tab='OPEN', source='FILE')
         # CityJSON: the sniff's count and LoDs are a token scan; the index reports the real ones when done
         self.report({'INFO'}, f"Preview of {summary.format} {os.path.basename(path)}" if session.cityjson
                     else f"Preview of {summary.label()}")
-        return {'FINISHED'}
+        return job
 
 
 class CGML3_OT_browse_select(bpy.types.Operator):
@@ -1290,6 +1253,8 @@ class CGML3_OT_browse_load(bpy.types.Operator):
             return "Load the picked buildings in their highest LoD (only their bytes are read)"
         return "Load the picked buildings in LoD2 (only their bytes are read)"
 
+    poll = background_job.poll_idle
+
     def execute(self, context):
         s = _session_or_report(self, context)
         if s is None:
@@ -1318,6 +1283,8 @@ class CGML3_OT_browse_unload(bpy.types.Operator):
 
     all: BoolProperty(name="All", description="Unload every loaded building of this file", default=False)
 
+    poll = background_job.poll_idle
+
     def invoke(self, context, event):
         return confirm_unshow(self, context, event)
 
@@ -1344,8 +1311,9 @@ class CGML3_OT_browse_close(bpy.types.Operator):
         s = _session_or_report(self, context)
         if s is None:
             return {'CANCELLED'}
-        if background_job.is_running():
-            background_job.cancel_current()
+        job = background_job.running()
+        if job is not None and job.name == JOB_NAME:
+            job.cancel()
         close_session(s, remove_proxy=True)
         return {'FINISHED'}
 
@@ -1367,7 +1335,7 @@ class CGML3_OT_browse_resume(bpy.types.Operator):
         if not path:
             self.report({'ERROR'}, "This scene has no file preview")
             return {'CANCELLED'}
-        return bpy.ops.cgml3.browse_gml_file(filepath=path)
+        return bpy.ops.cgml3.browse_gml_file('INVOKE_DEFAULT' if self.options.is_invoke else 'EXEC_DEFAULT', filepath=path)
 
 
 class CGML3_OT_browse_cancel(bpy.types.Operator):

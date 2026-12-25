@@ -15,6 +15,7 @@ import bpy
 from bpy.props import FloatProperty
 from bpy.types import Operator
 
+from ..common import background_job
 from ..shared.busy import busy
 from ..shared.planarity import DEFAULT_TOLERANCE_M, flatten, non_planar_faces
 from ..shared.ring_opening_sync import building_ancestor
@@ -52,6 +53,7 @@ def in_object_mode(context):
 
 class _PlanarityBase:
     bl_options = {'REGISTER', 'UNDO'}
+    poll = background_job.poll_idle
     tolerance: FloatProperty(name="Tolerance", default=DEFAULT_TOLERANCE_M, min=1e-5, max=1.0,
                              unit='LENGTH', precision=4,
                              description="Largest allowed distance of a vertex from its polygon's plane "

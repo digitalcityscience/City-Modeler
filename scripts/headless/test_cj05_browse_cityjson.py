@@ -340,30 +340,28 @@ def case_dispatch(doc_path, seq_path, out):
 
 
 def run_manual(path):
-    """Index like the modal timer (50 ms ticks); returns (session, tick durations, main-thread sleep overshoots)."""
-    bm, job = mod("ops.browse_gml"), mod("common.background_job")
-    session, drv = bm.start_browse(bpy.context, path, use_cache=False, manual=True)
+    """Index like the modal timer; returns (session, job, tick durations, main-thread sleep overshoots)."""
+    session, job = mod("ops.browse_gml").browse_job(bpy.context, path, use_cache=False)
     ticks, gaps = [], []
     while True:
         t = time.perf_counter()
-        done = drv.tick()
+        done = job.tick()
         ticks.append(time.perf_counter() - t)
         if done:
             break
-        for _ in range(int(job.TICK_INTERVAL_S / 0.005)):
-            t = time.perf_counter()
-            time.sleep(0.005)
-            gaps.append(time.perf_counter() - t - 0.005)
-    return session, drv, ticks, gaps
+        t = time.perf_counter()
+        time.sleep(0.005)
+        gaps.append(time.perf_counter() - t - 0.005)
+    return session, job, ticks, gaps
 
 
 def case_non_blocking(label, path, n=N, max_wait=0.1):
     print(f"\n[CJ-05] --- {label}, {n} buildings ({os.path.getsize(path) / 2**20:.1f} MB): "
           "the main thread while the index is built ---")
     fresh_scene()
-    s, drv, ticks, gaps = run_manual(path)
-    check(drv.error is None and s.complete and len(s.entries) == n, f"{label}: indexed in the worker thread",
-          f"{drv.error} {len(s.entries)} in {drv.stats.get('seconds', 0):.2f} s, {len(ticks)} ticks")
+    s, job, ticks, gaps = run_manual(path)
+    check(job.error is None and s.complete and len(s.entries) == n, f"{label}: indexed in the worker thread",
+          f"{job.error} {len(s.entries)} in {job.stats.get('seconds', 0):.2f} s, {len(ticks)} ticks")
     check(max(ticks) < 0.1, f"{label}: longest main-thread tick < 100 ms", f"{max(ticks) * 1000:.1f} ms over {len(ticks)} ticks")
     check(max(gaps or [0]) < max_wait, f"{label}: the worker never holds the main thread for {max_wait * 1000:.0f} ms",
           f"longest wait {max(gaps or [0]) * 1000:.1f} ms over {len(gaps)} 5 ms sleeps")
@@ -373,19 +371,18 @@ def case_non_blocking(label, path, n=N, max_wait=0.1):
 def case_cancel(out):
     print("\n[CJ-05] --- cancel while indexing ---")
     fresh_scene()
-    bm, job = mod("ops.browse_gml"), mod("common.background_job")
+    bm = mod("ops.browse_gml")
     path = fx.write_seq(os.path.join(out, "cj05_b6000.city.jsonl"), 6000)
-    session, drv = bm.start_browse(bpy.context, path, use_cache=False, manual=True)
-    drv.tick()
-    drv.job.cancel()
+    session, job = bm.browse_job(bpy.context, path, use_cache=False)
+    job.tick()
+    job.cancel()
     t0 = time.perf_counter()
-    while not drv.tick() and time.perf_counter() - t0 < 30:
-        time.sleep(job.TICK_INTERVAL_S)
-    check(drv.finished and drv.job.cancelled() and bm.get_session(path) is None and not proxies(),
+    while not job.tick() and time.perf_counter() - t0 < 30:
+        time.sleep(0.01)
+    check(job.state == "cancelled" and bm.get_session(path) is None and not proxies(),
           "cancel stops the index and closes the session",
-          f"finished {drv.finished}, {len(session.entries)} of 6000 indexed, session {bm.get_session(path)}")
+          f"{job.state}, {len(session.entries)} of 6000 indexed, session {bm.get_session(path)}")
     check(len(session.entries) < 6000, "the index stopped before the end of the file", str(len(session.entries)))
-    check(not job.is_running(), "the next job can start")
     os.remove(path)
 
 

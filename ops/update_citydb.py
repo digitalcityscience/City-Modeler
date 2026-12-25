@@ -19,14 +19,16 @@ and comes from the scene's 3DCityDB target.
    ``--preview`` and the new active row is read back.
 4. Main thread: the root gets the new feature.id, the boxes of the replaced
    rows are swapped for the new row and the feature is loaded again from the
-   database (``ops.browse_citydb.start_load``).
+   database (``ops.browse_citydb.load_job``).
 
 citydb-tool behaviour and options: ``citydb.update``.
 """
 
 from __future__ import annotations
 
+import os
 import time
+from contextlib import contextmanager
 from typing import List, Optional, Sequence
 
 import bpy
@@ -37,7 +39,7 @@ from ..citydb import update
 from ..citydb.catalog import CatalogRow
 from ..common import background_job
 from . import browse_citydb as bc
-from .browse_gml import SOURCE_KIND_PROP, _notify, _redraw_views
+from .browse_gml import SOURCE_KIND_PROP, _redraw_views
 
 UPDATE_JOB = "citydb-update"
 UPDATE_TIMEOUT_S = 600
@@ -149,19 +151,16 @@ def export_feature(context, root, path: str, srid: int) -> Optional[str]:
 
 
 # --------------------------------------------------------------------------- job
-def start_update(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
-                 expected_ids: Sequence[int] = (), reload: bool = True, manual: bool = False):
-    """Export ``root`` and run the preview (and, unless ``dry_run``, the import) in the background.
+def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
+               expected_ids: Sequence[int] = (), reload: bool = True):
+    """Export ``root``; the job runs the preview and, unless ``dry_run``, the import.
 
-    Returns ``(session, driver)``; raises ``RuntimeError`` / ``InvalidId`` /
-    ``CityDBError`` before anything is written.
+    Raises ``RuntimeError`` / ``InvalidId`` / ``CityDBError`` before anything is written.
     """
     from ..citydb import client
 
     if mode not in update.TOOL_MODES:
         raise RuntimeError(f"Unknown update mode {mode}")
-    if background_job.is_running() or bc.import_running():
-        raise RuntimeError("Another background job is running; wait for it or press Esc")
     _root, ok, reason = status(context, root)
     if not ok:
         raise RuntimeError(reason)
@@ -182,27 +181,30 @@ def start_update(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True
     expected = [int(i) for i in expected_ids]
     reload_mode = load_mode(root)
 
-    path = bc._temp_export_path()
+    job = background_job.Job(f"{'Dry run of' if dry_run else 'Updating'} {objectid}", lambda job: steps(job),
+                             name=UPDATE_JOB, undo=not dry_run)
+    path = os.path.join(job.temp_dir(), "update.gml")
     t_start = time.perf_counter()
     problem = export_feature(context, root, path, session.srid)
     if problem is None:
         problem = update.export_problem(path, objectid)
     if problem is not None:
-        bc._remove_file(path)
+        job.finish("cancelled", push=False)
         raise RuntimeError(problem)
     export_s = time.perf_counter() - t_start
     run = "dry run" if dry_run else update.TOOL_MODES[mode]
     print(f"[CityDB Update] {objectid} (id {old_fid}): {run} with --import-mode={update.TOOL_MODES[mode]}")
 
-    def worker(job):
+    conn_kw = dict(host=target.server.host, port=str(target.server.port), db=target.database,
+                   user=target.server.user, password=password, db_schema=target.schema,
+                   sslmode=target.server.sslmode)
+
+    def on_output(line):
+        job.set_progress(0, 0, f"citydb-tool: {line[-60:]}")
+
+    def ask():
+        """The preview; it writes nothing and may be cancelled."""
         from .citydb_cli import CityDBTool
-
-        def on_output(line):
-            job.set_progress(0, 0, f"citydb-tool: {line[-60:]}")
-
-        conn_kw = dict(host=target.server.host, port=str(target.server.port), db=target.database,
-                       user=target.server.user, password=password, db_schema=target.schema,
-                       sslmode=target.server.sslmode)
         _info, used = client.verify_target(target, password)
         with client.connect(target.server, target.database, used) as conn:
             active = catalog.active_versions(conn, target.schema, objectid)
@@ -210,38 +212,37 @@ def start_update(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True
         tool = CityDBTool(prefs)
         ok, log = tool.import_citygml_to_db(path, **conn_kw, **update.import_options(mode, preview=True),
                                             on_output=on_output, cancelled=job.cancelled)
-        if job.cancelled():
-            raise background_job.JobCancelled()
         preview = update.parse_import_log(log)
-        result = {"ok": ok, "log": log, "preview": preview, "active": active, "written": False}
-        if not ok or dry_run:
-            return result
-        problem = update.plan_problem(mode, expected, active, preview)
-        if problem is not None:
-            result["problem"] = problem
-            return result
-        # the real run is not cancelled half way: citydb-tool writes one transaction
-        job.set_progress(0, 0, f"citydb-tool: {update.TOOL_MODES[mode]}")
-        ok, log2 = tool.import_citygml_to_db(path, **conn_kw, **update.import_options(mode, preview=False),
-                                             on_output=on_output)
-        result.update(ok=ok, log=log + "\n" + log2, report=update.parse_import_log(log2), written=ok)
-        with client.connect(target.server, target.database, used) as conn:
-            result["after"] = catalog.active_versions(conn, target.schema, objectid)
+        result = {"ok": ok, "log": log, "preview": preview, "active": active, "used": used, "tool": tool}
+        if ok and not dry_run:
+            result["problem"] = update.plan_problem(mode, expected, active, preview)
         return result
 
-    def on_done(result, error, cancelled):
-        bc._remove_file(path)
-        session.last_update = {"objectid": objectid, "old_id": old_fid, "mode": mode, "dry_run": dry_run,
-                               "export_s": export_s, "seconds": time.perf_counter() - t_start}
-        if cancelled:
-            _finish(session, "Update cancelled, nothing written", 'WARNING')
-            return
-        if error is not None:
-            _finish(session, bc._error_text(error), 'ERROR', error=True)
-            return
-        if result.get("log"):
-            from ..shared.export_helpers import log_text_to_blender
-            log_text_to_blender("citydb_update", result["log"])
+    def write(result):
+        ok, log = result["tool"].import_citygml_to_db(path, **conn_kw, **update.import_options(mode, preview=False),
+                                                      on_output=on_output)
+        result.update(ok=ok, log=result["log"] + "\n" + log, report=update.parse_import_log(log))
+        with client.connect(target.server, target.database, result["used"]) as conn:
+            result["after"] = catalog.active_versions(conn, target.schema, objectid)
+
+    def steps(job):
+        with recorded(job, session, objectid=objectid, old_id=old_fid, mode=mode, dry_run=dry_run,
+                      export_s=export_s):
+            # not free waits: an edit made meanwhile would be stamped below as if it had been written
+            result = yield background_job.in_thread(ask)
+            try:
+                if result["ok"] and not dry_run and not result["problem"]:
+                    # not cancelled half way: citydb-tool writes one transaction
+                    yield background_job.last_step(f"citydb-tool: {update.TOOL_MODES[mode]}")
+                    yield background_job.in_thread(write, result)
+            finally:
+                if result["log"]:
+                    from ..shared.export_helpers import log_text_to_blender
+                    log_text_to_blender("citydb_update", result["log"])
+            show(job, result)
+            session.last_update["seconds"] = time.perf_counter() - t_start
+
+    def show(job, result):
         active: List[CatalogRow] = result["active"]
         preview: update.ImportReport = result["preview"]
         session.update_plan = {"objectid": objectid, "rows": list(active), "ids": [r.id for r in active],
@@ -249,20 +250,20 @@ def start_update(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True
         session.last_update.update(active=[r.id for r in active], duplicates=preview.duplicates,
                                    counts=dict(preview.counts))
         if not result["ok"]:
-            _finish(session, "citydb import citygml failed (see text log citydb_update)", 'ERROR', error=True)
-            return
+            raise background_job.JobFailed("citydb import citygml failed (see text log citydb_update)")
         if dry_run:
-            _finish(session, dry_run_message(mode, objectid, active, preview), 'INFO')
+            session.message = dry_run_message(mode, objectid, active, preview)
+            job.result('INFO', session.message)
             return
-        if result.get("problem"):
-            _finish(session, result["problem"], 'ERROR', error=True)
-            return
+        if result["problem"]:
+            raise background_job.JobFailed(result["problem"])
         after: List[CatalogRow] = result.get("after", [])
         new = update.new_active_row([r.id for r in active], after)
         if new is None:
-            _finish(session, f"Nothing written for {objectid}: "
-                    + ("the feature exists (skip)" if result["report"].skipped_file else "no new row"),
-                    'WARNING')
+            session.message = (f"Nothing written for {objectid}: "
+                               + ("the feature exists (skip)" if result["report"].skipped_file else "no new row"))
+            job.undo = False
+            job.result('WARNING', session.message)
             return
         obj = bpy.data.objects.get(root_name)
         if obj is not None and obj.get(bc.OBJECTID_PROP) == objectid:
@@ -272,19 +273,36 @@ def start_update(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True
         session.update_plan = {}
         session.last_update.update(new_id=new.id, written=True)
         verb = "terminated" if mode == 'TERMINATE' else "deleted"
-        _finish(session, f"Updated {objectid}: id {', '.join(str(r.id) for r in active)} {verb}, "
-                         f"new id {new.id}", 'INFO')
+        session.message = (f"Updated {objectid}: id {', '.join(str(r.id) for r in active)} {verb}, "
+                           f"new id {new.id}")
+        job.result('INFO', session.message)
         if reload:
             bc.set_selection_fids(session, [new.id])
-            bc._defer(lambda: bc._start_load_safe(session, [new.id], reload_mode))
+            try:
+                job.then = bc.load_job(bpy.context, session, [new.id], reload_mode)
+            except Exception as exc:  # it is written all the same
+                session.message += f"; not loaded again: {bc._error_text(exc)}"
+                job.result('WARNING', session.message)
 
-    job = background_job.Job(UPDATE_JOB, worker, on_done=on_done,
-                             label=f"{'Dry run' if dry_run else 'Updating'} {objectid}")
-    driver = background_job.start(job, context, manual=manual)
-    if driver is None:
-        bc._remove_file(path)
-        raise RuntimeError("Another background job is running")
-    return session, driver
+    return job
+
+
+@contextmanager
+def recorded(job, session, **facts):
+    """What the Save tab shows of the last write to the database, however it ends."""
+    session.last_update = facts
+    try:
+        with bc._told(session):
+            yield
+    except background_job.JobFailed as exc:
+        session.last_update["error"] = session.message
+        if job.last and exc.__cause__ is not None:  # it broke during or after the write, not a refusal
+            job.result('ERROR', f"{job.title} failed: {session.message}. It may be written: compare with the database "
+                                "before the next try")
+        raise
+    finally:
+        session.last_update["message"] = session.message
+        _redraw_views()
 
 
 def dry_run_message(mode: str, objectid: str, active: Sequence[CatalogRow], preview: update.ImportReport) -> str:
@@ -301,15 +319,6 @@ def dry_run_message(mode: str, objectid: str, active: Sequence[CatalogRow], prev
     return text
 
 
-def _finish(session, message: str, level: str, *, error: bool = False) -> None:
-    session.message = message
-    if error:
-        session.last_update["error"] = message
-    session.last_update["message"] = message
-    _redraw_views()
-    _notify(message, level)
-
-
 # --------------------------------------------------------------------------- operator
 _MODE_ITEMS = [
     ('TERMINATE', "Terminate", "Keep the current row as history (termination_date) and insert the edited "
@@ -319,7 +328,7 @@ _MODE_ITEMS = [
 ]
 
 
-class CGML3_OT_db_update_feature(bpy.types.Operator):
+class CGML3_OT_db_update_feature(background_job.JobOperator, bpy.types.Operator):
     """Write the selected building back to the 3DCityDB it was loaded from"""
     bl_idname = "cgml3.db_update_feature"
     bl_label = "Update Feature in 3DCityDB"
@@ -375,33 +384,26 @@ class CGML3_OT_db_update_feature(bpy.types.Operator):
         layout.prop(self, "confirmed", text=f"Yes, {verb} {n} row(s)")
         layout.prop(self, "reload", text="Load the written feature again")
 
-    def execute(self, context):
+    def build_job(self, context):
         root, ok, reason = status(context)
         if not ok:
             self.report({'ERROR'}, reason)
-            return {'CANCELLED'}
+            return None
         expected: List[int] = []
         if self._needs_confirmation():
             try:
                 expected = catalog.validate_feature_ids(t for t in self.expected_ids.split(",") if t.strip())
             except catalog.InvalidId as exc:
                 self.report({'ERROR'}, str(exc))
-                return {'CANCELLED'}
+                return None
             if not (self.confirmed and expected):
                 self.report({'ERROR'}, f"{self.mode.title()} not confirmed: nothing written")
-                return {'CANCELLED'}
+                return None
         try:
-            session, driver = start_update(context, root, self.mode, dry_run=self.dry_run,
-                                           expected_ids=expected, reload=self.reload)
+            return update_job(context, root, self.mode, dry_run=self.dry_run, expected_ids=expected,
+                              reload=self.reload)
         except Exception as exc:
             return bc._report_start_error(self, exc)
-        if driver.finished:
-            err = session.last_update.get("error")
-            if err:
-                self.report({'ERROR'}, err)
-                return {'CANCELLED'}
-            self.report({'INFO'}, session.message)
-        return {'FINISHED'}
 
 
 def _where(context) -> str:

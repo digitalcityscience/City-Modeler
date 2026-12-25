@@ -73,6 +73,47 @@ and `next`, the step to take. Do that step:
 
 In Blender the same is one button: Check > Help and AI Agents > Report Problem (lists the journal, opens the issue page).
 
+## Jobs
+Everything that can take longer than about 0.3 s is a job: one runner (`common/background_job.py`), one job at a time, the
+window stays alive, Esc cancels, one undo step at the end. Do not start your own timer, thread or "is it running" flag.
+
+```python
+class CGML3_OT_example(background_job.JobOperator, bpy.types.Operator):   # no 'UNDO' in bl_options: the job pushes its step
+    def build_job(self, context):            # check the input; self.report + return None refuses
+        path = self.filepath                 # the operator is gone while the job runs: copy what it needs
+        def steps(job):                      # a generator, on the main thread
+            doc = yield background_job.in_thread(read, path, free=True)   # no bpy in read(); free: the user may go on working
+            with removed_on_failure():       # Esc and errors close the generator: roll back here or in finally
+                for i, part in enumerate(doc.parts, 1):
+                    build(part)
+                    yield background_job.progress(i, len(doc.parts), "buildings")
+                yield background_job.last_step("adding to the scene")     # cannot be cancelled from here on
+                link_everything()
+            job.result('INFO', "Opened ...")
+        return background_job.Job(f"Opening {os.path.basename(path)}", steps)
+```
+A button, menu or dialog starts it in the background; a script (`EXEC_DEFAULT`, the default of `bpy.ops`) and `blender -b`
+get the finished result. `background_job.run(job)` does the same without an operator. An operator that still works in one
+go takes `poll = background_job.poll_idle`. While a user's job runs, `agent_api` commands answer `BUSY`.
+
+1. A step creates datablocks and writes properties. Link, parent, append material slots, remove datablocks and swap
+   `obj.data` only in the last step: each makes Blender rebuild its whole dependency graph at the next redraw.
+2. No `bpy.ops` in a step, except in the last one.
+3. A step stays under about 10 ms; one building is the natural unit.
+4. Do not change scene state for the time of the job (selection, options): pass values.
+5. Keep no evaluated depsgraph and no `id(obj)` key across a `yield`; across a free wait keep no `bpy` reference at all
+   (names and ids only) and ask `job.scene()` for the scene afterwards.
+6. `Job(..., object_mode=True)` leaves Edit Mode once at the start; do not force the mode back.
+7. Files go into `job.temp_dir()`, the outcome into `job.result(level, text)`; an expected failure raises `JobFailed(reason)`.
+   Whatever needs cleaning up is done inside the generator: a job cancelled while it waits never starts it.
+8. Never count ticks: other timers tick the job too.
+9. One C call that holds the GIL for more than 100 ms freezes the window from a thread as well: cut it up.
+10. The add-on's depsgraph, undo and load handlers return early while `background_job.in_scene_phase()`.
+
+Tests: `scripts/tests/unit/test_background_job.py` (no Blender) and `bash scripts/headless/run_windowed.sh <out_dir>`
+(a visible Blender with its own profile and its own TMP; hands off the mouse for about two minutes). Never simulate
+`NDOF_MOTION`: Blender 5.2 crashes on it.
+
 ## Tests
 Headless checks live in `scripts/headless/` (`blender -b --python-exit-code 1 --python <test>`). Do not start Blender
 with `--factory-startup` on a machine where the extension is installed from a checkout: it can remove the bundled

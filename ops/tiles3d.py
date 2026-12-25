@@ -30,7 +30,7 @@ from bpy.types import Operator, PropertyGroup
 
 from ..citydb import credentials
 from ..common import background_job
-from ..common.unified_builder import next_uid, remove_since
+from ..common.unified_builder import next_uid, remove_since, removed_on_failure
 from ..shared import georef as gr
 from ..shared.tiles3d import geo
 from ..shared.tiles3d import net
@@ -48,8 +48,6 @@ PROVENANCE = {"source_3dtiles_id": SOURCE_ID, "source_3dtiles_url": URL_PROP,
               "source_3dtiles_attribution": "tiles3d_attribution"}   # written with an adopted building
 SOURCE_KIND_VALUE = "3dtiles"
 LAST_LOAD_KEY = "cgml3_tiles3d_last"
-STEP_INTERVAL_S = 0.02
-BUILDINGS_PER_STEP = 8
 
 _HEIGHT_ITEMS = [
     (geo.HEIGHT_AS_DELIVERED, "As delivered",
@@ -422,20 +420,13 @@ def texture_changes(scene, textures: bool) -> tuple:
 
 # ------------------------------------------------------------------------------- load
 
-class CGML3_OT_Tiles3DLoad(Operator):
+class CGML3_OT_Tiles3DLoad(background_job.JobOperator, Operator):
     bl_idname = "cgml3.tiles3d_load"
     bl_label = "Load 3D Tiles"
     bl_description = ("Load the buildings of a 3D Tiles endpoint around the selection, the 3D cursor or a point "
                       "(whole buildings, plain meshes; Make City Object turns one into a CityGML building)")
 
-    @classmethod
-    def poll(cls, context):
-        if background_job.is_running() or _run is not None and not _run.done:
-            cls.poll_message_set("Another load is running")
-            return False
-        return True
-
-    def execute(self, context):
+    def build_job(self, context):
         p = props(context)
         try:
             cfg = source_config(p)
@@ -458,7 +449,7 @@ class CGML3_OT_Tiles3DLoad(Operator):
                 p.url = plain_url(p.url)
                 msg += "; the query was removed from the URL field"
             self.report({'ERROR'}, msg)
-            return {'CANCELLED'}
+            return None
         from ..shared.tiles3d import pipeline
         req = pipeline.LoadRequest(cfg, scene_crs, aoi, origin=origin, with_textures=p.with_textures,
                                    skip_ids=existing_source_ids(context.scene)
@@ -466,28 +457,24 @@ class CGML3_OT_Tiles3DLoad(Operator):
                                    max_contents=p.max_tiles,
                                    check_geometry=p.check_geometry)
         options = {"weld": p.weld or p.planar, "planar": p.planar, "set_world": crs is None}
-        scene_name = context.scene.name
-        report = self.report if bpy.app.background else None
 
         def worker(job):
             return pipeline.run(req, fetcher, progress=job.set_progress, cancelled=job.cancelled)
 
-        def on_done(result, error, cancelled):
-            say = report or _notify
-            if cancelled:
-                say({'WARNING'}, "3D Tiles load cancelled")
-                return
-            if error is not None:
-                say({'ERROR'}, strip_queries(net.redact(f"3D Tiles load failed: {_error_text(error)}", auth)))
-                return
-            run = LoadRun(bpy.data.scenes.get(scene_name), result, req, options, say)
-            run.start()
+        def steps(job):
+            try:
+                result = yield background_job.in_thread(worker, job, free=True)
+            except Exception as exc:
+                raise background_job.JobFailed(strip_queries(net.redact(_error_text(exc), auth))) from None
+            with removed_on_failure():
+                run = LoadRun(job.scene(), result, req, options, job.temp_dir())
+                for i, b in enumerate(result.buildings, 1):
+                    run.build(b)
+                    yield background_job.progress(i, len(result.buildings), "buildings")
+                yield background_job.last_step("adding to the scene")
+                job.result(*run.finish())
 
-        job = background_job.Job("tiles3d", worker, on_done=on_done, label="3D Tiles")
-        if background_job.start(job, context) is None:
-            self.report({'ERROR'}, "Another background job is running")
-            return {'CANCELLED'}
-        return {'FINISHED'}
+        return background_job.Job(f"Loading {cfg.name or '3D Tiles'}", steps, name="tiles3d")
 
 
 def _error_text(error) -> str:
@@ -535,91 +522,44 @@ _NOTE_TEXT = {
     "URL_SCHEME": "unsupported URL scheme",
 }
 
-_run = None
-
-
-def _notify(level, message):
-    from .browse_gml import _notify as notify
-    notify(message, next(iter(level)))
-
-
 class LoadRun:
-    """Builds the loaded buildings a few per main-thread step (all at once in background mode)."""
+    """Builds the loaded buildings; the old versions they replace go in ``finish``, so a cancel keeps them."""
 
-    def __init__(self, scene, result, req, options, say):
-        self.scene, self.result, self.req, self.options, self.say = scene, result, req, options, say
-        self.queue = list(result.buildings)
-        self.done = False
+    def __init__(self, scene, result, req, options, temp_dir):
+        self.scene, self.result, self.req, self.options, self.temp_dir = scene, result, req, options, temp_dir
         self.created, self.failed = [], {}
-        self.replaced = 0
         self.materials = {}
-        self.images = {}
+        # again, not from the operator: the user may have edited a building during the download
+        self.replace, self.kept = texture_changes(scene, req.with_textures)
+        name = f"3D Tiles: {req.source.name}"
+        self.coll = bpy.data.collections.get(name) or bpy.data.collections.new(name)
+        if self.coll.name not in scene.collection.children:
+            scene.collection.children.link(self.coll)
 
-    def start(self):
-        global _run
-        _run = self
-        if self.scene is None:
-            self.done = True
+    def build(self, b):
+        if b.key in self.kept:
+            self.result.skipped.add(b.key)
             return
+        start = next_uid()
+        try:
+            self.created.append(build_object(self, b))
+        except Exception as exc:
+            print(f"[3D Tiles] building {b.key} failed: {exc}")
+            self.failed[b.key] = str(exc) or type(exc).__name__
+            self.materials = {k: m for k, m in self.materials.items() if m.session_uid < start}
+            remove_since(start)
+
+    def finish(self):
+        """``(level, message)``"""
         if self.options["set_world"] and self.result.buildings:
             w = gr.georef_world(self.scene)
             w[gr.CRS] = self.req.scene_crs
             for key, v in zip((gr.X_ORIGIN, gr.Y_ORIGIN, gr.Z_ORIGIN), self.result.origin):
                 gr.set_world_float(w, key, v)
-        # again, not from execute: the user may have edited a building during the download
-        self.replace, self.kept = texture_changes(self.scene, self.req.with_textures)
-        name = f"3D Tiles: {self.req.source.name}"
-        self.coll = bpy.data.collections.get(name) or bpy.data.collections.new(name)
-        if self.coll.name not in self.scene.collection.children:
-            self.scene.collection.children.link(self.coll)
-        if bpy.app.background:
-            while self.step():
-                pass
-            self.finish()
-            return
-        bpy.app.timers.register(self._timer, first_interval=0.0)
-
-    def _timer(self):
-        try:
-            more = self.step()
-        except Exception:
-            import traceback
-            traceback.print_exc()
-            more = False
-        if more:
-            return STEP_INTERVAL_S
-        self.finish()
-        return None
-
-    def step(self) -> bool:
-        for _ in range(BUILDINGS_PER_STEP):
-            if not self.queue:
-                return False
-            b = self.queue.pop(0)
-            if b.key in self.kept:
-                self.result.skipped.add(b.key)
-                continue
-            start = next_uid()
-            try:
-                self.created.append(build_object(self, b))
-            except Exception as exc:
-                print(f"[3D Tiles] building {b.key} failed: {exc}")
-                self.failed[b.key] = str(exc) or type(exc).__name__
-                self.materials = {k: m for k, m in self.materials.items() if m.session_uid < start}
-                remove_since(start)
-                continue
-            if b.key in self.replace:   # only now: a building that failed keeps its old version
-                take_place(self.created[-1], self.replace[b.key])
-                self.replaced += 1
-        return bool(self.queue)
-
-    def finish(self):
-        self.done = True
-        for d in self.images.values():
-            try:
-                os.remove(d)
-            except OSError:
-                pass
+        # only those built: a building that failed keeps its old version
+        replaced = [o for o in self.created if o[SOURCE_ID] in self.replace]
+        for o in replaced:
+            take_place(o, self.replace[o[SOURCE_ID]])
         res, stats = self.result, self.result.stats
         checked = [b.geometry_check for b in res.buildings if b.geometry_check]
         codes = {}
@@ -633,8 +573,7 @@ class LoadRun:
                "geometry_check": {"buildings_checked": len(checked), "codes": codes},
                "objects": [o.name for o in self.created], "attribution": self.req.source.attribution,
                "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
-        if self.scene is not None:
-            self.scene[LAST_LOAD_KEY] = json.dumps(rec, default=str)
+        self.scene[LAST_LOAD_KEY] = json.dumps(rec, default=str)
         try:
             from ..shared.export_helpers import log_text_to_blender
             log_text_to_blender("tiles3d_load", json.dumps(rec, indent=1, default=str))
@@ -646,8 +585,8 @@ class LoadRun:
                 f" ({stats.get('cache_hits', 0)} from cache)")
         if stats.get("buildings_already_in_scene"):
             text += f"; {stats['buildings_already_in_scene']} already in the scene, not loaded again"
-        if self.replaced:
-            text += f"; {self.replaced} replaced, now {'with' if self.req.with_textures else 'without'} textures"
+        if replaced:
+            text += f"; {len(replaced)} replaced, now {'with' if self.req.with_textures else 'without'} textures"
         level = 'INFO'
         kept = [f"{sid} ({self.kept[sid]})" for sid in sorted(res.skipped) if sid in self.kept]
         if kept:
@@ -668,7 +607,7 @@ class LoadRun:
             text += "; geometry: " + ", ".join(f"{k} {v}" for k, v in sorted(codes.items()))
         if self.req.source.attribution:
             text += f". Data: {self.req.source.attribution}"
-        self.say({level}, strip_queries(text))
+        return level, strip_queries(text)
 
 
 def _material_for(run, spec, with_texture: bool):
@@ -694,13 +633,12 @@ def _material_for(run, spec, with_texture: bool):
 
 
 def _image(run, spec):
-    fd, path = tempfile.mkstemp(suffix="." + spec.image_ext, prefix="cm3dt_")
+    fd, path = tempfile.mkstemp(suffix="." + spec.image_ext, prefix="cm3dt_", dir=run.temp_dir)
     with os.fdopen(fd, "wb") as fh:
         fh.write(spec.image)
-    run.images[spec.image_key] = path
     img = bpy.data.images.load(path)
     img.name = f"3D Tiles {os.path.basename(spec.image_key.split('#')[0])}"
-    img.pack()   # the .blend keeps the texture; the temporary file goes in finish()
+    img.pack()   # the .blend keeps the texture; the file goes with the job's folder
     return img
 
 

@@ -115,14 +115,12 @@ def many_selected(wm, registry):
 
 def unload_all():
     """Unload All takes objects, meshes and materials with it, and nothing another object still uses."""
-    bg, bm = mod("ops.browse_gml"), mod("common.background_job")
+    bg = mod("ops.browse_gml")
 
     def counts():
         return [len(d) for d in (bpy.data.objects, bpy.data.meshes, bpy.data.materials)]
     repo = os.path.join(HERE, "..", "..", "test_files", "CityJSON", "3dbag_delft_5.city.json")
     bpy.ops.cgml3.browse_gml_file(filepath=os.path.abspath(repo))
-    while bm.is_running():
-        time.sleep(0.02)
     session, before = bg.active_session(bpy.context), counts()
     bpy.ops.cgml3.browse_select(action='SET', indices="0,1,2")
     bpy.ops.cgml3.browse_load()

@@ -669,6 +669,10 @@
       "means": "The repair crashed (a bug in the add-on).",
       "do": "Undo (Ctrl+Z), report the message with the building id; the other repairs still work."
     },
+    "BUSY": {
+      "means": "An operation the user started (the message names it) is still running; nothing in the scene changed.",
+      "do": "Wait until it has ended, then call the command again. Do not cancel it yourself."
+    },
     "BAD_ARGUMENT": {
       "means": "A command got a value it cannot use (the message names it).",
       "do": "Fix the call; nothing in the scene changed."

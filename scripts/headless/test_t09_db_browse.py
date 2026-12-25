@@ -127,7 +127,7 @@ GAPS = []  # main-thread gaps of the last run_manual (5 ms sleeps between ticks)
 
 
 def run_manual(start):
-    """Run a job the way the modal timer does (50 ms ticks); returns (result, tick durations).
+    """Run a job the way the modal timer does; returns (job, tick durations).
 
     Between ticks the main thread sleeps in 5 ms slices; how much longer a slice
     took (the worker holding the GIL) goes to ``GAPS``.
@@ -143,10 +143,9 @@ def run_manual(start):
         ticks.append(time.perf_counter() - t)
         if done:
             break
-        for _ in range(10):
-            t = time.perf_counter()
-            time.sleep(0.005)
-            GAPS.append(time.perf_counter() - t)
+        t = time.perf_counter()
+        time.sleep(0.005)
+        GAPS.append(time.perf_counter() - t)
     return drv, ticks
 
 
@@ -216,7 +215,7 @@ def case_browse_m(prefs):
     prefs.db_browse_limit = 100
     # 400 m x 300 m at the start of the S grid
     ext1 = (564820.0, 5934290.0, 565220.0, 5934590.0)
-    drv, ticks = run_manual(lambda: bc.start_query(bpy.context, crs_extent=ext1, manual=True))
+    drv, ticks = run_manual(lambda: bc.query_job(bpy.context, crs_extent=ext1))
     s = bc.active_session(bpy.context)
     q = s.last_query
     st = q.get("stats", {})
@@ -251,7 +250,7 @@ def case_browse_m(prefs):
     print("\n[T09] --- pan: only new boxes ---")
     n1 = len(s.rows)
     ext2 = (565020.0, 5934290.0, 565420.0, 5934590.0)  # half overlaps ext1
-    run_manual(lambda: bc.start_query(bpy.context, crs_extent=ext2, manual=True))
+    run_manual(lambda: bc.query_job(bpy.context, crs_extent=ext2))
     q2 = s.last_query
     ids = [r.id for r in s.rows]
     check(len(ids) == len(set(ids)), "no feature shown twice", f"{len(ids)} rows")
@@ -262,8 +261,7 @@ def case_browse_m(prefs):
 
     prefs.db_preview_footprint = True
     t = time.perf_counter()
-    run_manual(lambda: bc.start_query(bpy.context, crs_extent=(564800.0, 5934850.0, 565400.0, 5935100.0),
-                                      manual=True))
+    run_manual(lambda: bc.query_job(bpy.context, crs_extent=(564800.0, 5934850.0, 565400.0, 5935100.0)))
     st = s.last_query["stats"]
     feet = sum(1 for r in s.rows if r.footprint)
     RESULTS["footprint_s"] = st.get("footprint_s", 0.0)
@@ -276,7 +274,7 @@ def case_browse_m(prefs):
     prefs.db_browse_limit = 150
     full = (564000.0, 5933000.0, 568000.0, 5938000.0)
     before = len(s.rows)
-    run_manual(lambda: bc.start_query(bpy.context, crs_extent=full, manual=True))
+    run_manual(lambda: bc.query_job(bpy.context, crs_extent=full))
     q3 = s.last_query
     check(q3["count"] == 300 and q3["rows"] == 150 and q3["more"], "count over the limit, one page of 150",
           f"count {q3['count']}, rows {q3['rows']}, more {q3['more']}")
@@ -300,7 +298,7 @@ def case_load_six(s):
     check(len(s.selected) == 6, "6 selected")
     cold = f"{ADDON}.common.builder_support.v3.materials" not in sys.modules
     remove_pycache()
-    drv, ticks = run_manual(lambda: bc.start_load(bpy.context, s, pick, 'LOD2', manual=True))
+    drv, ticks = run_manual(lambda: bc.load_job(bpy.context, s, pick, 'LOD2'))
     RESULTS["first_load_max_gap_ms"] = max(GAPS or [0]) * 1000
     check(cold and RESULTS["first_load_max_gap_ms"] < 100,
           "first load, cold start (no __pycache__): main-thread gap < 100 ms",
@@ -336,13 +334,13 @@ def case_load_six(s):
     check(loaded is not None and all(r0.name in loaded.all_objects for r0 in roots),
           "loaded buildings live in 'CityDB Loaded'")
     kids = [c.name for c in loaded.children] if loaded else []
-    check(len(kids) == 1 and kids[0].startswith("CityDB sel_"), "one collection per load (steps merged)", str(kids))
+    check(len(kids) == 1 and kids[0].startswith("CityDB sel"), "one collection per load (steps merged)", str(kids))
     check(len(s.loaded) == 6, "boxes of loaded buildings marked loaded (hidden)", str(len(s.loaded)))
-    check(not any(f.startswith("sel_") for f in os.listdir(bc._temp_dir or ".")), "temporary export removed")
+    check(not os.path.exists(drv.temp_dir()), "temporary export removed")
 
     print("\n[T09] --- reload replaces, limit, unload ---")
     n_objs = len(bpy.data.objects)
-    run_manual(lambda: bc.start_load(bpy.context, s, pick[:2], 'LOD2', manual=True))
+    run_manual(lambda: bc.load_job(bpy.context, s, pick[:2], 'LOD2'))
     check(len(db_roots()) == 6 and len(bpy.data.objects) == n_objs, "loading again replaces, no duplicates",
           f"{len(db_roots())} roots, {n_objs} -> {len(bpy.data.objects)} objects")
     bpy.ops.cgml3.db_browse_select(action='SET', feature_ids=",".join(str(r.id) for r in s.rows[:11]))
@@ -410,7 +408,7 @@ def case_sample(buildings_dir):
         msg = str(exc)
     check("Not a feature id" in msg, "select by id rejects it too", msg.strip()[:90])
     try:
-        bc.start_load(bpy.context, s, ["13); DELETE FROM feature; --"], 'LOD2')
+        bc.load_job(bpy.context, s, ["13); DELETE FROM feature; --"], 'LOD2')
         msg = "accepted"
     except Exception as exc:
         msg = str(exc)
