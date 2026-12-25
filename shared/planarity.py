@@ -60,20 +60,58 @@ def flatten(objects, tolerance=DEFAULT_TOLERANCE_M) -> int:
     CM-016: moving shared corners can squash a small neighbour to a line, which the writer then refuses; when the
     result has more such faces than before, nothing is changed.
     Returns how many faces are still off-plane by more than ``tolerance`` afterwards."""
-    bms, clusters = {}, {}
+    steps = flatten_steps(objects, tolerance)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            return write_flat(end.value, tolerance)
+
+
+def flatten_steps(objects, tolerance=DEFAULT_TOLERANCE_M, tell=lambda done, total: None):
+    """``flatten`` in small steps that change nothing yet: yields ``tell(objects read, objects)`` after each object
+    read and each group of touching objects flattened; returns what ``write_flat`` writes:
+    ``(non-planar objects, {object: bmesh}, keep them)``."""
+    corners, bad = {}, []   # {place: objects with a corner there}
+    for done, o in enumerate(objects, 1):
+        for v in o.data.vertices:
+            corners.setdefault(_place(o, v), {})[o] = None
+        if non_planar_faces(o, tolerance):
+            bad.append(o)
+        yield tell(done, len(objects))
+    order, seen, bms, worse = {o: i for i, o in enumerate(objects)}, set(), {}, 0
+    for start in bad:
+        if start in seen:
+            continue
+        seen.add(start)
+        group = [start]   # a move can only reach what is connected through shared corners
+        for o in group:
+            near = dict.fromkeys(n for v in o.data.vertices for n in corners[_place(o, v)])
+            group += [n for n in near if n not in seen]
+            seen.update(near)
+        worse += _flatten_group(sorted(group, key=order.get), tolerance, bms)
+        yield tell(len(objects), len(objects))
+    return bad, bms, worse <= 0
+
+
+def _place(obj, vert):
+    return tuple(round(c, 5) for c in obj.matrix_world @ vert.co)
+
+
+def _flatten_group(objects, tolerance, bms) -> int:
+    """Flatten bmeshes of ``objects``, added to ``bms``; how many more degenerate faces they have now."""
+    clusters, mine = {}, {}
     for o in objects:
-        bm = bmesh.new()
+        bm = bms[o] = mine[o] = bmesh.new()
         bm.from_mesh(o.data)
-        bms[o] = bm
         for v in bm.verts:
-            key = tuple(round(c, 5) for c in o.matrix_world @ v.co)
-            clusters.setdefault(key, []).append((o, v))
+            clusters.setdefault(_place(o, v), []).append((o, v))
     cluster_of = {(o, v): members for members in clusters.values() for o, v in members}
     inv = {o: o.matrix_world.inverted() for o in objects}
-    degenerate_before = _degenerate(bms)
+    degenerate_before = _degenerate(mine)
     for _ in range(_REPAIR_PASSES):
         moved = False
-        for o, bm in bms.items():
+        for o, bm in mine.items():
             mw = o.matrix_world
             for f in bm.faces:
                 pts = [mw @ v.co for v in f.verts]
@@ -89,10 +127,15 @@ def flatten(objects, tolerance=DEFAULT_TOLERANCE_M) -> int:
                 moved = True
         if not moved:
             break
-    keep = _degenerate(bms) <= degenerate_before
+    return _degenerate(mine) - degenerate_before
+
+
+def write_flat(plan, tolerance=DEFAULT_TOLERANCE_M) -> int:
+    """Write what ``flatten_steps`` made; how many faces are still off-plane by more than ``tolerance``."""
+    bad, bms, keep = plan
     for o, bm in bms.items():
         if keep:
             bm.to_mesh(o.data)
             o.data.update()
         bm.free()
-    return sum(len(non_planar_faces(o, tolerance)) for o in objects)
+    return sum(len(non_planar_faces(o, tolerance)) for o in bms)

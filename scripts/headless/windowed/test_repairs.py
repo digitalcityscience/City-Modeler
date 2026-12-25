@@ -99,13 +99,16 @@ def wait(jobs, seen=None):
     yield 0.1
 
 
-def report(name, script_s, jobs):
+def report(name, script_s, jobs, limit=GAP_LIMIT, last=None):
+    """``last``: how long one step that cannot be cancelled may take."""
     for job in jobs:
         st = job.stats
         print(f"GAP {name} [{job.title}]: script {script_s:.2f} s, background {st['seconds']:.2f} s, longest gap "
               f"{st['max_gap_s'] * 1000:.0f} ms, longest step {st['max_tick_s'] * 1000:.0f} ms, last step "
               f"{st['max_last_s'] * 1000:.0f} ms", flush=True)
-        check(f"{name}: the window redraws between the steps", st["max_gap_s"] < GAP_LIMIT)
+        check(f"{name}: the window redraws between the steps", st["max_gap_s"] < limit, round(st["max_gap_s"], 3))
+        check("... and no step holds it for long", st["max_tick_s"] < 1.5 * GAP_LIMIT
+              and st["max_last_s"] < (last or 1e9), (st["max_tick_s"], st["max_last_s"]))
 
 
 def undo():
@@ -136,7 +139,7 @@ def repair_all():
     check("... progress advances", len(seen) > 50, len(seen))
     check("... said once, with what the check found", len(NOTES) == 1 and "fixed" in NOTES[0][1]
           and "checked again" in NOTES[0][1], NOTES)
-    report("Repair All", script_s, jobs)
+    report("Repair All", script_s, jobs, last=4 * GAP_LIMIT)
     undo()
     yield 0.2
     check("... one undo removes all repairs", shapes() == before)
@@ -181,10 +184,18 @@ def fix_finding():
     check("Fix: only that building", [g for g in before if now.get(g) != before[g]] == [gid], NOTES)
     check("... and the list no longer has it", [j.state for j in jobs] == ["done", "done"] and not any(
         r["building"] == gid for r in val.last_rows(bpy.context.scene)), [(j.title, j.state) for j in jobs])
-    report("Fix", time.perf_counter() - t, jobs)
+    # Blender rebuilds its dependency graph twice (0.4 s each at 4,200 objects): after the repair, after the snapshot
+    report("Fix", time.perf_counter() - t, jobs, limit=4 * GAP_LIMIT, last=4 * GAP_LIMIT)
     undo()
     yield 0.2
     check("... one undo takes it back", shapes() == before)
+    code = val.FIXES["GE_S_NOT_CLOSED"]
+    steps = api.targeted_repair_steps(gid, code, "", approval=api._grant_approval(gid, code, "test"))
+    next(steps)
+    next(steps)
+    check("Fix: closed after the repair, before the check ...", shapes() != before)
+    steps.close()
+    check("... puts the building back", shapes() == before)
 
 
 def planarity():
@@ -198,7 +209,7 @@ def planarity():
     press("cgml.fix_planarity")
     yield from wait(jobs)
     check("Fix Planarity: the same corners as a script", shapes() == want != before, [(j.title, j.state) for j in jobs])
-    report("Fix Planarity", time.perf_counter() - t, jobs)
+    report("Fix Planarity", time.perf_counter() - t, jobs, last=2 * GAP_LIMIT)
     undo()
     yield 0.2
     check("... one undo takes it back", shapes() == before)

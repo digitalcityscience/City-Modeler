@@ -18,9 +18,9 @@ import bpy
 from bpy.types import Operator
 
 from ..common import background_job, temp_folders
+from ..common.builder_support.scene_build import held_build
 from ..shared.authoring_core.blender.registry import scene_fact
 from ..shared.export_scope import scope_ids, top_level_features
-from ..shared.object_helpers import scene_maps
 from ..shared.ring_opening_sync import building_ancestor
 
 BUILDINGS = ("Building", "BuildingPart")
@@ -253,35 +253,53 @@ REPAIR_NAMES = {   # what a repair code works on, in the user's words
 
 
 def repair_job(ids, codes, version, checked, told, refused=None):
-    """Run the repairs ``codes`` on the buildings ``ids``, one building per step: Esc keeps the finished ones and leaves
-    none half repaired. ``told(results)`` gives level and text, ``refused(gid, code, result)`` takes a refusal (without
-    it the first one ends the job). ``checked``: the buildings to check afterwards."""
+    """Run the repairs ``codes`` on the buildings ``ids``, one repair per step: Esc finishes the building at hand and keeps
+    the repaired ones. What they add, move or remove is held back (``held_build``) and done at once in the last step, so
+    the window redraws fast until then. ``told(results)`` gives level and text, ``refused(gid, code, result)`` takes a
+    refusal (without it the first one ends the job). ``checked``: the buildings to check afterwards."""
     from ..shared import agent_api
     title = "Listing crossing polygons" if codes == ('GE_S_SELF_INTERSECTION',) else \
         f"Repairing building{'s' if len(ids) != 1 else ''}"
 
     def steps(job):
         results, done, repaired, files = [], 0, set(), []
+
+        def fix(gid, code):
+            res = agent_api.repair(gid, code, version=version)
+            if res["ok"] and _changed(res):
+                job.changed = True
+                repaired.add(gid)
+            if res["ok"]:
+                results.append((code, res))
+            elif refused is not None:
+                refused(gid, code, res)
+            else:
+                job.result('ERROR', _refusal(res, f"{gid}: "))
+                raise background_job.JobFailed(res["message"])
+
+        def shown():
+            return background_job.progress(done, len(ids), f"checked · {len(repaired)} repaired")
         try:
-            with agent_api.reusing_exports(files), scene_maps():
+            with agent_api.reusing_exports(files), held_build() as held:
                 # A repair that closes a shell reads an export of the building: one file serves all it did not change
                 if len(ids) > 1 and "GE_S_NOT_CLOSED_FILL" in codes:
                     yield from agent_api.shell_steps(job, ids, version)
                 for gid in ids:
-                    for code in codes:
-                        res = agent_api.repair(gid, code, version=version)
-                        if res["ok"] and _changed(res):
-                            job.changed = True
-                            repaired.add(gid)
-                        if res["ok"]:
-                            results.append((code, res))
-                        elif refused is not None:
-                            refused(gid, code, res)
-                        else:
-                            job.result('ERROR', _refusal(res, f"{gid}: "))
-                            raise background_job.JobFailed(res["message"])
+                    left = list(codes)
+                    try:
+                        while left:
+                            fix(gid, left.pop(0))
+                            if left:
+                                yield shown()
+                    except GeneratorExit:
+                        for code in left:
+                            fix(gid, code)
+                        done += 1
+                        raise
                     done += 1
-                    yield background_job.progress(done, len(ids), f"checked · {len(repaired)} repaired")
+                    yield shown()
+                if held.waiting:
+                    yield background_job.last_step("adding the new surfaces")
         except BaseException as exc:
             agent_api.drop_files(files)
             if isinstance(exc, GeneratorExit) and job.changed:
@@ -751,13 +769,17 @@ def _confirmed_by_person(op) -> bool:
     return True
 
 
-def _one_step(title, text, command, after):
-    """A repair, review or restore of one building: one step, which cannot be cancelled half way. ``command()``: the
-    agent command; ``after(job, result)`` sets the result line."""
+def _one_building(title, text, command, after):
+    """A repair, review or restore of one building, which cannot be cancelled half way. ``command()``: the agent
+    command, or its steps; ``after(job, result)`` sets the result line."""
     def steps(job):
         yield background_job.last_step(text)
         res = command()
+        if not isinstance(res, dict):
+            res = yield from res
         job.undo = res["ok"] and _changed(res)
+        if job.undo:
+            yield background_job.last_step(text)   # the undo step comes after a redraw
         after(job, res)
         if not res["ok"]:
             raise background_job.JobFailed(res["message"])
@@ -802,8 +824,9 @@ class CGML_OT_approve_repair(background_job.JobOperator, Operator):
                 {k: res.get(k) for k in ("ok", "error_code", "message", "decision", "incident_id")})
             job.result('INFO' if res["ok"] else 'ERROR',
                        f"Repair {'applied' if res['ok'] else 'not applied'}: {res['message'][:200]}")
-        return _one_step(f"Repairing {self.building}", REPAIR_NAMES.get(self.repair, ""), partial(
-            agent_api.request_targeted_repair, self.building, self.repair, approval=token,
+        name = REPAIR_NAMES.get(self.repair, "")
+        return _one_building(f"Repairing {self.building}", name, partial(
+            agent_api.targeted_repair_steps, self.building, self.repair, name, approval=token,
             finding_code=self.finding_code or None, version=_version(context)), after)
 
 
@@ -837,7 +860,7 @@ class CGML_OT_review_repair(background_job.JobOperator, Operator):
         if not _confirmed_by_person(self):
             return None
         token = agent_api._grant_approval(self.attempt_id, "REVIEW", "Review Repair dialog")
-        return _one_step("Reviewing the repair", "", partial(
+        return _one_building("Reviewing the repair", "", partial(
             agent_api.review_repair, self.attempt_id, self.decision.lower(), approval=token, note=self.note,
             restore=self.restore), _say)
 
@@ -860,7 +883,7 @@ class CGML_OT_restore_repair_version(background_job.JobOperator, Operator):
         if not _confirmed_by_person(self):
             return None
         token = agent_api._grant_approval(self.attempt_id, "REVIEW", "Restore Previous Version dialog")
-        return _one_step("Restoring the earlier version", "", partial(
+        return _one_building("Restoring the earlier version", "", partial(
             agent_api.restore_repair_version, self.attempt_id, approval=token), _say)
 
 
@@ -950,10 +973,9 @@ class CGML_OT_fix_finding(background_job.JobOperator, Operator):
         checked, version = last_checked(context.scene) or [row["building"]], _version(context)
         token = agent_api._grant_approval(row["building"], FIXES[row["code"]], "Fix Finding dialog")
 
-        def command():
-            with agent_api.reusing_exports(files):   # the check of the list may read what the repair's own check wrote
-                return agent_api.request_targeted_repair(row["building"], FIXES[row["code"]], finding_code=row["code"],
-                                                         approval=token, version=version)
+        # ``files``: the check of the list may read what the repair's own check wrote
+        command = partial(agent_api.targeted_repair_steps, row["building"], FIXES[row["code"]], row["label"], files,
+                          finding_code=row["code"], approval=token, version=version)
 
         def after(job, res):
             if not res["ok"]:
@@ -964,7 +986,7 @@ class CGML_OT_fix_finding(background_job.JobOperator, Operator):
             job.then = check_after(
                 job, checked, version, 'WARNING' if rr.get("after") else 'INFO',
                 f"{row['label']}: {rr.get('before', 0)} problems before, {rr.get('after', 0)} left ({row['building']})", files)
-        return _one_step(f"Repairing {row['building']}", row["label"], command, after)
+        return _one_building(f"Repairing {row['building']}", row["label"], command, after)
 
 
 class CGML_OT_show_repair_building(Operator):

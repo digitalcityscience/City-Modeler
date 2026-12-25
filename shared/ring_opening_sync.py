@@ -78,7 +78,7 @@ from typing import NamedTuple
 import bpy
 from mathutils import Vector
 
-from .object_helpers import breadth_first_descendants, face_material
+from .object_helpers import breadth_first_descendants, face_material, parent_now
 from .semantic_tree import is_boundary_surface, is_opening
 
 # 1 cm. Chosen to absorb float round-trip noise (local<->world matrix
@@ -161,7 +161,7 @@ def building_ancestor(obj):
         feat = str(cur.get("cgml3_feature") or "").strip()
         if feat in ("Building", "BuildingPart"):
             return cur
-        cur = cur.parent
+        cur = parent_now(cur)
     return None
 
 
