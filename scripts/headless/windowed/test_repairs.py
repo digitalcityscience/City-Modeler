@@ -18,6 +18,7 @@ import scene_dump  # noqa: E402
 bj = addon("common.background_job")
 val = addon("ops.validation")
 api = addon("shared.agent_api")
+surface_shader = addon("shared.materials_common").surface_shader
 S_GML = os.path.join(os.environ["CITY_MODELER_PERF_DATA"], "S.gml")
 GAP_LIMIT = float(os.environ.get("CITY_MODELER_GAP_LIMIT", 0.25))
 NOTES = []
@@ -127,6 +128,9 @@ def repair_all():
     left = len(val.last_rows(bpy.context.scene))
     changed = [g for g in before if before[g] != repaired.get(g)]
     check("Repair All as a script repairs", len(changed) == 20, len(changed))
+    kinds = {surface_shader(m).type for o in bpy.data.objects if o.get("cgml3_feature") == "ClosureSurface"
+             for m in o.data.materials}
+    check("... its new surfaces share the plain shader", kinds == {'GROUP'}, kinds)
     yield from opened()
     NOTES.clear()
     jobs, seen = [], set()

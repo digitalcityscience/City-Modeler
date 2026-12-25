@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
+from functools import partial
 
 import bpy
 from mathutils import Vector
@@ -290,7 +291,6 @@ def add_closure_objects(root, polygons, note="closure of an open shell (shell_cl
         for k, pts in enumerate(plist):
             pid, rid = mint_gml_id(), mint_gml_id()
             mat = bpy.data.materials.new(f"{pid}")
-            plain_surface(mat, tuple(mat.diffuse_color))
             mat["SurfaceTyp"] = mat["surface_type"] = mat["Typ"] = stype
             mat["lod"] = str(tpl.get("lod", 3))
             mat["gml_polygon_id"] = pid
@@ -312,6 +312,7 @@ def add_closure_objects(root, polygons, note="closure of an open shell (shell_cl
         obj["cgml_repair_note"] = note
         with held_build() as build:
             build.slots[mesh] = mats
+            build.at_commit += [partial(plain_surface, m, tuple(m.diffuse_color)) for m in mats]
             for coll in build.collections_of(tpl):
                 build.link(coll, obj)
             parent = parent_now(tpl)

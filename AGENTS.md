@@ -98,7 +98,8 @@ go takes `poll = background_job.poll_idle`. While a user's job runs, `agent_api`
 
 1. A step creates datablocks and writes properties. Link, parent, append material slots, remove datablocks and swap
    `obj.data` only in the last step: each makes Blender rebuild its whole dependency graph at the next redraw (0.4 s at
-   4,200 objects; so does `objects.new` with a mesh that has material slots). Remove with `bpy.data.batch_remove`.
+   4,200 objects; so do `objects.new` with a mesh that has material slots and a node group put into a material, as
+   `plain_surface` does: `build.at_commit`). Remove with `bpy.data.batch_remove`.
    Repairs do that through `held_build()` (`scene_build.py`): what they add, move and remove waits until the outermost
    block ends. Code that a repair or its check runs therefore reads `object_helpers.parent_now`, `children_of` /
    `descendants_of` and `slots_now`, never `obj.parent`, `obj.children` or `mesh.materials`.
