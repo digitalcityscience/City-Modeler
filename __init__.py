@@ -812,6 +812,8 @@ class CGML3_PT_Filter(Panel):
         layout = self.layout
         cgml3 = ctx.scene.cgml3
 
+        citydb_panel._label_wrapped(layout, ctx, "Open only a part of a file or database: some levels of detail, "
+                                    "object types, IDs or an area.", icon='INFO')
         # Semantic hierarchy (ticket 06, default flipped on in ticket 13)
         layout.prop(cgml3, "use_semantic_objects")
 
@@ -2707,6 +2709,10 @@ def register():
         print("[CityGML] Drag & Drop enabled for .gml/.xml/.json/.jsonl files")
     except Exception as e:
         print(f"[CityGML] Drag & Drop registration failed: {e}")
+    try:
+        header_panel.adopt_blender_panels()
+    except Exception as e:
+        print(f"[CityGML] Blender's own panels stay where they are: {e}")
     # __pycache__ is kept: Python recompiles a module whose source mtime/size
     # changed, and the bundle excludes __pycache__ (blender_manifest.toml).
     # Deleting it on every register made each session recompile all modules;
@@ -2716,6 +2722,10 @@ def register():
 
 def unregister():
     background_job.unregister()  # first: it ends a running job while its classes still exist
+    try:
+        header_panel.give_back_blender_panels()
+    except Exception:
+        traceback.print_exc()
     try:
         authoring_core_ops.unregister_keymaps()
     except Exception:

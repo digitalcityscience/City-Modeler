@@ -246,7 +246,9 @@ class CGML3_PT_Presets(Panel):
         layout = self.layout
         scene = context.scene
 
-        layout.label(text="Import and export settings", icon='INFO')
+        from .ui.citydb_panel import _label_wrapped
+        _label_wrapped(layout, context, "Save the import and export settings under a name and load them again.",
+                       icon='INFO')
 
         # Load preset
         box = layout.box()
