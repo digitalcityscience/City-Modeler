@@ -160,10 +160,12 @@ def draw_changes(layout, context) -> None:
         for text in twins[:3]:
             _label_wrapped(sub, context, text, icon='ERROR')
         return
+    session = browse_citydb.active_session(context)
+    newer = session.newer if session is not None else ()
     by_kind = {k: [c for c in found[1] if c.kind == k] for k in (*changes.PENDING, changes.SYNCED)}
     col = box.column(align=True)
     for kind in (*changes.PENDING, changes.SYNCED):
-        items = by_kind[kind]
+        items = [c for c in by_kind[kind] if kind != changes.SYNCED or c.objectid not in newer]
         if not items:
             continue
         col.label(text=f"{changes.LABELS[kind]}: {len(items)}", icon=commit_citydb._ICONS[kind])
@@ -171,6 +173,10 @@ def draw_changes(layout, context) -> None:
             _names(col, items)
         if kind == changes.DELETED:
             col.operator("cgml3.db_keep", text="Keep in Database", icon='LOOP_BACK')
+    old = [c for c in by_kind[changes.SYNCED] if c.objectid in newer]
+    if old:
+        col.label(text=f"Newer in the database, load again: {len(old)}", icon='ERROR')
+        _names(col, old)
     n = sum(len(by_kind[k]) for k in changes.PENDING)
     if not n and not by_kind[changes.SYNCED]:
         col.label(text="No city objects in the scene", icon='BLANK1')
@@ -182,11 +188,11 @@ def draw_changes(layout, context) -> None:
     col = box.column(align=True)
     if n and busy:
         box.label(text=f"Commit is available after: {job.title}", icon='TIME')
-    col.enabled = bool(n) and not busy
+    col.enabled = bool(n or by_kind[changes.SYNCED]) and not busy
     row = col.row()
     row.scale_y = 1.3
     colors.add(row, "cgml3.db_commit", icon='EXPORT',
-               text=f"Commit {n} Change{'s' if n != 1 else ''}..." if n else "Nothing to Commit")
+               text=f"Commit {n} Change{'s' if n != 1 else ''}..." if n else "Compare with Database" if by_kind[changes.SYNCED] else "Nothing to Commit")
     m = sum(1 for c in picked if c.kind in changes.PENDING)
     if 0 < m < n:
         col.operator("cgml3.db_commit", text=f"Commit Selected Only ({m})...", icon='RESTRICT_SELECT_OFF'

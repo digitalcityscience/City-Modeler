@@ -21,6 +21,7 @@ from test_db_live import EXTENT, checksum, check, go, key, kinds, lift, main, ne
 
 S = "db_cut"
 N, SOME = 60, 200   # buildings in the save; rows that are written when it is cut off
+GONE = 3            # buildings the save removes as well
 CUT = os.environ.get("CITY_MODELER_CUT", "")
 
 
@@ -60,11 +61,15 @@ def half_saved():
     yield from go("Connect", "cgml3.db_discover")
     pick_model(S)
     yield from go("Find", "cgml3.db_browse_view", use_extent=True, extent=EXTENT)
-    ids = sorted(r.objectid for r in live.bc.active_session(bpy.context).rows)[:N]
+    ids = sorted(r.objectid for r in live.bc.active_session(bpy.context).rows)[:N + GONE]
     pick(ids)
-    yield from go(f"Load {N}", "cgml3.db_browse_load", words=["Imported "])
-    for i in ids:
+    yield from go(f"Load {N + GONE}", "cgml3.db_browse_load", words=["Imported "])
+    for i in ids[:N]:
         lift(i)
+    with view():
+        for i in ids[N:]:
+            bpy.data.batch_remove([live.root_of(i), *live.root_of(i).children_recursive])
+    live.reg.mark_dirty()
     base = last_row()
     press("cgml3.db_commit")
     end = time.perf_counter() + 120
@@ -166,6 +171,8 @@ def test():
         lines = inter.question(inter._found) if inter._found else []
         print("NOTE dialog", lines)
         check("connecting asks", lines and lines[0] == f"A save to this database was interrupted: {k} buildings have two versions.", lines)
+        check("... and says that buildings will be removed", f"{GONE} buildings you deleted will be removed too when you finish it "
+              "(ended, kept as history)." in lines, lines)
         yield from key('ESC')
         yield 0.3
         state = checksum(S)
@@ -179,7 +186,7 @@ def test():
             yield from key('ESC')
             yield 0.3
         check("... nothing is written before the choice", checksum(S) == state)
-        yield from go("Take it back", "cgml3.db_interrupted", choice='TAKE_BACK', words=["Taken back: the database is as it was before"])
+        yield from go("Take it back", "cgml3.db_interrupted", choice='TAKE_BACK', words=["Taken back: the database is as it was before", f"{GONE} buildings you deleted are still in it"])
         check("taken back: every table as before (SQL)", checksum(S) == before and tops() == start and records() == [], tops())
 
         # --- killed alone: citydb-tool goes on to its end
@@ -192,8 +199,8 @@ def test():
         while records() and live.addon("citydb.interrupted").held(records()[0]) and time.perf_counter() < end:
             yield 0.2
         if records():
-            yield from go("Finish the save", "cgml3.db_interrupted", choice='FINISH', words=[f"Finished: {N} buildings are saved"])
-        check(f"finished: {N} new versions, {N} old ones ended (SQL)", tops() == (start[0], start[1] + N, 0) and marked() == 0
+            yield from go("Finish the save", "cgml3.db_interrupted", choice='FINISH', words=[f"Finished: {N} buildings are saved, {GONE} removed (ended)"])
+        check(f"finished: {N} new versions, {N + GONE} old ones ended (SQL)", tops() == (start[0] - GONE, start[1] + N + GONE, 0) and marked() == 0
               and records() == [], tops())
 
         # --- killed with some written, then finished: those that got there
@@ -203,8 +210,9 @@ def test():
         k = tops()[2]
         yield from connect_quietly()
         yield from go("Finish a save that stopped half way", "cgml3.db_interrupted", choice='FINISH',
-                      words=[f"Finished: {k} building", f"the other {N - k} were not written. Save them again"])
-        check("... those that were written are the current ones (SQL)", tops() == (now[0], now[1] + k, 0) and marked() == 0
+                      words=[f"Finished: {k} building", f"{GONE} removed (ended)",
+                             f"the other {N - k} were not written. Save them again"])
+        check("... those that were written are the current ones (SQL)", tops() == (now[0] - GONE, now[1] + k + GONE, 0) and marked() == 0
               and records() == [], (k, tops()))
     finally:
         psql(f"DROP SCHEMA IF EXISTS {S} CASCADE")

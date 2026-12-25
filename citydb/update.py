@@ -53,6 +53,7 @@ _DUPLICATES = re.compile(r"Deleting (\d+) duplicates? from database( in preview 
 _SKIPPED_FILE = re.compile(r"All features to be imported are duplicates", re.IGNORECASE)
 _SECTION = re.compile(r"(Preview of features to be imported|Import summary):", re.IGNORECASE)
 _COUNT = re.compile(r"\]\s+([A-Za-z][\w.-]*:[A-Za-z][\w.-]*):\s+(\d+)\s*$")
+_JAVA = re.compile(r"\b(java|org)\.\w|\w(Exception|Error)\b")   # for the log, not for a message
 _LEVEL = re.compile(r"\[[^\]]*\b(ERROR|FATAL|WARN)\]\s*(.*)$")
 
 
@@ -97,14 +98,15 @@ def _never() -> bool:
 
 def write_versions(tool, path: str, conn_kw: Mapping, connect, schema: str, options: Mapping, *, end: str = "",
                    expect: Optional[Tuple[Sequence[str], Sequence[int]]] = None, on_output=None, closing=_never,
-                   folder: str = "", about: Mapping = {}) -> Tuple[str, str, Dict[str, int]]:
+                   folder: str = "", about: Mapping = {}, ends: Optional[Iterable[int]] = None) -> Tuple[str, str, Dict[str, int]]:
     """Import the features of ``path`` and end the current rows they replace: all of it or nothing.
 
     The new rows are imported beside the old ones, under a reason only this write has; then one transaction ends the
     old ones (``end``: 'terminate' or 'delete' the current rows with the gml:ids that were written, '' leaves them)
     and takes that reason away. Whatever breaks before that, the new rows are deleted again. ``expect``: the
     ``(objectids, feature ids)`` that must be written and ended, nothing else; ids of deleted buildings are among
-    them, and ``path`` may be empty. ``options``: the other arguments of ``import_citygml_to_db``.
+    them, and ``path`` may be empty. ``ends``: without ``expect``, the current rows the user knows of; when others would
+    end too, nothing is written. ``options``: the other arguments of ``import_citygml_to_db``.
     ``closing()``: Blender is about to go, stop and take back. ``folder``, ``about``: where the record of this write is
     kept while it runs (``interrupted``) and what it says beside what is needed to end it.
     Returns ``(problem, log, {"written": n, "ended": n})``. Raises when the rows could not be taken back (connection
@@ -121,7 +123,8 @@ def write_versions(tool, path: str, conn_kw: Mapping, connect, schema: str, opti
         if folder:
             objectids, old = expect or ((), ())
             record = interrupted.Record(folder, {**about, "marker": marker, "since": since, "end": end, "time": time.time(),
-                                                 "objectids": list(objectids), "old": list(old)})
+                                                 "objectids": list(objectids), "old": list(old),
+                                                 "ends": None if ends is None else list(ends)})
     except Exception as exc:   # before anything is written
         return problem, f"{type(exc).__name__}: {exc}", done
     try:
@@ -132,7 +135,7 @@ def write_versions(tool, path: str, conn_kw: Mapping, connect, schema: str, opti
                 ok, log = tool.import_citygml_to_db(path, **conn_kw, **options, on_output=on_output, cancelled=closing, **more)
             if ok:
                 with connect() as conn:
-                    done = swap_versions(conn, schema, marker, since, end, expect)
+                    done = swap_versions(conn, schema, marker, since, end, expect, ends=ends)
                 problem = ""
         except DatabaseChanged:
             problem = "Somebody else changed these buildings in the database just now"
@@ -189,7 +192,8 @@ def replaced_rows(conn, schema: str, marker: str, ids: Sequence[str], objectids:
 
 
 def swap_versions(conn, schema: str, marker: str, since: int, end: str,
-                  expect: Optional[Tuple[Sequence[str], Sequence[int]]], part: bool = False) -> Dict[str, int]:
+                  expect: Optional[Tuple[Sequence[str], Sequence[int]]], part: bool = False,
+                  ends: Optional[Iterable[int]] = None) -> Dict[str, int]:
     """End the old rows; those of ``marker`` are the only current ones then, and lose it. In the caller's transaction.
     ``part``: an interrupted write that did not get to all of ``expect``. Returns how many were written and ended."""
     sql, tables = _tables(schema)
@@ -203,6 +207,8 @@ def swap_versions(conn, schema: str, marker: str, since: int, end: str,
         # locked, so that two writes of the same building cannot both end the old row
         old = [r[0] for r in replaced_rows(conn, schema, marker, ids, *(expect or ((), ())), lock=True)]
         if expect is not None and (set(old) - set(expect[1]) if part else old != sorted(expect[1])):
+            raise DatabaseChanged()
+        if expect is None and ends is not None and set(old) - set(ends):
             raise DatabaseChanged()
     if old and end == "delete":
         conn.execute("SELECT count(*) FROM citydb_pkg.delete_feature(%s::bigint[], %s::text)", [old, schema])
@@ -228,6 +234,13 @@ def discard_versions(conn, schema: str, marker: str, since: int, stopped: bool =
         **tables), [since, marker]).fetchall()]
     if ids:
         conn.execute("SELECT count(*) FROM citydb_pkg.delete_feature(%s::bigint[], %s::text)", [ids, schema])
+
+
+def failed_check(log: str, objectids: Sequence[str], what: str = "Checking the changes") -> str:
+    """``what`` failed in citydb-tool; with the buildings, when there is one or its log names them."""
+    named = list(objectids) if len(objectids) == 1 else [oid for oid in objectids if oid in log]
+    where = "" if not named or len(named) > 3 else f" for {', '.join(named)}"
+    return f"{what} failed{where}; nothing written. "
 
 
 @dataclass
@@ -275,7 +288,8 @@ def parse_import_log(text: str) -> ImportReport:
             continue
         m = _LEVEL.search(line)
         if m:
-            rep.problems.append(m.group(2).strip()[:200])
+            text = m.group(2).strip()[:200]
+            rep.problems.append("an error, see its log" if _JAVA.search(text) else text)
         in_section = False
     return rep
 

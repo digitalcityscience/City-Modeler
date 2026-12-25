@@ -33,22 +33,45 @@ def test_unreadable_record_is_no_record(tmp_path):
     assert interrupted.records(str(tmp_path)) == [] and interrupted.records(str(tmp_path / "none")) == []
 
 
-def inv(things=(), attributes=(), classes=(), textures=()):
+def inv(things=(), rows=(), classes=(), textures=(), models=(), themes=(), looks=()):
+    """``rows``: {(class, name): (n, with unit, with code list, type)}"""
     i = losses.Inventory()
     i.things.update(dict(things))
-    i.attributes.update(attributes)
+    for (cls, name), row in dict(rows).items():
+        i.row(cls, name, *row)
     i.classes.update(dict(classes))
     i.textures.update(dict(textures))
+    i.themes.update(themes)
+    i.looks.update(looks)
+    for level, parts in dict(models).items():
+        i.models[level].update(parts)
     return i
 
 
 def test_lost_names_what_is_missing_and_nothing_else():
-    old = inv({"external reference": 3, "terrain line": 1, "LoD0 footprint": 1, "LoD2 geometry": 9, "closed LoD2 solid": 1,
-               "address": 1}, {(True, "class"), (True, "roofType")}, {"WallSurface": 9, "BuildingRoom": 2}, {"rgb": 4})
-    new = inv({"external reference": 1, "LoD3 geometry": 9, "address": 1}, {(True, "roofType")}, {"WallSurface": 5}, {"rgb": 4})
-    assert losses.lost(old, new) == ["2 external references", "terrain line", "LoD0 footprint", "LoD2 geometry", "2 rooms",
-                                     "attribute class"]
+    old = inv({"external reference": 3, "terrain line": 1, "LoD0 footprint": 1, "LoD2 geometry": 9, "closed LoD2 solid": 1, "address": 1},
+              {("", "class"): (1,), ("", "roofType"): (1,)}, {"WallSurface": 9, "BuildingRoom": 2}, {"rgb": 4},
+              {"LoD2": {"surface": 9, "opening": 1, "shape": 1}})
+    new = inv({"external reference": 1, "LoD3 geometry": 9, "address": 1}, {("", "roofType"): (1,)}, {"WallSurface": 5}, {"rgb": 4})
+    assert losses.lost(old, new) == ["LoD2 model: 9 surfaces, 1 opening", "2 external references", "terrain line", "LoD0 footprint",
+                                     "2 rooms", "attribute class"]
     assert losses.lost(old, old) == []
+
+
+def test_lost_rows():
+    def lost(was, now):
+        return losses.lost(inv(rows=was, classes={"RoofSurface": 2}), inv(rows=now, classes={"RoofSurface": 1}))
+    name = ("", "name")
+    assert lost({name: (2, 0, 1)}, {name: (1, 0, 1)}) == ["1 name value"]
+    assert lost({name: (2, 0, 1)}, {name: (2,)}) == ["code list of name"]
+    assert lost({name: (2,)}, {name: (3, 1, 1)}) == []
+    # the unit goes with the type
+    assert lost({("", "area"): (1, 1, 0, "Measure")}, {("", "area"): (1, 0, 0, "String")}) == ["type of area"]
+    # a set goes with what is in it, a deleted roof with its attributes
+    assert lost({("", "set"): (1,), ("", "set/a"): (1,)}, {}) == ["attribute set"]
+    assert lost({("RoofSurface", "slope"): (2,)}, {("RoofSurface", "slope"): (1,)}) == []
+    # a kind of row nobody thought of
+    assert lost({("", f"new{i}"): (1,) for i in range(9)}, {}) == ["attributes new0, new1, new2, new3 and 5 more"]
 
 
 def test_lost_textures():
@@ -56,6 +79,17 @@ def test_lost_textures():
     assert losses.lost(inv(textures={"a": 4}), inv(textures={"a": 3})) == ["textures of 1 surface"]
     assert losses.lost(inv(textures={"a": 4, "b": 2}), inv(textures={"a": 4})) == ["1 other texture theme"]
     assert losses.lost(inv(textures={"a": 4}), inv(textures={"Default": 4})) == []
+    assert losses.lost(inv(themes={"heat"}), inv(themes={"Default"})) == ["appearance theme name heat"]
+    assert losses.lost(inv(looks={"shininess"}), inv()) == ["appearance setting shininess"]
+
+
+def test_lines_put_a_lost_model_first():
+    def model(n):
+        return f"LoD3 model: {n} surfaces, 2 openings"
+    found = [("a", ["terrain line"]), ("b", ["terrain line"]), ("c", [model(4)]), ("d", [model(12)])]
+    first, second = losses.grouped(found)
+    assert first == (["c", "d"], "LoD3 model: up to 12 surfaces, 2 openings") and second == (["a", "b"], "terrain line")
+    assert losses.grouped([("c", [model(4), "terrain line"])]) == [(["c"], model(4) + "; terrain line")]
 
 
 def test_lines_group_equal_losses():
@@ -84,5 +118,14 @@ def test_in_file(tmp_path):
     p.write_text(GML)
     found = losses.in_file(str(p))["B1"]
     assert dict(found.things) == {"external reference": 1, "LoD2 geometry": 1}
-    assert found.attributes == {(True, "note"), (True, "function")}
-    assert dict(found.classes) == {"WallSurface": 1} and dict(found.textures) == {"t": 1}
+    assert dict(found.rows) == {("", "note"): {"n": 1, "unit": 0, "code list": 0, "type String": 1},
+                                ("", "function"): {"n": 1, "unit": 0, "code list": 0}}
+    assert dict(found.classes) == {"WallSurface": 1} and dict(found.textures) == {"t": 1} and found.themes == {"t"}
+
+
+def test_failed_check_names_the_building_not_the_class():
+    from importlib import import_module
+    update = import_module("citydb.update")
+    assert update.failed_check("", ["B1"]) == "Checking the changes failed for B1; nothing written. "
+    assert update.failed_check("failed to read Building 'B2' java.lang.X", ["B1", "B2"]) == "Checking the changes failed for B2; nothing written. "
+    assert update.failed_check("boom", ["B1", "B2"]) == "Checking the changes failed; nothing written. "

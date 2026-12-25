@@ -26,7 +26,7 @@ from .update import inspect_export
 NEW, CHANGED, DELETED, SYNCED = "new", "changed", "deleted", "synced"
 PENDING = (NEW, CHANGED, DELETED)
 LABELS = {NEW: "New, not in database", CHANGED: "Changed here", DELETED: "Deleted here, still in database",
-          SYNCED: "Same as database"}
+          SYNCED: "Unchanged since loaded"}
 
 
 @dataclass(frozen=True)

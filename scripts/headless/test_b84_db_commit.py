@@ -266,7 +266,7 @@ def main():
         k = kinds()
         check(k == {B1: "synced", new_id: "synced"}, "nothing pending after the commit", str(k))
         out, labels = panel()
-        check(any(i == "cgml3.db_commit" and t == "Nothing to Commit" for i, t in out), "panel: Nothing to Commit")
+        check(any(i == "cgml3.db_commit" and t == "Compare with Database" for i, t in out), "panel: nothing pending")
         texts = "\n".join(t.as_string() for t in bpy.data.texts)
         check(SECRET not in texts + str(s.last_update), "no password in logs and messages")
 

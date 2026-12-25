@@ -32,7 +32,8 @@ from .crs_transform import GeoTransformer
 from ...common import background_job
 from ...common.builder_support.v3.xml_utils import get_attr
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
-from ...shared.attribute_utils import is_date_attribute, set_code_space
+from ...shared.attribute_utils import (SOURCE_VALUES, TYPED_ATTRIBUTES, attribute_text, is_date_attribute, plain,
+                                       restore_attribute_types, restore_source_values, set_code_space)
 from ...shared.facade_placement import exported_opening_faces, flatten_synthetic_opening
 from ...shared.object_helpers import children_of, descendants_of, held_slots
 from ...shared.export_helpers import (is_export_helper, object_is_viewport_visible,
@@ -447,6 +448,7 @@ MATERIAL_INTERNAL_ATTR_KEYS = {
 }
 
 def _iter_attr_values(val):
+    val = plain(val)
     if isinstance(val, (list, tuple, set)):
         for v in val:
             yield v
@@ -1640,7 +1642,7 @@ def export_steps(
                 elif isinstance(v, int):
                     a = SubElement(ga, Q("gen", "IntAttribute"))
                     SubElement(a, Q("gen", "name")).text = str(k)
-                    SubElement(a, Q("gen", "value")).text = str(v)
+                    SubElement(a, Q("gen", "value")).text = attribute_text(v)
                 
                 # float → gen:DoubleAttribute
                 elif isinstance(v, (float,)):
@@ -1652,7 +1654,7 @@ def export_steps(
                 else:
                     a = SubElement(ga, Q("gen", "StringAttribute"))
                     SubElement(a, Q("gen", "name")).text = str(k)
-                    SubElement(a, Q("gen", "value")).text = str(v)
+                    SubElement(a, Q("gen", "value")).text = attribute_text(v)
             
             except Exception:
                 continue
@@ -1899,7 +1901,7 @@ def export_steps(
             ("bldg:storeyHeightsAboveGround", "storeyHeightsAboveGround", "bldg:storeyHeightsAboveGround:uom"),
             ("bldg:storeyHeightsBelowGround", "storeyHeightsBelowGround", "bldg:storeyHeightsBelowGround:uom"),
         ):
-            val = obj_.get(key, None)
+            val = plain(obj_.get(key, None))
             if val is not None:
                 # Convert list to space-separated string
                 if isinstance(val, (list, tuple)):
@@ -3678,7 +3680,7 @@ def export_steps(
                         elif isinstance(v, int):
                             a = SubElement(ga, Q("gen", "IntAttribute"))
                             SubElement(a, Q("gen", "name")).text = str(k)
-                            SubElement(a, Q("gen", "value")).text = str(v)
+                            SubElement(a, Q("gen", "value")).text = attribute_text(v)
                         elif isinstance(v, (float,)):
                             a = SubElement(ga, Q("gen", "DoubleAttribute"))
                             SubElement(a, Q("gen", "name")).text = str(k)
@@ -3686,7 +3688,7 @@ def export_steps(
                         else:
                             a = SubElement(ga, Q("gen", "StringAttribute"))
                             SubElement(a, Q("gen", "name")).text = str(k)
-                            SubElement(a, Q("gen", "value")).text = str(v)
+                            SubElement(a, Q("gen", "value")).text = attribute_text(v)
                     except Exception:
                         pass
 
@@ -3754,7 +3756,7 @@ def export_steps(
                         elif isinstance(v, int):
                             a = SubElement(ga, Q("gen", "IntAttribute"))
                             SubElement(a, Q("gen", "name")).text = str(k)
-                            SubElement(a, Q("gen", "value")).text = str(v)
+                            SubElement(a, Q("gen", "value")).text = attribute_text(v)
                         elif isinstance(v, (float,)):
                             a = SubElement(ga, Q("gen", "DoubleAttribute"))
                             SubElement(a, Q("gen", "name")).text = str(k)
@@ -3762,9 +3764,10 @@ def export_steps(
                         else:
                             a = SubElement(ga, Q("gen", "StringAttribute"))
                             SubElement(a, Q("gen", "name")).text = str(k)
-                            SubElement(a, Q("gen", "value")).text = str(v)
+                            SubElement(a, Q("gen", "value")).text = attribute_text(v)
                     except Exception:
                         continue
+                restore_attribute_types(surf_el, mat)
 
             def _cac2_write_inline_surface_opening(surf_el, opening_entries, lod="2"):
                 if not opening_entries:
@@ -5747,7 +5750,7 @@ def export_steps(
                     elif isinstance(v, int):
                         a = SubElement(ga, Q("gen", "IntAttribute"))
                         SubElement(a, Q("gen", "name")).text = str(k)
-                        SubElement(a, Q("gen", "value")).text = str(v)
+                        SubElement(a, Q("gen", "value")).text = attribute_text(v)
 
                     elif isinstance(v, (float,)):
                         a = SubElement(ga, Q("gen", "DoubleAttribute"))
@@ -5757,7 +5760,7 @@ def export_steps(
                     else:
                         a = SubElement(ga, Q("gen", "StringAttribute"))
                         SubElement(a, Q("gen", "name")).text = str(k)
-                        SubElement(a, Q("gen", "value")).text = str(v)
+                        SubElement(a, Q("gen", "value")).text = attribute_text(v)
 
                 except Exception:
                     pass
@@ -5831,7 +5834,7 @@ def export_steps(
                     elif isinstance(v, int):
                         a = SubElement(ga, Q("gen", "IntAttribute"))
                         SubElement(a, Q("gen", "name")).text = str(k)
-                        SubElement(a, Q("gen", "value")).text = str(v)
+                        SubElement(a, Q("gen", "value")).text = attribute_text(v)
 
                     # float → gen:DoubleAttribute
                     elif isinstance(v, (float,)):
@@ -5843,7 +5846,7 @@ def export_steps(
                     else:
                         a = SubElement(ga, Q("gen", "StringAttribute"))
                         SubElement(a, Q("gen", "name")).text = str(k)
-                        SubElement(a, Q("gen", "value")).text = str(v)
+                        SubElement(a, Q("gen", "value")).text = attribute_text(v)
 
                 except Exception:
                     pass
@@ -6014,7 +6017,7 @@ def export_steps(
                     elif isinstance(v, int):
                         a = SubElement(ga, Q("gen", "IntAttribute"))
                         SubElement(a, Q("gen", "name")).text = str(k)
-                        SubElement(a, Q("gen", "value")).text = str(v)
+                        SubElement(a, Q("gen", "value")).text = attribute_text(v)
 
                     elif isinstance(v, (float,)):
                         a = SubElement(ga, Q("gen", "DoubleAttribute"))
@@ -6024,10 +6027,11 @@ def export_steps(
                     else:
                         a = SubElement(ga, Q("gen", "StringAttribute"))
                         SubElement(a, Q("gen", "name")).text = str(k)
-                        SubElement(a, Q("gen", "value")).text = str(v)
+                        SubElement(a, Q("gen", "value")).text = attribute_text(v)
 
                 except Exception:
                     continue
+            restore_attribute_types(surf_el, mat)
 
         def _write_inline_surface_opening(surf_el, opening_entries, lod="2"):
             if not opening_entries:
@@ -8340,7 +8344,12 @@ def export_steps(
         _FEATURE_TAGS_ROOM = {Q("bldg", "BuildingRoom")}
         _FEATURE_TAGS_TRAN_SPACE = {Q("tran", t) for t in _TRAN_SPACE_TYPES}
         _ALL_FEATURE_TAGS = _FEATURE_TAGS_BUILDING | _FEATURE_TAGS_BRIDGE_TUNNEL | _FEATURE_TAGS_ROOM
+        owners = {str(o.get("gml_id")): o for o in context.scene.objects if SOURCE_VALUES in o or TYPED_ATTRIBUTES in o}
         for el in root.iter():
+            owner = owners.get(el.get(GML_ID)) if owners else None
+            if owner is not None:
+                restore_attribute_types(el, owner)
+                restore_source_values(el, owner, Q)
             el_tag = getattr(el, "tag", "") or ""
             if el_tag in _FEATURE_TAGS_BUILDING or el_tag in _FEATURE_TAGS_BRIDGE_TUNNEL or el_tag in _FEATURE_TAGS_TRAN_SPACE:
                 _reorder_feature_children(el, is_room=False)

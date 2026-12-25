@@ -49,7 +49,7 @@ def main():
         written[:] = members
         return True, ""
 
-    def swap(conn, schema, marker, since, end, expect):
+    def swap(conn, schema, marker, since, end, expect, ends=None):
         CALLS.append("swap")
         if HOOK.get("swap fails"):
             raise RuntimeError("no")
@@ -68,6 +68,7 @@ def main():
         shutil.copy2(HOOK["reload"], output)
         return True, "1 features exported"
     update.swap_versions, update.discard_versions, update.last_id = swap, discard, lambda conn, schema: 0
+    update.replaced_rows = lambda conn, schema, marker, oids, *_: [(i, m) for m in oids for i in DB.get(m, ())]
     update.unfinished = lambda conn, schema, marker, since: []
     mod("citydb.losses").in_database = lambda conn, schema, fids: {}
     records = mod("ops.interrupted_citydb").folder

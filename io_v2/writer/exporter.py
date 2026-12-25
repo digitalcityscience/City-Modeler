@@ -207,7 +207,7 @@ def _write_generic_attributes(parent: Element, attrs: dict):
             v_out = s
         else:
             ln = "stringAttribute"
-            v_out = str(v)
+            v_out = attribute_text(v)
 
         try:
             el = SubElement(parent, Q("gen", ln), {"name": name})
@@ -504,7 +504,7 @@ import numpy as np
 from .crs_transform import GeoTransformer
 from ...common import background_job
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
-from ...shared.attribute_utils import is_date_attribute, set_code_space
+from ...shared.attribute_utils import attribute_text, is_date_attribute, plain, set_code_space
 from ...shared.facade_placement import exported_opening_faces, flatten_synthetic_opening
 from ...shared.object_helpers import children_of, descendants_of, held_slots
 from ...shared.export_helpers import (is_export_helper, object_is_viewport_visible,
@@ -761,6 +761,7 @@ MATERIAL_INTERNAL_ATTR_KEYS = {
 }
 
 def _iter_attr_values(val):
+    val = plain(val)
     if isinstance(val, (list, tuple, set)):
         for v in val:
             yield v
@@ -1568,17 +1569,17 @@ def export_steps(
                 elif isinstance(v, int):
                     a = SubElement(feature_el, Q("gen", "intAttribute"))
                     a.set("name", str(k).strip())
-                    SubElement(a, Q("gen", "value")).text = str(v)
+                    SubElement(a, Q("gen", "value")).text = attribute_text(v)
                 # float → gen:doubleAttribute
                 elif isinstance(v, (float,)):
                     a = SubElement(feature_el, Q("gen", "doubleAttribute"))
                     a.set("name", str(k).strip())
-                    SubElement(a, Q("gen", "value")).text = str(v)
+                    SubElement(a, Q("gen", "value")).text = attribute_text(v)
                 # Fallback: everything else as stringAttribute
                 else:
                     a = SubElement(feature_el, Q("gen", "stringAttribute"))
                     a.set("name", str(k).strip())
-                    SubElement(a, Q("gen", "value")).text = str(v)
+                    SubElement(a, Q("gen", "value")).text = attribute_text(v)
             except Exception:
                 continue
     
@@ -1716,7 +1717,7 @@ def export_steps(
             ("bldg:storeyHeightsAboveGround", "storeyHeightsAboveGround", "bldg:storeyHeightsAboveGround:uom"),
             ("bldg:storeyHeightsBelowGround", "storeyHeightsBelowGround", "bldg:storeyHeightsBelowGround:uom"),
         ):
-            val = obj_.get(key, None)
+            val = plain(obj_.get(key, None))
             if val is not None:
                 # Convert list to space-separated string
                 if isinstance(val, (list, tuple)):
