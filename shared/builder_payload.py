@@ -34,10 +34,12 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
+    from .attribute_utils import DATE, TEXT_ATTRIBUTES
     from .citygml_ir import SpaceNode
     from .semantic_types import resolve_semantic_type
     from .xal_parser import parse_xal_address
 except ImportError:  # Direct-file loading used by pure-Python unit tests.
+    from shared.attribute_utils import DATE, TEXT_ATTRIBUTES
     from shared.citygml_ir import SpaceNode
     from shared.semantic_types import resolve_semantic_type
     from shared.xal_parser import parse_xal_address
@@ -379,9 +381,11 @@ def _has_curves_or_points(node) -> bool:
 
 def flat_generic_attributes(attrs) -> Dict[str, Any]:
     """``{name: value}`` as ``attribute_utils._parse_generic_attributes_common_impl``
-    returns it: double -> float, int -> int, everything else text."""
+    returns it: double -> float, int -> int, everything else text. The names of texts a writer would take for a date
+    are in ``TEXT_ATTRIBUTES``."""
 
     out: Dict[str, Any] = {}
+    texts = []
     for a in attrs.generic_attributes:
         if not a.name or a.type == "set":
             continue
@@ -391,6 +395,10 @@ def flat_generic_attributes(attrs) -> Dict[str, Any]:
             out[a.name] = a.value
         else:
             out[a.name] = "" if a.value is None else str(a.value).strip()
+            if a.type == "string" and DATE.match(out[a.name]):
+                texts.append(a.name)
+    if texts:
+        out[TEXT_ATTRIBUTES] = json.dumps(sorted(texts), ensure_ascii=False)
     return out
 
 

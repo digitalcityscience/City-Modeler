@@ -200,7 +200,7 @@ def _write_generic_attributes(parent: Element, attrs: dict):
         elif isinstance(v, str):
             s = v.strip()
             # CityGML2 example uses gen:dateAttribute for YYYY-MM-DD
-            if re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+            if is_date_attribute(attrs, k, s):
                 ln = "dateAttribute"
             else:
                 ln = "stringAttribute"
@@ -504,7 +504,7 @@ import numpy as np
 from .crs_transform import GeoTransformer
 from ...common import background_job
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
-from ...shared.attribute_utils import set_code_space
+from ...shared.attribute_utils import is_date_attribute, set_code_space
 from ...shared.facade_placement import exported_opening_faces, flatten_synthetic_opening
 from ...shared.object_helpers import children_of, descendants_of, held_slots
 from ...shared.export_helpers import (is_export_helper, object_is_viewport_visible,

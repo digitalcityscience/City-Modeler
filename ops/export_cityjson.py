@@ -152,7 +152,7 @@ def export_steps(job, path, scope, gml_ids, seq, precision, with_textures):
         scene = job.scene()
         yield background_job.last_step("writing the file")
         yield background_job.in_thread(export_gml.publish, out, path)
-    notes = cw.loss_notes(rep)      # CJ-07: what the core profile flattened, what has no core type
+    notes = rec3.get("notes", []) + cw.loss_notes(rep)      # CJ-07: what the core profile flattened, what has no core type
     if partial:
         notes.append(PARTIAL_NOTE.format(names=", ".join(partial)))
     kept = [r for r in roots if r.feature_type in cw.TOP_TYPES]
@@ -322,6 +322,7 @@ def save_steps(job, path, dry_run=False):
         print(f"[CityJSON] {w}")
     rec = _source_record(path, ch, mrep, wrep, dry_run)
     rec["geometry_skipped"], rec["no_function"] = rec3.get("geometry_skipped") or [], rec3.get("no_function") or []
+    rec["notes"] += rec3.get("notes") or []
     if not dry_run:
         # the file now holds the scene's version: stamp it, track the new and deleted
         rec.update((yield background_job.in_thread(cjval.check_file, path)))

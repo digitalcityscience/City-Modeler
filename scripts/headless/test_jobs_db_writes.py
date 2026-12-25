@@ -33,14 +33,14 @@ def main():
     ids = iter(range(100, 1000))
     written = []   # the ids of the last import
 
-    def write(self, path, preview=False, on_output=None, cancelled=None, **_kw):
+    def write(self, path, preview=False, on_output=None, cancelled=None, stdin=None, **_kw):
         members, _internal = update.inspect_export(path)
         old = [m for m in members if DB.get(m)]
         if preview:
             if HOOK.get("cancel"):
                 HOOK["cancel"].cancel()
             return True, f"Deleting {len(old) + HOOK.get('extra', 0)} duplicates from database in preview mode"
-        assert cancelled is None, "the write can be cancelled"
+        assert not cancelled() and os.path.isfile(stdin.name), "only the end of Blender stops the write, and it is on record"
         CALLS.append("import")
         if HOOK.get("break"):
             raise OSError("connection lost")
@@ -57,8 +57,9 @@ def main():
         for m in [m for m, have in DB.items() if set(have) & set(old)]:
             del DB[m]
         DB.update({m: [next(ids)] for m in objectids})
+        return {"written": len(objectids), "ended": len(old)}
 
-    def discard(conn, schema, marker, since):
+    def discard(conn, schema, marker, since, stopped=False):
         CALLS.append("discard")
         if HOOK.get("break"):
             raise OSError("connection lost")
@@ -67,6 +68,9 @@ def main():
         shutil.copy2(HOOK["reload"], output)
         return True, "1 features exported"
     update.swap_versions, update.discard_versions, update.last_id = swap, discard, lambda conn, schema: 0
+    update.unfinished = lambda conn, schema, marker, since: []
+    mod("citydb.losses").in_database = lambda conn, schema, fids: {}
+    records = mod("ops.interrupted_citydb").folder
     client.verify_target = lambda target, password: (None, password)
     client.connect = lambda *a, **k: nullcontext()
     catalog.active_versions = lambda conn, schema, oid: [row(i, oid, "Building", (0, 0, 0, 9, 9, 9), ("lod2Solid",))
@@ -120,11 +124,12 @@ def main():
           and "nothing written" in job.message, job.message)
     job, s = commit(**{"break": True})
     check("the connection breaks in the write: not called unchanged", job.state == "failed" and kinds() == pending
-          and "may be written" in job.message and "Nothing was changed" not in job.message, job.message)
+          and "connection broke while saving" in job.message and len(os.listdir(records())) == 1 and "Nothing was changed" not in job.message, job.message)
 
     job, s = commit()
     check("commit of two new ones", job.state == "done" and kinds() == {a: "synced", b: "synced"}
           and "2 added, 0 updated, 0 removed" in job.message, job.message)
+    check("no record of a write is left", os.listdir(records()) == [])
     check("the operator refuses when nothing is pending", refused(bpy.ops.cgml3.db_commit, "Nothing to commit"))
 
     root(a)["bldg:storeysAboveGround"] = 3
@@ -191,7 +196,7 @@ def main():
     check("... a failed swap: taken back", refused(bpy.ops.cgml3.export_to_db, "nothing written")
           and CALLS == ["import", "swap", "discard"] and DB == before, str(CALLS))
     HOOK["break"] = True
-    check("... the connection breaks: said, and what to do", refused(bpy.ops.cgml3.export_to_db, "upload again with Replace old versions"))
+    check("... the connection breaks: said, and what to do", refused(bpy.ops.cgml3.export_to_db, "the next save asks whether"))
     bpy.data.batch_remove(list(bpy.data.objects))
     res = bpy.ops.cgml3.import_from_db()
     check("Import from 3DCityDB", res == {'FINISHED'} and list(mod("shared.export_scope").top_level_feature_objects(

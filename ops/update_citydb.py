@@ -27,6 +27,7 @@ citydb-tool behaviour and options: ``citydb.update``.
 from __future__ import annotations
 
 import os
+import textwrap
 import time
 from contextlib import contextmanager
 from typing import List, Sequence
@@ -34,16 +35,18 @@ from typing import List, Sequence
 import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
-from ..citydb import catalog
+from ..citydb import catalog, changes, losses
 from ..citydb import update
 from ..citydb.catalog import CatalogRow
 from ..common import background_job
+from ..shared.writer_texio import missing_textures, no_image_text
 from . import browse_citydb as bc
 from . import export_gml
-from .browse_gml import SOURCE_KIND_PROP, _redraw_views
+from .browse_gml import SOURCE_KIND_PROP, SOURCE_PATH_PROP, _redraw_views
 
 UPDATE_JOB = "citydb-update"
 UPDATE_TIMEOUT_S = 600
+ASKS = "the next save asks whether to finish this one or to take it back."
 
 
 # --------------------------------------------------------------------------- target object
@@ -94,17 +97,14 @@ def load_mode(root) -> str:
         return 'HIGHEST'
 
 
-def known_versions(session, root) -> List[CatalogRow]:
-    """Active rows of the root's objectid as far as this session knows them (dialog text)."""
+def known_versions(session, root) -> List[int]:
+    """Feature ids of the rows an update may replace: what was loaded, or what the user chose with Keep My Version."""
+    from . import commit_citydb
     objectid = str(root.get(bc.OBJECTID_PROP) or "")
-    plan = session.update_plan if session is not None else {}
-    if plan.get("objectid") == objectid and plan.get("rows"):
-        return list(plan["rows"])
-    if session is not None:
-        rows = [r for r in session.rows if r.objectid == objectid]
-        if rows:
-            return rows
-    return [CatalogRow(id=_feature_id(root), objectid=objectid, classname="")]
+    if session is not None and session.accepted.get(objectid):
+        return list(session.accepted[objectid])
+    path = str(root.get(SOURCE_PATH_PROP) or "")
+    return [commit_citydb.tracked(bpy.context.scene, path).get(objectid) or _feature_id(root)]
 
 
 # --------------------------------------------------------------------------- export
@@ -115,7 +115,7 @@ def export_steps(job, root, path: str, srid: int, ids):
              if o.name in view_layer.objects and not o.hide_get(view_layer=view_layer)]
     if root not in shown:
         raise background_job.JobFailed("The feature is hidden or excluded from the view layer; show it first")
-    opt = export_gml.options(srs_name=f"EPSG:{srid}" if srid else "", scope='SELECTION')
+    opt = export_gml.options(srs_name=f"EPSG:{srid}" if srid else "", scope='SELECTION', textures=True)
     try:
         export_gml.preflight()
         rec = yield from export_gml.write_gml_steps(job, opt, path, ids, target="db", selected=shown)
@@ -136,6 +136,7 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
     Raises ``RuntimeError`` / ``InvalidId`` / ``CityDBError`` before anything is written.
     """
     from ..citydb import client
+    from . import commit_citydb, interrupted_citydb
 
     if mode not in update.TOOL_MODES:
         raise RuntimeError(f"Unknown update mode {mode}")
@@ -145,7 +146,7 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
     if not dry_run and mode in update.CONFIRM_MODES and not expected_ids:
         raise RuntimeError(f"{mode.title()} needs an explicit confirmation of the rows it replaces")
     objectid = update.validate_objectid(str(root[bc.OBJECTID_PROP]))
-    old_fid = _feature_id(root)
+    old_fid = commit_citydb.tracked(context.scene, str(root.get(SOURCE_PATH_PROP))).get(objectid) or _feature_id(root)
     root_name = root.name
     session = bc._session_for_scene(context)
     if session.origin is None and session.srid:
@@ -153,9 +154,13 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         origin = session.fixed_origin or bc.existing_origin(context, f"EPSG:{session.srid}")
         if origin is not None:
             bc._apply_origin(context, session, tuple(origin), f"EPSG:{session.srid}")
+    crs = bc.world_crs()
+    bc.check_same_crs(crs, session.srid)
     target = session.target
     password = bc._password(target)
     prefs = bc._tool_prefs(context)
+    folder = interrupted_citydb.folder()
+    prints = {}
     expected = [int(i) for i in expected_ids]
     reload_mode = load_mode(root)
 
@@ -175,15 +180,23 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
     def ask():
         """The preview; it writes nothing and may be cancelled."""
         from .citydb_cli import CityDBTool
-        _info, used = client.verify_target(target, password)
+        info, used = client.verify_target(target, password)
+        bc.check_same_crs(crs, info.srid if info is not None else 0)
         with client.connect(target.server, target.database, used) as conn:
             active = catalog.active_versions(conn, target.schema, objectid)
+            lost = commit_citydb.lost_in(conn, target.schema, path, {objectid: active}).get(objectid, [])
+        # the same rule as a commit: only what was loaded, or what the user said, is replaced
+        why = changes.conflicts([changes.Change(changes.CHANGED, objectid, old_fid)],
+                                {objectid: [r.id for r in active]}, session.accepted)
+        if active and why and mode != 'SKIP':
+            return {"ok": True, "log": "", "preview": update.ImportReport(), "active": active, "conflicts": why, "problem": None}
         job.set_progress(0, 0, "checking what would change")
         tool = CityDBTool(prefs)
         ok, log = tool.import_citygml_to_db(path, **conn_kw, **update.import_options(mode, preview=True),
                                             on_output=on_output, cancelled=job.cancelled)
         preview = update.parse_import_log(log)
-        result = {"ok": ok, "log": log, "preview": preview, "active": active, "used": used, "tool": tool}
+        result = {"ok": ok, "log": log, "preview": preview, "active": active, "used": used, "tool": tool,
+                  "lost": lost, "conflicts": {}, "problem": None}
         if ok and not dry_run:
             result["problem"] = update.plan_problem(mode, expected, active, preview)
         return result
@@ -192,10 +205,11 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
         def connect():
             return client.connect(target.server, target.database, result["used"])
         skip = mode == 'SKIP'
-        problem, log = update.write_versions(
+        problem, log, _done = update.write_versions(
             result["tool"], path, conn_kw, connect, target.schema, update.import_options(mode, preview=False),
             end="" if skip else update.TOOL_MODES[mode],
-            expect=None if skip else ([objectid], [r.id for r in result["active"]]), on_output=on_output)
+            expect=None if skip else ([objectid], [r.id for r in result["active"]]), on_output=on_output,
+            closing=job.closing.is_set, folder=folder, about=interrupted_citydb.about(target, session.profile, 1, prints))
         result["write_problem"] = f"{problem}; nothing written. "
         result.update(ok=not problem, log=result["log"] + "\n" + log, report=update.parse_import_log(log))
         with connect() as conn:
@@ -203,6 +217,8 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
 
     def steps(job):
         t_start = time.perf_counter()
+        yield from interrupted_citydb.ask_steps(job, target, password)
+        commit_citydb.refuse_same_ids(job.scene(), [objectid])
         with recorded(job, session, objectid=objectid, old_id=old_fid, mode=mode, dry_run=dry_run):
             # not free waits: an edit made meanwhile would be stamped below as if it had been written
             with export_gml.new_ids() as ids:
@@ -210,32 +226,37 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
                 problem = yield background_job.in_thread(update.export_problem, path, objectid)
                 if problem is not None:
                     raise background_job.JobFailed(problem)
+                prints[objectid] = commit_citydb.fingerprint(bpy.data.objects[root_name])
                 session.last_update["export_s"] = time.perf_counter() - t_start
                 result = yield background_job.in_thread(ask)
             try:
-                if result["ok"] and not dry_run and not result["problem"]:
+                if result["ok"] and not dry_run and not result["problem"] and not result["conflicts"]:
                     yield background_job.last_step("saving to the database")
                     yield background_job.in_thread(write, result)
             finally:
                 if result["log"]:
                     from ..shared.export_helpers import log_text_to_blender
                     result["log_name"] = log_text_to_blender("citydb_update", result["log"])
-            show(job, result, export_gml.xsd_warning(rec))
+            no_image = [n for oid, n in missing_textures(job.scene()).items() if oid == objectid]
+            show(job, result, " · ".join(filter(None, (no_image_text(no_image), export_gml.xsd_warning(rec)))))
             session.last_update["seconds"] = time.perf_counter() - t_start
 
     def show(job, result, note):
         active: List[CatalogRow] = result["active"]
+        losing = "" if mode == 'SKIP' else losses.short([(objectid, result.get("lost", ()))])
         preview: update.ImportReport = result["preview"]
         session.update_plan = {"objectid": objectid, "rows": list(active), "ids": [r.id for r in active],
                                "duplicates": preview.duplicates, "mode": mode}
         session.last_update.update(active=[r.id for r in active], duplicates=preview.duplicates,
                                    counts=dict(preview.counts))
+        if result["conflicts"]:
+            raise commit_citydb.conflict_failed(session, result["conflicts"], {objectid: active})
         if not result["ok"]:
             raise background_job.JobFailed(("Checking the update failed; nothing written. " if "after" not in result
                                             else result["write_problem"])
                                            + f"Details: Text Editor > {result.get('log_name', 'none')}")
         if dry_run:
-            session.message = " · ".join(filter(None, (dry_run_message(mode, objectid, active, preview), note)))
+            session.message = " · ".join(filter(None, (dry_run_message(mode, objectid, active, preview), losing, note)))
             job.result('WARNING' if note else 'INFO', session.message)
             return
         if result["problem"]:
@@ -250,23 +271,59 @@ def update_job(context, root, mode: str = 'TERMINATE', *, dry_run: bool = True,
             return
         obj = bpy.data.objects.get(root_name)
         if obj is not None and obj.get(bc.OBJECTID_PROP) == objectid:
-            from . import commit_citydb  # B84: the written state is the new base of the pending changes
-            commit_citydb.stamp(bpy.context.scene, session, {objectid: (obj, new.id)})
+            # B84: the written state is the new base of the pending changes
+            commit_citydb.stamp(bpy.context.scene, session, {objectid: (obj, new.id)}, own=True, prints=prints)
         bc.replace_rows(session, [r.id for r in active], after)
         session.update_plan = {}
         session.last_update.update(new_id=new.id, written=True)
         kept = "is kept as history" if mode == 'TERMINATE' else "was deleted"
-        session.message = f"Updated {objectid}. The old version {kept}." + (f" · {note}" if note else "")
+        session.message = " · ".join(filter(None, (f"Updated {objectid}. The old version {kept}.", losing, note)))
         job.result('WARNING' if note else 'INFO', session.message)
         if reload:
             bc.set_selection_fids(session, [new.id])
             try:
                 job.then = bc.load_job(bpy.context, session, [new.id], reload_mode)
             except Exception as exc:  # it is written all the same
-                session.message += f" · not loaded again: {bc._error_text(exc)}"
+                why = str(exc) if isinstance(exc, RuntimeError) else bc._error_text(exc)
+                session.message += f" · not loaded again: {why}"
                 job.result('WARNING', session.message)
 
     return job
+
+
+_dialog_notes: List[str] = []   # what the open dialog says about the comparison
+
+
+def _name(root) -> str:
+    objectid = str(root[bc.OBJECTID_PROP])
+    return objectid if root.name == objectid else f"{root.name} ({objectid})"
+
+
+def dialog_job(context, root, mode: str, reload: bool):
+    """The job that compares ``root`` with the database and opens the confirmation. Nothing is written."""
+    from . import commit_citydb, interrupted_citydb
+    session = bc._session_for_scene(context)
+    bc.check_same_crs(bc.world_crs(), session.srid)
+    target, password = session.target, bc._password(session.target)
+    objectid, root_name = str(root[bc.OBJECTID_PROP]), root.name
+
+    def steps(job):
+        yield from interrupted_citydb.ask_steps(job, target, password)
+        commit_citydb.refuse_same_ids(job.scene(), [objectid])
+        try:
+            lost = yield from commit_citydb.compare_steps(job, target, password, [objectid])
+        except (background_job.JobCancelled, background_job.JobFailed):
+            raise
+        except ValueError as exc:   # the export refuses
+            raise background_job.JobFailed(str(exc)) from exc
+        except Exception as exc:
+            raise background_job.JobFailed(bc._error_text(exc)) from exc
+        _dialog_notes[:] = losses.lines([(objectid, lost.get(objectid, ()))], kept=mode != 'DELETE')
+        if objectid in missing_textures(job.scene()):
+            _dialog_notes.append(no_image_text([root_name]))
+        bpy.ops.cgml3.db_update_feature('INVOKE_DEFAULT', mode=mode, dry_run=False, reload=reload, from_dialog=True)
+
+    return background_job.Job(f"Comparing {objectid} with the database", steps, undo=False, object_mode=True)
 
 
 @contextmanager
@@ -279,8 +336,8 @@ def recorded(job, session, **facts):
     except background_job.JobFailed as exc:
         session.last_update["error"] = session.message
         if job.last and exc.__cause__ is not None:  # it broke during or after the write, not a refusal
-            job.result('ERROR', f"{job.title} failed: {session.message.rstrip('.')}. It may be written: compare with the database "
-                                "before the next try.")
+            job.result('ERROR', f"{job.title} failed: {session.message.rstrip('.')}. The connection broke while saving: "
+                                f"{ASKS}")
         raise
     finally:
         session.last_update["message"] = session.message
@@ -324,6 +381,7 @@ class CGML3_OT_db_update_feature(background_job.JobOperator, bpy.types.Operator)
                                  description="Comma-separated feature ids the confirmation covers")
     reload: BoolProperty(name="Reload", default=True, options={'SKIP_SAVE'},
                          description="Load the written feature again from the database")
+    from_dialog: BoolProperty(default=False, options={'SKIP_SAVE', 'HIDDEN'})
 
     @classmethod
     def poll(cls, context):
@@ -351,11 +409,17 @@ class CGML3_OT_db_update_feature(background_job.JobOperator, bpy.types.Operator)
         if not ok:
             self.report({'ERROR'}, reason)
             return {'CANCELLED'}
-        rows = known_versions(bc.active_session(context), root)
-        self.expected_ids = ",".join(str(r.id) for r in rows)
+        if not self.from_dialog:   # what the new version will not have is asked first; that opens the dialog
+            try:
+                background_job.start(dialog_job(context, root, self.mode, self.reload))
+            except Exception as exc:
+                bc._report_start_error(self, exc)
+                return {'CANCELLED'}
+            return {'INTERFACE'}
+        ids = known_versions(bc.active_session(context), root)
+        self.expected_ids = ",".join(str(i) for i in ids)
         self.confirmed = False
-        self._lines = update.confirm_lines(self.mode, str(root[bc.OBJECTID_PROP]), rows,
-                                           _where(context))
+        self._lines = update.confirm_lines(self.mode, _name(root), len(ids), _where(context))
         return context.window_manager.invoke_props_dialog(self, width=560, title="Write back to 3DCityDB",
                                                           confirm_text=self.mode.title())
 
@@ -363,6 +427,8 @@ class CGML3_OT_db_update_feature(background_job.JobOperator, bpy.types.Operator)
         layout = self.layout
         for i, line in enumerate(getattr(self, "_lines", ()) or ()):
             layout.label(text=line, icon='ERROR' if i == 0 else 'BLANK1')
+        for line in _dialog_notes:
+            wrapped(layout, line, 'ERROR')
         n = len([t for t in self.expected_ids.split(",") if t.strip()])
         verb = "replace" if self.mode == 'TERMINATE' else "delete"
         layout.prop(self, "confirmed", text=f"Yes, {verb} {n} version{'s' if n != 1 else ''}")
@@ -388,6 +454,13 @@ class CGML3_OT_db_update_feature(background_job.JobOperator, bpy.types.Operator)
                               reload=self.reload)
         except Exception as exc:
             return bc._report_start_error(self, exc)
+
+
+def wrapped(layout, text: str, icon: str) -> None:
+    """A long line of a dialog, which has no sidebar to measure."""
+    col = layout.column(align=True)
+    for i, line in enumerate(textwrap.wrap(text, 88)):
+        col.label(text=line, icon=icon if i == 0 else 'BLANK1')
 
 
 def _where(context) -> str:

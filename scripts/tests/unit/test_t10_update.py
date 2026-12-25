@@ -104,7 +104,7 @@ def test_plan_refuses_without_confirmation():
 def test_plan_refuses_when_db_changed():
     rep = update.parse_import_log(PREVIEW_TERMINATE_2)
     msg = update.plan_problem("TERMINATE", [13], [row(13), row(43)], rep)
-    assert "database changed" in msg and "id 13" in msg
+    assert "somebody else changed it" in msg and "Nothing written" in msg and msg.index("row") > msg.index("somebody")
 
 
 def test_plan_refuses_when_preview_disagrees():
@@ -114,7 +114,7 @@ def test_plan_refuses_when_preview_disagrees():
 
 def test_plan_refuses_terminated_feature():
     rep = update.parse_import_log(PREVIEW_TERMINATE_2)
-    assert "no longer active" in update.plan_problem("TERMINATE", [13], [], rep)
+    assert "no longer in the database" in update.plan_problem("TERMINATE", [13], [], rep)
 
 
 def test_skip_needs_no_confirmation():
@@ -123,11 +123,11 @@ def test_skip_needs_no_confirmation():
 
 
 def test_confirm_lines_name_feature_rows_and_target_without_password():
-    lines = update.confirm_lines("TERMINATE", "DEHHALKAJ0000yAZ", [row(13)], "citydb@127.0.0.1:55433/citydb/citydb")
-    assert lines[0] == "This will replace feature DEHHALKAJ0000yAZ (id 13) in citydb@127.0.0.1:55433/citydb/citydb."
-    many = update.confirm_lines("DELETE", "X", [row(43, "X", ("lod3Solid",)), row(13, "X")], "w")
+    lines = update.confirm_lines("TERMINATE", "DEHHALKAJ0000yAZ", 1, "citydb@127.0.0.1:55433/citydb/citydb")
+    assert lines[0] == "This will replace DEHHALKAJ0000yAZ in citydb@127.0.0.1:55433/citydb/citydb."
+    many = update.confirm_lines("DELETE", "X", 2, "w")
     text = " ".join(many)
-    assert "2 current versions" in text and "LoD2 (id 13), LoD3 (id 43)" in text and "ALL of them" in text
+    assert "2 current versions" in text
 
 
 def test_new_active_row_is_the_inserted_one():

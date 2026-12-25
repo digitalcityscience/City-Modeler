@@ -34,6 +34,7 @@ from .ops import browse_citydb
 from .ops import scene_origin
 from .ops import update_citydb
 from .ops import commit_citydb
+from .ops import interrupted_citydb
 from .ops import building_authoring
 from .ops import roof_authoring
 from .ops import opening_authoring
@@ -1010,8 +1011,9 @@ def _resolve_db_target(op, ctx):
     return target, password
 
 
-def _verify_db_target(target, password):
-    """Worker thread (a server that does not answer takes seconds): the password libpq used, or ``JobFailed``."""
+def _verify_db_target(target, password, crs=""):
+    """Worker thread (a server that does not answer takes seconds): the password libpq used, or ``JobFailed``, also when
+    the city model is not in ``crs``."""
     from .citydb import client
     from .citydb.errors import CityDBError
 
@@ -1025,6 +1027,7 @@ def _verify_db_target(target, password):
         raise background_job.JobFailed(citydb_connection.describe_error(exc)) from exc
     if info is not None:
         print(f"[3DCityDB] Target verified: {target.label} - 3DCityDB {info.version}, EPSG:{info.srid}")
+        browse_citydb.check_same_crs(crs, info.srid)
     return password
 
 # ---------------- Operator: BBox String Parser ----------------
@@ -1635,7 +1638,8 @@ class CGML3_OT_ExportGMLFile(background_job.JobOperator, Operator):
             xsd = {"invalid": export_gml.xsd_warning(rec),
                    "valid": f"valid CityGML {opt.citygml_version}; geometry not checked"}.get(rec["xsd"])
             notes = [n for n in (no_function_text(rec), xsd) if n]
-            warn = rec["skipped"] or rec.get("not_citygml") or rec["no_function"] or rec["xsd"] == "invalid"
+            warn = (rec["skipped"] or rec.get("not_citygml") or rec["no_function"] or rec["xsd"] == "invalid"
+                    or rec.get("no_image"))
             job.result('WARNING' if warn else 'INFO',
                        "; ".join([f"CityGML Export finished: {os.path.basename(filepath)}: {summary(rec)}", *notes]))
 
@@ -2112,10 +2116,10 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         name="Removal",
         description="What happens to the versions that are replaced",
         items=[
-            ('delete', 'Delete', 'Delete the old versions'),
-            ('terminate', 'Terminate', 'Terminate the old versions (history kept)'),
+            ('terminate', 'End', 'End the old versions; they stay in the database as history (like Commit)'),
+            ('delete', 'Delete', 'Delete the old versions for good'),
         ],
-        default='delete'
+        default='terminate'
     )
     import_threads: IntProperty(name="Threads", default=0, min=0,
                                 description="Number of import threads. 0: automatic (citydb-tool --threads)")
@@ -2301,7 +2305,8 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         from .ops.citydb_cli import CityDBTool
         from .shared.export_helpers import log_text_to_blender
         from .ops import export_gml
-        from .shared.export_scope import no_function_text, store_record, summary
+        from .shared.export_scope import no_function_text, store_record, upload_summary
+        from .shared.writer_texio import missing_textures, no_image_text
         from .shared.lod_helpers import LOD_EXPORT_POLICY_NAME
 
         _db_target_from_scene(self, ctx)
@@ -2405,24 +2410,29 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
         print(f"[CityGML] lod_export_policy={LOD_EXPORT_POLICY_NAME}")
 
         tool = CityDBTool(browse_citydb._tool_prefs(ctx))
-        opt, lenient = export_gml.options(self), ctx.scene.cgml3.xsd_lenient_validation
+        # the textures of the scene always go with it: the database would lose them without a word
+        opt, lenient = export_gml.options(self, textures=True), ctx.scene.cgml3.xsd_lenient_validation
         xsd = opt.xsd
         job = background_job.Job("Uploading to the database", lambda job: steps(job), undo=False, object_mode=True)
         gml = os.path.join(job.temp_dir(), "upload.gml")
+        crs, folder, profile = opt.srs_name or browse_citydb.world_crs(), interrupted_citydb.folder(), ctx.scene.cgml3.db_profile
+        filtered = any(import_kw[k] for k in ("type_names", "feature_ids", "bbox", "limit", "start_index"))
 
         def progress(_line):
             """Reading the output line by line is what makes it cancellable; the lines go to the log only."""
 
-        def write():
+        def write(total):
             from .citydb import client, update
             return update.write_versions(
                 tool, gml, conn, lambda: client.connect(target.server, target.database, conn["password"]),
-                target.schema, import_kw, end=end, on_output=progress)
+                target.schema, import_kw, end=end, on_output=progress, closing=job.closing.is_set, folder=folder,
+                about=interrupted_citydb.about(target, profile, 0 if filtered else total))
 
         def steps(job):
             # the target is checked before the time for the export is spent
             job.set_progress(0, 0, "connecting")
-            conn["password"] = yield background_job.in_thread(_verify_db_target, target, db_password)
+            conn["password"] = yield background_job.in_thread(_verify_db_target, target, db_password, crs)
+            yield from interrupted_citydb.ask_steps(job, target, conn["password"])
             with export_gml.new_ids() as ids:
                 export_gml.normalize_lods(job, opt)
                 try:
@@ -2431,7 +2441,8 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
                     job.result('ERROR', f"Upload failed: {exc}")
                     raise background_job.JobFailed(str(exc)) from exc
                 store_record(job.scene(), rec)
-                notes = "; ".join(filter(None, (summary(rec), no_function_text(rec))))
+                no_image = no_image_text(
+                    name for gid, name in missing_textures(job.scene()).items() if gid in set(rec["written"]))
                 if end and not rec["written"]:
                     raise background_job.JobFailed("No feature with a gml:id was written, so nothing can be replaced. "
                                                    "Check that the objects have valid gml_id properties")
@@ -2446,20 +2457,21 @@ class CGML3_OT_ExportToDB(background_job.JobOperator, Operator):
             # not cancelled half way: other people would see part of the buildings
             yield background_job.last_step("saving to the database")
             try:
-                problem, log = yield background_job.in_thread(write, free=True)
+                problem, log, done = yield background_job.in_thread(write, rec["written_count"], free=True)
             except Exception as exc:
                 print(f"[3DCityDB] {type(exc).__name__}: {exc}")
                 job.result('ERROR', f"{job.title} failed: the connection broke while saving. Some buildings may be "
-                                    "there twice: upload again with Replace old versions.")
+                                    f"there twice: {update_citydb.ASKS}")
                 raise background_job.JobFailed(job.message) from exc
             log_name = log_text_to_blender("citydb_import", log)
             if problem:
                 raise background_job.JobFailed(_citydb_tool_unsupported_message(log)
                                                or f"{problem}; nothing written. Details: Text Editor > {log_name}")
+            notes = "; ".join(filter(None, (upload_summary(rec, done, end), no_function_text(rec), no_image)))
             if warning:
                 job.result('WARNING', f"Finished with a format warning (see Text Editor > {xsd_name}). {notes}")
             else:
-                level = 'WARNING' if rec["skipped"] or rec.get("not_citygml") or rec["no_function"] else 'INFO'
+                level = 'WARNING' if rec["skipped"] or rec.get("not_citygml") or rec["no_function"] or no_image else 'INFO'
                 job.result(level, f"Uploaded to the database: {notes}")
 
         return job
@@ -2498,6 +2510,7 @@ classes = (
     *browse_citydb.operator_classes,
     *update_citydb.operator_classes,
     *commit_citydb.operator_classes,
+    *interrupted_citydb.operator_classes,
     *db_browse_panel.classes,
     *tiles3d.classes,
     *tiles3d_panel.classes,

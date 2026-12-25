@@ -36,15 +36,17 @@ from typing import Dict, Iterable, List, Mapping, Optional, Tuple
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, StringProperty
 
-from ..citydb import catalog, changes, update
+from ..citydb import catalog, changes, losses, update
 from ..citydb.changes import CHANGED, DELETED, NEW, Change
 from ..common import background_job
 from ..shared import export_scope
 from ..shared import georef as gr
 from ..shared.authoring_core.blender.registry import REGISTRY, scene_fact
 from ..shared.object_helpers import children_map, slots_now
+from ..shared.writer_texio import missing_textures, no_image_text
 from . import browse_citydb as bc
 from . import export_gml
+from . import interrupted_citydb
 from . import update_citydb
 from .browse_gml import FEATURE_ID_PROP, SOURCE_KIND_PROP, SOURCE_PATH_PROP, _redraw_views
 from ..shared import cityjson_open as co
@@ -154,8 +156,10 @@ def forget(roots) -> set:
     scene, paths = bpy.context.scene, set()
     for r in roots:
         if r.get(SOURCE_KIND_PROP) == "citydb":
-            paths.add(str(r.get(SOURCE_PATH_PROP)))
-            track(scene, str(r.get(SOURCE_PATH_PROP)), remove=[str(r.get(bc.OBJECTID_PROP))])
+            path, oid = str(r.get(SOURCE_PATH_PROP)), str(r.get(bc.OBJECTID_PROP))
+            paths.add(path)
+            track(scene, path, remove=[oid])
+            settled(next((s for s in bc.sessions() if s.path == path), None), [oid])
         if r.get(co.SOURCE_PROP):
             paths.add(str(r[co.SOURCE_PROP]))
             co.track_loaded(gr.world(), str(r[co.SOURCE_PROP]), remove=[str(r.get("gml_id"))])
@@ -172,9 +176,26 @@ def refresh_boxes(paths) -> None:
             browse_gml.write_proxy_states(s)
 
 
-def stamp(scene, session, roots: Mapping[str, Tuple[object, int]]) -> None:
-    """``{objectid: (root object or None, feature id)}`` is in the database as it is in the scene now."""
+def settled(session, objectids: Iterable[str]) -> None:
+    """A conflict the user was told about is over: the building was loaded, written or unloaded."""
+    if session is None:
+        return
+    conflicts = session.last_update.get("conflicts")
+    for oid in objectids:
+        session.accepted.pop(oid, None)
+        if conflicts:
+            conflicts.pop(oid, None)
+            if not conflicts:
+                session.last_update = {}
+
+
+def stamp(scene, session, roots: Mapping[str, Tuple[object, int]], own: bool = False, prints: Mapping[str, str] = {}) -> None:
+    """``{objectid: (root object or None, feature id)}`` is in the database as it is in the scene now.
+    ``own``: this Blender wrote it, which holds after Ctrl+Z too. ``prints``: fingerprints known already."""
     bpy.context.view_layer.update()  # matrix_world of freshly built objects
+    settled(session, roots)
+    if own:
+        session.accepted.update((oid, [fid]) for oid, (_obj, fid) in roots.items())
     for oid, (obj, fid) in roots.items():
         if obj is None:
             continue
@@ -183,7 +204,7 @@ def stamp(scene, session, roots: Mapping[str, Tuple[object, int]]) -> None:
         obj[bc.SOURCE_PROFILE_PROP] = session.profile
         obj[bc.DB_FEATURE_ID_PROP] = fid if fid < 2 ** 31 else str(fid)
         obj[bc.OBJECTID_PROP] = oid
-        obj[FINGERPRINT_PROP] = fingerprint(obj)
+        obj[FINGERPRINT_PROP] = prints.get(oid) or fingerprint(obj)
     track(scene, session.path, add={oid: fid for oid, (_obj, fid) in roots.items()})
 
 
@@ -216,6 +237,7 @@ def scan(context) -> Optional[Tuple[str, List[Change]]]:
 def scan_steps(scene, path: str):
     """The changes of the scene against the city model ``path``, a step per building."""
     known = tracked(scene, path)
+    session = next((s for s in bc.sessions() if s.path == path), None)
     feats: Dict[str, Tuple[str, bool]] = {}
     kids = children_map()
     objs = export_scope.top_level_feature_objects(scene)
@@ -230,13 +252,21 @@ def scan_steps(scene, path: str):
                 known[gid] = 0
         if is_shell(obj, kids):
             continue
-        feats[gid] = (obj.name, gid in known and obj.get(FINGERPRINT_PROP) == fingerprint(obj, kids=kids))
+        # Ctrl+Z went back behind a commit: what is loaded is not the current version any more
+        old = session is not None and gid in known and known[gid] not in session.accepted.get(gid, [known[gid]])
+        feats[gid] = (obj.name, gid in known and not old and obj.get(FINGERPRINT_PROP) == fingerprint(obj, kids=kids))
     return changes.classify(feats, known)
 
 
 def scan_cached(context):
     """``scan`` for panel drawing: again only when the scene or the picked city model changed."""
     return scene_fact(context, ("commit scan", update_citydb._scene_key(context)), lambda: scan(context))
+
+
+def twins_cached(context) -> List[str]:
+    """What to say about buildings that share an id, for panel drawing."""
+    return scene_fact(context, "same ids", lambda: [export_scope.same_id_text(gid, objs) for gid, objs
+                                                    in export_scope.same_ids(context.scene).items()])
 
 
 def features_shown(context) -> Dict[str, Tuple[str, str]]:
@@ -261,18 +291,16 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         raise RuntimeError(NO_MODEL)
     only = None if objectids is None else set(objectids)
     session = bc._session_for_scene(context)
-    world = gr.world()
-    crs = world.get(gr.CRS) if world is not None else None
-    if session.srid and crs and not gr.same_crs(crs, f"EPSG:{session.srid}"):
-        # citydb-tool does not reproject on import
-        raise background_job.JobFailed(f"the scene is in {crs}, the city model in EPSG:{session.srid}. Nothing written")
+    bc.check_same_crs(bc.world_crs(), session.srid)
     target = session.target
     password = bc._password(target)
     prefs = bc._tool_prefs(context)
 
     def steps(job):
+        yield from interrupted_citydb.ask_steps(job, target, password)
         found = yield from scan_steps(job.scene(), session.path)
         todo = [c for c in changes.pending(found) if only is None or c.objectid in only]
+        refuse_same_ids(job.scene(), only)
         if not todo:
             job.result('ERROR', NOTHING)
             raise background_job.JobFailed(NOTHING)
@@ -281,6 +309,49 @@ def commit_job(context, objectids: Optional[Iterable[str]] = None):
         yield from _write_steps(job, session, target, password, prefs, todo)
 
     return background_job.Job("Saving to database", steps, name=COMMIT_JOB, object_mode=True, on_panel=True)
+
+
+def refuse_same_ids(scene, only=None) -> None:
+    """Which of two buildings with one id is the one in the database? Nobody but the user knows."""
+    for gid, objs in export_scope.same_ids(scene).items():
+        if only is None or gid in only:
+            raise background_job.JobFailed(f"{export_scope.same_id_text(gid, objs)}. Nothing written")
+
+
+def compare_steps(job, target, password, changed: List[str]):
+    """``{objectid: [what]}``: what the new versions of the ``changed`` buildings will not have although the current ones
+    in the database have it."""
+    from ..citydb import client
+    path = os.path.join(job.temp_dir(), "compare.gml")
+    opt = export_gml.options(scope='IDS', scope_gml_ids=",".join(changed), textures=True, xsd=False)
+
+    def work():
+        _info, used = client.verify_target(target, password)
+        with client.connect(target.server, target.database, used) as conn:
+            rows = {oid: catalog.active_versions(conn, target.schema, oid) for oid in changed}
+            return lost_in(conn, target.schema, path, rows)
+
+    if not changed:
+        return {}
+    # not kept: the ids are for this file only
+    with export_gml.new_ids(keep=False) as ids:
+        yield from export_gml.write_gml_steps(job, opt, path, ids, target="db", record=False)
+        job.set_progress(0, 0, "comparing with the database")
+        return (yield background_job.in_thread(work))
+
+
+def lost_in(conn, schema: str, path: str, rows: Mapping[str, list]) -> Dict[str, List[str]]:
+    """``{objectid: what the file does not have}`` against the newest of the current ``rows``."""
+    old = losses.in_database(conn, schema, {oid: max(r.id for r in have) for oid, have in rows.items() if have})
+    new = losses.in_file(path) if old else {}
+    return {oid: losses.lost(old[oid], new[oid]) for oid in old if oid in new}
+
+
+def conflict_failed(session, why: Mapping[str, str], rows: Mapping[str, list]) -> background_job.JobFailed:
+    """The refusal of a write to buildings somebody else changed; the Save tab offers the choices."""
+    session.last_update["conflicts"] = {oid: {"why": text, "ids": [r.id for r in rows[oid]]} for oid, text in why.items()}
+    return background_job.JobFailed(f"{len(why)} of the buildings changed in the database too (see the Save tab). "
+                                    "Nothing written")
 
 
 def _write_steps(job, session, target, password, prefs, todo):
@@ -292,7 +363,8 @@ def _write_steps(job, session, target, password, prefs, todo):
 
     path = os.path.join(job.temp_dir(), "commit.gml")
     opt = export_gml.options(srs_name=f"EPSG:{session.srid}" if session.srid else "", scope='IDS',
-                             scope_gml_ids=",".join(write_ids))
+                             scope_gml_ids=",".join(write_ids), textures=True)
+    prints: Dict[str, str] = {}   # {objectid: fingerprint} of what is exported
     notes = []   # what the result line says about the export
     print(f"[CityDB Commit] {session.label}: {changes.summary(todo)}")
 
@@ -310,7 +382,8 @@ def _write_steps(job, session, target, password, prefs, todo):
     def preview():
         """What the database would do; it writes nothing and may be cancelled."""
         from .citydb_cli import CityDBTool
-        _info, used = client.verify_target(target, password)
+        info, used = client.verify_target(target, password)
+        bc.check_same_crs(crs, info.srid if info is not None else 0)
         before = versions(used)
         result = {"before": before, "log": "", "used": used, "tool": CityDBTool(prefs),
                   "conflicts": changes.conflicts(todo, {oid: [r.id for r in rows] for oid, rows in before.items()},
@@ -318,6 +391,8 @@ def _write_steps(job, session, target, password, prefs, todo):
         if result["conflicts"] or not write:
             return result
         job.set_progress(0, 0, "checking what would change")
+        with client.connect(target.server, target.database, used) as conn:
+            result["lost"] = lost_in(conn, target.schema, path, {c.objectid: before[c.objectid] for c in write})
         ok, log = result["tool"].import_citygml_to_db(
             path, **conn_kw, **update.import_options('TERMINATE', preview=True), on_output=on_output,
             cancelled=job.cancelled)
@@ -334,11 +409,13 @@ def _write_steps(job, session, target, password, prefs, todo):
         return result
 
     def commit(result):
-        problem, log = update.write_versions(
+        problem, log, _done = update.write_versions(
             result["tool"], path if write else "", conn_kw,
             lambda: client.connect(target.server, target.database, result["used"]), target.schema,
             update.import_options('TERMINATE', preview=False), end="terminate",
-            expect=(write_ids, [r.id for rows in result["before"].values() for r in rows]), on_output=on_output)
+            expect=(write_ids, [r.id for rows in result["before"].values() for r in rows]), on_output=on_output,
+            closing=job.closing.is_set, folder=folder, about=interrupted_citydb.about(
+                target, session.profile, len(write_ids), prints))
         result["log"] += "\n" + log
         if problem:
             result["problem"] = f"{problem}; nothing written. {DETAILS}"
@@ -359,7 +436,14 @@ def _write_steps(job, session, target, password, prefs, todo):
         if opt.xsd:
             yield from export_gml.xsd_steps(job, path, opt, rec, free=False)
         notes.extend(filter(None, (rec["geometry_skipped"] and export_scope.skipped_text(rec["geometry_skipped"]),
+                                   no_image_text(n for oid, n in missing_textures(job.scene()).items() if oid in write_ids),
                                    export_gml.xsd_warning(rec))))
+        roots, kids = export_scope.top_level_feature_objects(job.scene()), children_map()
+        for n, oid in enumerate(write_ids):   # after the export, which gives new parts their id
+            yield background_job.progress(n, len(write_ids), "buildings noted")
+            prints[oid] = fingerprint(roots[oid], kids=kids)
+
+    crs, folder = bc.world_crs(), interrupted_citydb.folder()
 
     def steps():
         with update_citydb.recorded(job, session, commit=True):
@@ -385,11 +469,7 @@ def _write_steps(job, session, target, password, prefs, todo):
     def show(job, result):
         REGISTRY.mark_dirty()
         if result["conflicts"]:
-            session.last_update["conflicts"] = {
-                oid: {"why": why, "ids": [r.id for r in result["before"][oid]]}
-                for oid, why in result["conflicts"].items()}
-            raise background_job.JobFailed(f"{len(result['conflicts'])} of the buildings changed in the database "
-                                           "too (see the Save tab). Nothing written")
+            raise conflict_failed(session, result["conflicts"], result["before"])
         if "after" not in result:
             raise background_job.JobFailed(result["problem"])
         scene = job.scene()
@@ -413,7 +493,7 @@ def _write_steps(job, session, target, password, prefs, todo):
                 old_ids += was
                 new_rows.append(row)
                 done[c.kind] += 1
-        stamp(scene, session, stamps)
+        stamp(scene, session, stamps, own=True, prints=prints)
         track(scene, session.path, remove=untrack)
         remove_shells(scene, untrack)
         if session.rows:
@@ -421,9 +501,10 @@ def _write_steps(job, session, target, password, prefs, todo):
         session.last_update.update(done=dict(done), written=True)
         text = (f"Committed to {session.label}: {done[NEW]} added, {done[CHANGED]} updated, "
                 f"{done[DELETED]} removed")
-        text = " · ".join([text, *notes])
+        text = " · ".join(filter(None, [text, losses.short([(c.objectid, result.get("lost", {}).get(c.objectid, ()))
+                                                            for c in write]), *notes]))
         session.message = text
-        job.result('WARNING' if any("format warning" in n for n in notes) else 'INFO', text)
+        job.result('WARNING' if any("format warning" in n or "a texture" in n for n in notes) else 'INFO', text)
 
     yield from steps()
 
@@ -431,20 +512,35 @@ def _write_steps(job, session, target, password, prefs, todo):
 def list_job(context, ids: Optional[Iterable[str]]):
     """The job that fills the list of the commit dialog and opens it. Nothing is written."""
     only = None if ids is None else set(ids)
-    path = update_citydb._scene_key(context)
+    session = bc._session_for_scene(context)
+    path, target, password = session.path, session.target, bc._password(session.target)
+    bc.check_same_crs(bc.world_crs(), session.srid)
 
     def steps(job):
+        yield from interrupted_citydb.ask_steps(job, target, password)
         found = yield from scan_steps(job.scene(), path)
         todo = [c for c in changes.pending(found) if only is None or c.objectid in only]
+        refuse_same_ids(job.scene(), only)
         if not todo:
             job.result('INFO', NOTHING)
             return
+        try:
+            lost = yield from compare_steps(job, target, password, [
+                c.objectid for c in todo if c.kind == CHANGED or c.kind == NEW and c.objectid in session.accepted])
+        except (background_job.JobCancelled, background_job.JobFailed):
+            raise
+        except ValueError as exc:   # the export refuses
+            raise background_job.JobFailed(str(exc)) from exc
+        except Exception as exc:
+            raise background_job.JobFailed(bc._error_text(exc)) from exc
+        no_image = missing_textures(job.scene())
         items = bpy.context.window_manager.cgml3_db_commit_items
         items.clear()
         for c in sorted(todo, key=lambda c: (changes.PENDING.index(c.kind), c.name or c.objectid)):
             item = items.add()
             item.objectid, item.kind = c.objectid, c.kind
             item.label = c.objectid if c.name in ("", c.objectid) else f"{c.name}  ({c.objectid})"
+            item.lost, item.no_image = json.dumps(lost.get(c.objectid, [])), c.objectid in no_image
         bpy.ops.cgml3.db_commit('INVOKE_DEFAULT', from_dialog=True)
 
     return background_job.Job("Comparing the scene with the database", steps, undo=False, object_mode=True)
@@ -455,6 +551,8 @@ class CGML3_DBChangeItem(bpy.types.PropertyGroup):
     objectid: StringProperty()
     kind: StringProperty()
     label: StringProperty()
+    lost: StringProperty(default="[]")      # JSON list: what the new version will not have (``citydb.losses``)
+    no_image: BoolProperty()                # a texture image is missing
     include: BoolProperty(name="Commit", default=True, description="Write this change to the database")
 
 
@@ -485,7 +583,11 @@ class CGML3_OT_db_commit(background_job.JobOperator, bpy.types.Operator):
             if not update_citydb._scene_key(context):
                 self.report({'ERROR'}, NO_MODEL)
                 return {'CANCELLED'}
-            background_job.start(list_job(context, self._ids(context)))
+            try:
+                background_job.start(list_job(context, self._ids(context)))
+            except Exception as exc:
+                bc._report_start_error(self, exc)
+                return {'CANCELLED'}
             return {'INTERFACE'}
         return context.window_manager.invoke_props_dialog(self, width=520, title="Commit to 3DCityDB",
                                                           confirm_text="Commit")
@@ -502,6 +604,10 @@ class CGML3_OT_db_commit(background_job.JobOperator, bpy.types.Operator):
                 col.label(text={NEW: "Add to the database", CHANGED: "Replace in the database",
                                 DELETED: "Remove from the database"}[kind], icon=_ICONS[kind])
             col.prop(item, "include", text=item.label)
+        chosen = [i for i in context.window_manager.cgml3_db_commit_items if i.include]
+        for line in (*losses.lines([(i.objectid, json.loads(i.lost)) for i in chosen if i.kind != DELETED]),
+                     no_image_text(i.objectid for i in chosen if i.no_image)):
+            update_citydb.wrapped(layout, line, 'ERROR')
         layout.label(text="Replaced and removed versions stay in the database as history (terminated).",
                      icon='INFO')
 

@@ -26,12 +26,14 @@ see tickets/T10-selected-feature-update.md):
 from __future__ import annotations
 
 import re
+import time
 import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from .catalog import CatalogRow, InvalidId, _OBJECTID_TOKEN, versions_label
+from . import interrupted
+from .catalog import CatalogRow, InvalidId, _OBJECTID_TOKEN, _lod_text
 
 # operator modes -> citydb-tool --import-mode
 TOOL_MODES = {"TERMINATE": "terminate", "DELETE": "delete", "SKIP": "skip"}
@@ -89,45 +91,68 @@ class DatabaseChanged(Exception):
     """Somebody else wrote one of the features while this write was running."""
 
 
+def _never() -> bool:
+    return False
+
+
 def write_versions(tool, path: str, conn_kw: Mapping, connect, schema: str, options: Mapping, *, end: str = "",
-                   expect: Optional[Tuple[Sequence[str], Sequence[int]]] = None, on_output=None) -> Tuple[str, str]:
+                   expect: Optional[Tuple[Sequence[str], Sequence[int]]] = None, on_output=None, closing=_never,
+                   folder: str = "", about: Mapping = {}) -> Tuple[str, str, Dict[str, int]]:
     """Import the features of ``path`` and end the current rows they replace: all of it or nothing.
 
     The new rows are imported beside the old ones, under a reason only this write has; then one transaction ends the
-    old ones (``end``: 'terminate' or 'delete' the current rows with the gml:ids that were written, '' leaves them).
-    Whatever breaks before that, the new rows are deleted again. ``expect``: the ``(objectids, feature ids)`` that
-    must be written and ended, nothing else; ids of deleted buildings are among them, and ``path`` may be empty.
-    ``options``: the other arguments of ``import_citygml_to_db``.
-    Returns ``(problem, log)``; raises when nobody can tell whether it is written (connection lost).
+    old ones (``end``: 'terminate' or 'delete' the current rows with the gml:ids that were written, '' leaves them)
+    and takes that reason away. Whatever breaks before that, the new rows are deleted again. ``expect``: the
+    ``(objectids, feature ids)`` that must be written and ended, nothing else; ids of deleted buildings are among
+    them, and ``path`` may be empty. ``options``: the other arguments of ``import_citygml_to_db``.
+    ``closing()``: Blender is about to go, stop and take back. ``folder``, ``about``: where the record of this write is
+    kept while it runs (``interrupted``) and what it says beside what is needed to end it.
+    Returns ``(problem, log, {"written": n, "ended": n})``. Raises when the rows could not be taken back (connection
+    lost): the record stays.
     """
     marker = f"{DEFAULT_REASON} {uuid.uuid4().hex[:12]}"
     options = {**options, "reason_for_update": marker}
     if end:
         options["import_mode"] = "import_all"
-    problem, log, swapped = "Writing to the database failed", "", False
+    problem, log, done, record = "Writing to the database failed", "", {}, None
     try:
         with connect() as conn:
             since = last_id(conn, schema)
+        if folder:
+            objectids, old = expect or ((), ())
+            record = interrupted.Record(folder, {**about, "marker": marker, "since": since, "end": end, "time": time.time(),
+                                                 "objectids": list(objectids), "old": list(old)})
     except Exception as exc:   # before anything is written
-        return problem, f"{type(exc).__name__}: {exc}"
+        return problem, f"{type(exc).__name__}: {exc}", done
     try:
-        ok = True
-        if path:
-            ok, log = tool.import_citygml_to_db(path, **conn_kw, **options, on_output=on_output)
-        if ok:
+        try:
+            ok = True
+            if path:
+                more = {"stdin": record.file} if record else {}
+                ok, log = tool.import_citygml_to_db(path, **conn_kw, **options, on_output=on_output, cancelled=closing, **more)
+            if ok:
+                with connect() as conn:
+                    done = swap_versions(conn, schema, marker, since, end, expect)
+                problem = ""
+        except DatabaseChanged:
+            problem = "Somebody else changed these buildings in the database just now"
+        except Exception as exc:
+            log += f"\n{type(exc).__name__}: {exc}"
+        if problem:
             with connect() as conn:
-                swap_versions(conn, schema, marker, since, end, expect)
-                swapped = True
-            return "", log
-    except DatabaseChanged:
-        problem = "Somebody else changed these buildings in the database just now"
-    except Exception as exc:
-        if swapped:   # the commit itself broke: it may have arrived
-            raise
-        log += f"\n{type(exc).__name__}: {exc}"
-    with connect() as conn:
-        discard_versions(conn, schema, marker, since)
-    return problem, log
+                # was it only the answer to the last commit that got lost?
+                if done and not unfinished(conn, schema, marker, since) and not (
+                        expect and replaced_rows(conn, schema, marker, (), *expect)):
+                    problem = ""
+                else:
+                    discard_versions(conn, schema, marker, since, stopped=closing())
+    except BaseException:
+        if record:
+            record.close()
+        raise
+    if record:
+        record.remove()
+    return problem, log, {} if problem else done
 
 
 def last_id(conn, schema: str) -> int:
@@ -137,29 +162,48 @@ def last_id(conn, schema: str) -> int:
     return conn.execute(sql.SQL("SELECT coalesce(max(id), 0) FROM {}").format(sql.Identifier(schema, "feature"))).fetchone()[0]
 
 
-def swap_versions(conn, schema: str, marker: str, since: int, end: str,
-                  expect: Optional[Tuple[Sequence[str], Sequence[int]]]) -> None:
-    """End the old rows; those of ``marker`` are the only current ones then. In the caller's transaction."""
+def _tables(schema: str):
     from .client import _psycopg
     _, sql = _psycopg()
+    return sql, {"f": sql.Identifier(schema, "feature"), "c": sql.Identifier(schema, "objectclass")}
+
+
+def unfinished(conn, schema: str, marker: str, since: int) -> List[Tuple[str, object, int]]:
+    """``(objectid, creation date, feature id)`` of the buildings a write has written but not made the current ones yet."""
+    sql, tables = _tables(schema)
+    return conn.execute(sql.SQL(
+        "SELECT f.objectid, f.creation_date, f.id FROM {f} f JOIN {c} c ON c.id = f.objectclass_id AND c.is_toplevel = 1 "
+        "WHERE f.id > %s AND f.reason_for_update = %s AND f.termination_date IS NULL ORDER BY f.objectid").format(**tables), [since, marker]).fetchall()
+
+
+def replaced_rows(conn, schema: str, marker: str, ids: Sequence[str], objectids: Sequence[str], old: Sequence[int],
+                  lock: bool = False) -> List[Tuple[int, str]]:
+    """``(feature id, objectid)`` of the current rows that ``ids``, written under ``marker``, replace, and of those of
+    ``old`` that are no older version of ``objectids``: the deleted buildings."""
+    sql, tables = _tables(schema)
+    return conn.execute(sql.SQL(
+        "SELECT f.id, f.objectid FROM {f} f JOIN {c} c ON c.id = f.objectclass_id AND c.is_toplevel = 1 "
+        "WHERE (f.objectid = ANY(%s) OR (f.id = ANY(%s) AND NOT f.objectid = ANY(%s))) AND f.termination_date IS NULL "
+        "AND f.reason_for_update IS DISTINCT FROM %s ORDER BY f.id" + (" FOR UPDATE OF f" if lock else "")).format(**tables),
+        [list(ids), list(old), list(objectids), marker]).fetchall()
+
+
+def swap_versions(conn, schema: str, marker: str, since: int, end: str,
+                  expect: Optional[Tuple[Sequence[str], Sequence[int]]], part: bool = False) -> Dict[str, int]:
+    """End the old rows; those of ``marker`` are the only current ones then, and lose it. In the caller's transaction.
+    ``part``: an interrupted write that did not get to all of ``expect``. Returns how many were written and ended."""
+    sql, tables = _tables(schema)
     conn.read_only = False
-    tables = {"f": sql.Identifier(schema, "feature"), "c": sql.Identifier(schema, "objectclass")}
-    new = conn.execute(sql.SQL(
-        "SELECT f.objectid, f.creation_date FROM {f} f JOIN {c} c ON c.id = f.objectclass_id AND c.is_toplevel = 1 "
-        "WHERE f.id > %s AND f.reason_for_update = %s").format(**tables), [since, marker]).fetchall()
+    new = unfinished(conn, schema, marker, since)
     ids = sorted(r[0] for r in new)
-    if expect is not None and ids != sorted(expect[0]):
+    if expect is not None and not part and ids != sorted(expect[0]):
         raise RuntimeError(f"{len(new)} of {len(expect[0])} buildings were written")
-    if not end:
-        return
-    # locked, so that two writes of the same building cannot both end the old row
-    old = [r[0] for r in conn.execute(sql.SQL(
-        "SELECT f.id FROM {f} f JOIN {c} c ON c.id = f.objectclass_id AND c.is_toplevel = 1 "
-        "WHERE (f.id = ANY(%s) OR f.objectid = ANY(%s)) AND f.termination_date IS NULL "
-        "AND f.reason_for_update IS DISTINCT FROM %s ORDER BY f.id FOR UPDATE OF f").format(**tables),
-        [list(expect[1]) if expect else [], ids, marker]).fetchall()]
-    if expect is not None and old != sorted(expect[1]):
-        raise DatabaseChanged()
+    old = []
+    if end:
+        # locked, so that two writes of the same building cannot both end the old row
+        old = [r[0] for r in replaced_rows(conn, schema, marker, ids, *(expect or ((), ())), lock=True)]
+        if expect is not None and (set(old) - set(expect[1]) if part else old != sorted(expect[1])):
+            raise DatabaseChanged()
     if old and end == "delete":
         conn.execute("SELECT count(*) FROM citydb_pkg.delete_feature(%s::bigint[], %s::text)", [old, schema])
     elif old:
@@ -168,14 +212,20 @@ def swap_versions(conn, schema: str, marker: str, since: int, end: str,
         conn.execute("SELECT count(*) FROM citydb_pkg.terminate_feature(%s::bigint[], %s::text, "
                      "jsonb_strip_nulls(jsonb_build_object('termination_date', %s::timestamptz)))",
                      [old, schema, started])
+    conn.execute(sql.SQL("UPDATE {f} SET reason_for_update = %s WHERE id > %s AND reason_for_update = %s").format(**tables),
+                 [DEFAULT_REASON, since, marker])
+    return {"written": len(new), "ended": len(old)}
 
 
-def discard_versions(conn, schema: str, marker: str, since: int) -> None:
-    from .client import _psycopg
-    _, sql = _psycopg()
+def discard_versions(conn, schema: str, marker: str, since: int, stopped: bool = False) -> None:
+    """``stopped``: citydb-tool was killed. What it had sent may still arrive: the lock waits for that."""
+    sql, tables = _tables(schema)
     conn.read_only = False
-    ids = [r[0] for r in conn.execute(sql.SQL("SELECT id FROM {} WHERE id > %s AND reason_for_update = %s").format(
-        sql.Identifier(schema, "feature")), [since, marker]).fetchall()]
+    if stopped:
+        conn.execute("SELECT set_config('lock_timeout', '20s', true)")
+        conn.execute(sql.SQL("LOCK TABLE {f} IN SHARE ROW EXCLUSIVE MODE").format(**tables))
+    ids = [r[0] for r in conn.execute(sql.SQL("SELECT id FROM {f} WHERE id > %s AND reason_for_update = %s").format(
+        **tables), [since, marker]).fetchall()]
     if ids:
         conn.execute("SELECT count(*) FROM citydb_pkg.delete_feature(%s::bigint[], %s::text)", [ids, schema])
 
@@ -241,14 +291,13 @@ def plan_problem(mode: str, expected_ids: Sequence[int], active: Sequence[Catalo
     """
     active_ids = sorted(r.id for r in active)
     if not active_ids:
-        return "The feature is no longer active in the database (removed by someone else)"
+        return "The building is no longer in the database (removed by someone else). Nothing written"
     if mode in CONFIRM_MODES:
         if not expected_ids:
             return "No confirmed rows: open the confirmation dialog (Update / Replace)"
         if sorted(set(int(i) for i in expected_ids)) != active_ids:
-            return (f"The database changed: it now holds {versions_label(active)}, "
-                    f"you confirmed id {', '.join(str(i) for i in sorted(set(expected_ids)))}. "
-                    "Preview the update again")
+            return ("The building in the database is not the version you confirmed: somebody else changed it. Nothing "
+                    f"written ({describe_rows(active)})")
         if report.duplicates != len(active_ids):
             return (f"The database would replace {report.duplicates} version{'s' if report.duplicates != 1 else ''} "
                     f"but holds {len(active_ids)}. Nothing written")
@@ -257,17 +306,17 @@ def plan_problem(mode: str, expected_ids: Sequence[int], active: Sequence[Catalo
     return None
 
 
-def confirm_lines(mode: str, objectid: str, active: Sequence[CatalogRow], where: str) -> List[str]:
+def describe_rows(rows: Sequence[CatalogRow]) -> str:
+    """``LoD2, row 175`` per version, for the end of a sentence."""
+    return "; ".join(f"{_lod_text(r)}, row {r.id}" for r in sorted(rows, key=lambda r: r.id))
+
+
+def confirm_lines(mode: str, name: str, versions: int, where: str) -> List[str]:
     """Text of the confirmation dialog (no password: ``where`` is user@host:port/db/schema)."""
-    verb = "replace (and keep as history)" if mode == "TERMINATE" else "permanently delete"
-    ids = ", ".join(f"id {r.id}" for r in sorted(active, key=lambda r: r.id)) or "?"
-    lines = [f"This will replace feature {objectid} ({ids}) in {where}."]
-    if len(active) > 1:
-        lines.append(f"{len(active)} current versions share this objectid: {versions_label(active)}.")
-        lines.append(f"This will {verb} ALL of them; only the exported version stays active.")
-    else:
-        lines.append(f"The current version will be {'kept as history' if mode == 'TERMINATE' else 'deleted'}; "
-                     "the exported model becomes the new one.")
+    lines = [f"This will replace {name} in {where}."]
+    what = "The current version" if versions < 2 else f"All {versions} current versions"
+    lines.append(f"{what} will be {'kept as history' if mode == 'TERMINATE' else 'deleted'}; "
+                 "the building in Blender becomes the new one.")
     return lines
 
 

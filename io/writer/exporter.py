@@ -32,7 +32,7 @@ from .crs_transform import GeoTransformer
 from ...common import background_job
 from ...common.builder_support.v3.xml_utils import get_attr
 from ...ops.export_face_autofill import prepare_new_face_export_overrides
-from ...shared.attribute_utils import set_code_space
+from ...shared.attribute_utils import is_date_attribute, set_code_space
 from ...shared.facade_placement import exported_opening_faces, flatten_synthetic_opening
 from ...shared.object_helpers import children_of, descendants_of, held_slots
 from ...shared.export_helpers import (is_export_helper, object_is_viewport_visible,
@@ -1622,7 +1622,7 @@ def export_steps(
                         a = SubElement(ga, Q("gen", "StringAttribute"))
                         SubElement(a, Q("gen", "name")).text = str(k)
                         SubElement(a, Q("gen", "value")).text = v_str
-                    elif v_str and re.match(r"^\d{4}-\d{2}-\d{2}$", v_str):
+                    elif is_date_attribute(obj_, k, v_str):
                         a = SubElement(ga, Q("gen", "DateAttribute"))
                         SubElement(a, Q("gen", "name")).text = str(k)
                         SubElement(a, Q("gen", "value")).text = v_str
@@ -3663,7 +3663,7 @@ def export_steps(
                                 a = SubElement(ga, Q("gen", "DateTimeAttribute"))
                                 SubElement(a, Q("gen", "name")).text = str(k)
                                 SubElement(a, Q("gen", "value")).text = v_str
-                            elif v_str and re.match(r"^\d{4}-\d{2}-\d{2}$", v_str):
+                            elif is_date_attribute(obj_, k, v_str):
                                 a = SubElement(ga, Q("gen", "DateAttribute"))
                                 SubElement(a, Q("gen", "name")).text = str(k)
                                 SubElement(a, Q("gen", "value")).text = v_str
@@ -3739,7 +3739,7 @@ def export_steps(
                                 a = SubElement(ga, Q("gen", "DateTimeAttribute"))
                                 SubElement(a, Q("gen", "name")).text = str(k)
                                 SubElement(a, Q("gen", "value")).text = v_str
-                            elif re.match(r"^\d{4}-\d{2}-\d{2}$", v_str):
+                            elif is_date_attribute(mat, k, v_str):
                                 a = SubElement(ga, Q("gen", "DateAttribute"))
                                 SubElement(a, Q("gen", "name")).text = str(k)
                                 SubElement(a, Q("gen", "value")).text = v_str
@@ -5730,7 +5730,7 @@ def export_steps(
                             a = SubElement(ga, Q("gen", "StringAttribute"))
                             SubElement(a, Q("gen", "name")).text = str(k)
                             SubElement(a, Q("gen", "value")).text = v_str
-                        elif v_str and re.match(r"^\d{4}-\d{2}-\d{2}$", v_str):
+                        elif is_date_attribute(obj_, k, v_str):
                             a = SubElement(ga, Q("gen", "DateAttribute"))
                             SubElement(a, Q("gen", "name")).text = str(k)
                             SubElement(a, Q("gen", "value")).text = v_str
@@ -5997,7 +5997,7 @@ def export_steps(
                             a = SubElement(ga, Q("gen", "StringAttribute"))
                             SubElement(a, Q("gen", "name")).text = str(k)
                             SubElement(a, Q("gen", "value")).text = v_str
-                        elif re.match(r"^\d{4}-\d{2}-\d{2}$", v_str):
+                        elif is_date_attribute(mat, k, v_str):
                             a = SubElement(ga, Q("gen", "DateAttribute"))
                             SubElement(a, Q("gen", "name")).text = str(k)
                             SubElement(a, Q("gen", "value")).text = v_str

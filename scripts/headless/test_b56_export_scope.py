@@ -109,17 +109,17 @@ def main():
     addon = sys.modules[ADDON]
     cli = import_module(ADDON + ".ops.citydb_cli")
     seen = {}
-    addon._resolve_db_target = lambda op, ctx: (SimpleNamespace(server=SimpleNamespace(sslmode="disable"), database="d", schema="s"), "x")
-    addon._verify_db_target = lambda target, password: password
+    addon._resolve_db_target = lambda op, ctx: (SimpleNamespace(server=SimpleNamespace(host="h", port=1, sslmode="disable"), database="d", schema="s"), "x")
+    addon._verify_db_target = lambda target, password, crs: password
     update = import_module(ADDON + ".citydb.update")
     import_module(ADDON + ".citydb.client").connect = lambda *a: nullcontext()
     update.last_id = lambda conn, schema: 0
-    update.swap_versions = lambda conn, schema, marker, since, end, expect: seen.setdefault("end", (end, expect))
+    update.swap_versions = lambda conn, schema, marker, since, end, expect: (seen.setdefault("end", (end, expect)), {"written": 1, "ended": 1})[1]
     cli.CityDBTool.import_citygml_to_db = lambda self, gml, **kw: (seen.setdefault("import", ids_in(gml)), (True, ""))[1]
     wall.select_set(True)
     r = bpy.ops.cgml3.export_to_db(db_host="h", db_port="1", db_name="d", db_user="u", scope='SELECTION')
     expect(r == {'FINISHED'}, f"DB export finished ({r})")
-    expect(seen.get("import") == [bids[1]] and seen.get("end") == ("delete", None),
+    expect(seen.get("import") == [bids[1]] and seen.get("end") == ("terminate", None),
            f"only the selected building is written, and only what is written is replaced ({seen})")
     expect(es.last_export(bpy.context.scene)["target"] == "db", "record target db")
 

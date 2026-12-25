@@ -32,11 +32,13 @@ from typing import Any, NamedTuple, Optional
 
 import bpy
 
+TEMP_PREFIX = "cgml_job_"                # the folder of a job in the system's temp folder
 INTERVAL_S = 0.01                        # between two timer events
 MIN_BUDGET_S, MAX_BUDGET_S = 0.016, 0.1  # work per tick: twice what a redraw costs, within these
 REDRAW_S = 0.08                          # between two redraws the runner asks for
 NUDGE_S = 2.0                            # a swallowed key or click: how long the status bar says why
 CANCEL_WAIT_S = 2.0                      # Esc: time a worker thread gets to stop by itself
+CLOSE_WAIT_S = 30.0                      # quit, another file: time the thread of a last step gets to end or undo it
 THREAD_SWITCH_S = 0.0005                 # with Python's 5 ms a busy worker thread leaves the window 4 frames per second
 
 
@@ -110,6 +112,7 @@ class Job:
         self._gen = self._task = self._dir = self._cancelled_at = self._tick_end = self._seen = None
         self._t0 = time.perf_counter()
         self._cancel = threading.Event()
+        self.closing = threading.Event()   # Blender does not wait for the job: end the last step or take it back
         self._messages: "queue.SimpleQueue[Any]" = queue.SimpleQueue()
 
     # --- for the generator and its worker thread
@@ -132,7 +135,7 @@ class Job:
     def temp_dir(self) -> str:
         """A folder of this job, deleted when it ends."""
         if self._dir is None:
-            self._dir = tempfile.mkdtemp(prefix="cgml_job_")
+            self._dir = tempfile.mkdtemp(prefix=TEMP_PREFIX)
         return self._dir
 
     def scene(self):
@@ -541,8 +544,9 @@ def cancel_all() -> None:
         if job is not None and not job.finished:
             task = job._task
             job._cancel.set()
+            job.closing.set()
             if task is not None and task.thread is not None:
-                task.thread.join(1.0)  # it may still write into the job's folder
+                task.thread.join(CLOSE_WAIT_S if job.last else 1.0)  # it may still write into the job's folder
             job.finish("cancelled", push=False)
             _ended(job)
     for job in waiting:
