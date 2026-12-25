@@ -96,8 +96,18 @@ def main():
           any("draw_object_context_menu" in f for f in funcs) and "draw_join_object_parts_context_menu"
           in bpy.types.CGML_MT_object_context.draw.__code__.co_names)
 
-    props = bpy.context.scene.cgml3_modeltyper_props
+    # a Join without textures: numpy (None: its import fails) would stop the window for 0.6 s
     from importlib import import_module
+    from mathutils import Vector
+    ring = [Vector(c) for c in ((0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0), (0, 0, 0))]
+    numpy, sys.modules["numpy"] = sys.modules.get("numpy"), None
+    uvs = import_module(f"{addon}.ops.export_face_autofill")._fit_uvs_from_reference(ring, [(0.0, 0.0)] * 5, ring)
+    sys.modules["numpy"] = numpy
+    if numpy is None:
+        del sys.modules["numpy"]
+    check("a Join without textures needs no numpy", uvs == [(0.0, 0.0)] * 4, str(uvs))
+
+    props = bpy.context.scene.cgml3_modeltyper_props
     mt_props = import_module(f"{addon}.modeltyper.ui.properties")
     ids = [i[0] for i in mt_props.get_feature_type_items(props, bpy.context)]
     check("feature types: Building, Transportation, CityFurniture",

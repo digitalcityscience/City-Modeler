@@ -10,6 +10,7 @@ well. A file for the user is ``publish``ed at the very end, so a cancelled or fa
 """
 from __future__ import annotations
 
+import mimetypes
 import os
 import shutil
 from contextlib import contextmanager
@@ -53,7 +54,12 @@ def new_ids(keep=True):
                     obj.pop("gml_id", None)
 
 
-def _writer(version):
+def _writer(version, cancelled):
+    from .browse_citydb import start_precompile, wait_precompile
+    mimetypes.guess_type("")   # its first call reads the Windows registry, 0.15 s: not on the main thread
+    package = "io_v2" if version == '2.0' else "io"
+    # one compile() of the exporter holds the GIL for 0.14 s: after an install another process does it
+    wait_precompile(start_precompile((f"{package}.writer.exporter",), (package,)), cancelled)
     if version == '2.0':
         from ..io_v2.writer.exporter import export_steps
     else:
@@ -71,7 +77,7 @@ def write_gml_steps(job, opt, out, ids, *, target="file", selected=None, record=
     if selected is None:
         selected = export_scope.scope_objects(ctx.view_layer, scene, opt.scope, opt.scope_gml_ids)
     # the first import of a session takes almost a second
-    export_steps = yield background_job.in_thread(_writer, opt.citygml_version)
+    export_steps = yield background_job.in_thread(_writer, opt.citygml_version, job.cancelled)
     print(f"[CityGML] exporter={export_steps.__module__}")
     skipped, more = [], {}
     if hasattr(opt, "unclassified_surface_type"):  # not an option of Export to 3DCityDB

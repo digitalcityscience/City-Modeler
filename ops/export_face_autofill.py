@@ -586,6 +586,8 @@ def _fit_uvs_from_reference(source_xyz, source_uvs, target_xyz):
     if len(src_2d) < 3:
         return None
 
+    if not any(u or v for u, v in src_uvs):   # no texture: the fit below gives 0, without the first import of numpy
+        return _ensure_closed([(0.0, 0.0)] * len(tgt_2d))
     import numpy as np   # not at module level: this module loads at Blender start, numpy costs 0.6 s
     A = np.asarray([[x, y, 1.0] for (x, y) in src_2d], dtype=np.float64)
     bu = np.asarray([float(u) for (u, _v) in src_uvs], dtype=np.float64)

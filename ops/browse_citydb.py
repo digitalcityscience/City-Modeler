@@ -580,8 +580,8 @@ _IMPORTER_DIRS = ("common", "shared")
 PRECOMPILE_TIMEOUT_S = 60.0
 
 
-def start_precompile() -> Optional[subprocess.Popen]:
-    """Write the importer's missing .pyc files in a separate Python process.
+def start_precompile(modules=_IMPORTER_MODULES, dirs=_IMPORTER_DIRS) -> Optional[subprocess.Popen]:
+    """Write the missing .pyc files of ``modules`` (all of ``dirs``) in a separate Python process.
 
     One ``compile()`` holds the GIL for a whole module (the old ``importer.py``
     took ~53 ms), so compiling in a worker thread still stalls the UI that long
@@ -590,10 +590,10 @@ def start_precompile() -> Optional[subprocess.Popen]:
     skipped. Returns None when the modules are loaded or no interpreter is found.
     """
     base = __package__.rsplit(".", 1)[0]
-    if f"{base}.{_IMPORTER_MODULES[1]}" in sys.modules or sys.dont_write_bytecode:
+    if all(f"{base}.{m}" in sys.modules for m in modules):
         return None
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if all(_pyc_current(os.path.join(root, *m.split(".")) + ".py") for m in _IMPORTER_MODULES):
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))   # Windows refuses new files through some junctions
+    if all(_pyc_current(os.path.join(root, *m.split(".")) + ".py") for m in modules):
         return None
     exe = sys.executable or ""
     if not os.path.basename(exe).lower().startswith("python") or not os.path.isfile(exe):
@@ -602,7 +602,7 @@ def start_precompile() -> Optional[subprocess.Popen]:
     if sys.pycache_prefix:
         cmd += ["-X", f"pycache_prefix={sys.pycache_prefix}"]
     cmd += ["-m", "compileall", "-q", "--invalidation-mode", "timestamp", "-o", str(sys.flags.optimize),
-            *(os.path.join(root, d) for d in _IMPORTER_DIRS)]
+            *(os.path.join(root, d) for d in dirs)]
     try:
         return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
