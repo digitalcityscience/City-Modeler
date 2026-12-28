@@ -20,11 +20,19 @@ FORBIDDEN_PARTS = {
     "scripts",
     "devops-how-to-master",
     "test_files",
+    "docs",
+    "native",
+    ".githooks",
+    ".ruff_cache",
+    ".pytest_cache",
 }
 FORBIDDEN_FILENAMES = {
     ".gitignore",
     ".gitlab-ci.yml",
     "dependencies.yaml",
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".gitattributes",
 }
 # The add-on only talks to 3DCityDB 5.x; the old v4 Java importer/exporter must not come back.
 REMOVED_V4_DIRS = {"3dcitydb-tool-v4"}

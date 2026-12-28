@@ -55,8 +55,8 @@ TEXTURED = {  # fixtures that name images; the CS2 ones have no image files in t
     **{f"tex_{kind}_{v}0": f"{FIX}/Building/SemanticHierarchy_Appearance_{kind}_LoD3_CityGML{v}.gml"
        for kind in ("FullAppearance", "PartialAppearance", "TextureFallback") for v in (2, 3)},
     "tex_cs2_lod2": f"{FIX}/Building/CitySmith/CS2_lod2.gml", "tex_cs2_lod3": f"{FIX}/Building/CitySmith/CS2_lod3.gml",
-    **{"tex_" + os.path.basename(p)[:-4]: p for p in sorted(glob.glob(os.path.join(
-        SAMPLES, "..", "textured_samples", "data", "*", "*", "src", "*.gml")))},
+    **{"tex_" + os.path.basename(p)[:-4]: p for p in sorted(glob.glob(
+        os.environ.get("CITY_MODELER_TEXTURED_GLOB", "")))},   # more textured files of your own
 }
 FILES.update(TEXTURED)
 SHAPES = {"SOLID", "MATERIAL", "RENDERED", "WIREFRAME"}

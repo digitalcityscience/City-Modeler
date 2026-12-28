@@ -44,7 +44,7 @@ fi
 CAC=0
 if [ "$1" = "--cac" ]; then CAC=1; shift; fi  # also run run_cac_suite.py afterwards
 if [ $# -gt 0 ]; then TESTS="$*"; else
-TESTS=$(cd $H && ls test_b0[124-9]_*.py test_b1[2-9]_*.py test_b2*_*.py test_b3*_*.py test_b4*_*.py test_b5*_*.py test_b6*_*.py test_b7*_*.py test_b8*_*.py test_facade0*.py test_ticket*.py test_t01_landing.py test_t08_browse.py test_t11d_builder.py test_t11d_cleanup.py test_t14_*.py test_wdu02_*.py test_export_error0[235]_*.py test_semantic_explode.py test_code_reload.py test_3dt01_tiles3d_load.py test_3dt02_texture_export.py test_3dt03_adopt_export.py test_cj08_3dbag_export.py test_cityjson_url_load.py test_agent_prompt.py test_api_building_part.py test_export_semantics.py test_ui_dump.py test_blender_own_panels.py test_open_sources.py test_check_tab.py test_save_speed.py test_panel_facts.py test_scenario_bugs.py test_jobs_db_writes.py test_plain_surface.py test_texture_roundtrip.py test_text_attributes.py 2>/dev/null | grep -Ev "b10_|b84_")" $DB"
+TESTS=$(cd $H && ls test_b0[124-9]_*.py test_b1[2-9]_*.py test_b2*_*.py test_b3*_*.py test_b4*_*.py test_b5*_*.py test_b6*_*.py test_b7*_*.py test_b8*_*.py test_facade0*.py test_ticket*.py test_t01_landing.py test_t08_browse.py test_t11d_builder.py test_t11d_cleanup.py test_t14_*.py test_wdu02_*.py test_export_error0[235]_*.py test_semantic_explode.py test_code_reload.py test_3dt01_tiles3d_load.py test_3dt02_texture_export.py test_3dt03_adopt_export.py test_cj08_3dbag_export.py test_cityjson_url_load.py test_agent_prompt.py test_agent_api_headless.py test_agent_call.py test_api_building_part.py test_export_semantics.py test_ui_dump.py test_blender_own_panels.py test_open_sources.py test_check_tab.py test_save_speed.py test_panel_facts.py test_scenario_bugs.py test_jobs_db_writes.py test_plain_surface.py test_texture_roundtrip.py test_text_attributes.py 2>/dev/null | grep -Ev "b10_|b84_")" $DB"
 fi
 run() {
   t=$1; n=${t%.py}; o="$WOUT\\$n"; mkdir -p "$OUT/$n"
@@ -55,7 +55,7 @@ run() {
     test_t10_db*|test_b84*) a="$BD $COMPOSE";;
     test_b10_db*) a="";;
     test_cj04*) a="$o $COMPOSE";;
-    ui_dump|test_ui_dump|test_b10[0-9]_*|test_cj0*|test_3dt03*|test_b0*|test_b20*|test_b22*|test_b23*|test_b25*|test_b28*|test_b5*|test_b6*|test_b81*|test_b88*|test_t14*) a="$o";;
+    ui_dump|test_ui_dump|test_b10[0-9]_*|test_cj0*|test_3dt03*|test_b0*|test_b20*|test_b22*|test_b23*|test_b25*|test_b28*|test_b5*|test_b6*|test_b81*|test_b88*|test_t14*|test_agent_api_headless|test_agent_call) a="$o";;
     test_b14*) a="$BD $TILE";;
     test_b1*|test_b2*) a="$BD";;
     test_t01*) a="$BD $o";;
