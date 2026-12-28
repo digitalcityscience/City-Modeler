@@ -8,9 +8,12 @@
   of the tabs Open, Edit, Check, Save. It has no header: Blender lays header-less panels out
   first, so the tabs stay above Blender's own Options and Workspace panels. It hides in the 3D
   view's sidebar, where ``CGML3_PT_SidebarHint`` says where it is.
+- ``CGML3_PT_BlenderTools``: Blender's own Options and Workspace panels, folded into one closed group while the
+  add-on is on (``adopt_blender_panels`` / ``give_back_blender_panels``).
 """
 
 import re
+from contextlib import suppress
 
 import bpy
 from ..common import background_job
@@ -186,6 +189,89 @@ _blender_poll = []  # Blender's own poll of that panel, kept to put it back
 
 def _poll_without_empty_copy(cls, context):
     return not copy_panel_hidden(context) and _blender_poll[0].__func__(cls, context)
+
+
+class CGML3_PT_BlenderTools(bpy.types.Panel):
+    bl_label = "Blender's Own Tool Settings"
+    bl_idname = "CGML3_PT_BlenderTools"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Tool"
+    bl_order = 1  # after the City Modeler panels
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        from .citydb_panel import _label_wrapped
+        _label_wrapped(self.layout, context, "Blender's settings for its own Move, Rotate and Scale tools and for the "
+                       "workspace. City Modeler does not use them.", icon='BLENDER')
+
+
+# Blender's panel -> the only mode it belongs to (Blender does not apply bl_context to a sub-panel), None = every mode
+BLENDER_PANELS = {"VIEW3D_PT_tools_object_options": 'OBJECT', "VIEW3D_PT_tools_meshedit_options": 'EDIT_MESH',
+                  "WORKSPACE_PT_main": None}
+
+
+def _adopted(cls) -> bool:
+    return cls.__dict__.get("bl_parent_id") == CGML3_PT_BlenderTools.bl_idname
+
+
+def _with_sub_panels(cls) -> list:
+    name = getattr(cls, "bl_idname", cls.__name__)
+    return [cls] + [c for sub in bpy.types.Panel.__subclasses__()
+                    if sub.is_registered and getattr(sub, "bl_parent_id", "") == name for c in _with_sub_panels(sub)]
+
+
+def _move_blender_panel(name, mode, adopt) -> None:
+    """Register Blender's panel again, with or without our group as its parent; when that fails, as Blender had it."""
+    top = getattr(bpy.types, name, None)
+    if top is None:
+        return
+    family = _with_sub_panels(top)
+    for adopt in (adopt, False):
+        for cls in reversed(family):
+            with suppress(Exception):
+                bpy.utils.unregister_class(cls)
+        if _adopted(top):
+            del top.bl_parent_id
+            if mode:
+                del top.poll
+        if adopt:
+            top.bl_parent_id = CGML3_PT_BlenderTools.bl_idname
+            if mode:
+                top.poll = classmethod(lambda cls, context: context.mode == mode)
+        for cls in family:
+            with suppress(Exception):
+                bpy.utils.register_class(cls)
+        if all(cls.is_registered for cls in family):
+            return
+
+
+def draw_blender_options(self, context):
+    """The "Options" button at the right end of the tool header: Blender lists only panels without a parent there."""
+    for name, mode in BLENDER_PANELS.items():
+        cls = getattr(bpy.types, name, None)
+        if mode == context.mode and cls is not None and _adopted(cls):
+            self.layout.popover(name)
+
+
+def adopt_blender_panels() -> None:
+    from _bpy import _bl_owner_id_get, _bl_owner_id_set
+    owner = _bl_owner_id_get()
+    _bl_owner_id_set("")  # not ours: Workspace > Filter Add-ons would hide the panel that holds its own checkbox
+    try:
+        bpy.utils.register_class(CGML3_PT_BlenderTools)
+        for name, mode in BLENDER_PANELS.items():
+            _move_blender_panel(name, mode, True)
+        bpy.types.VIEW3D_HT_tool_header.append(draw_blender_options)
+    finally:
+        _bl_owner_id_set(owner)
+
+
+def give_back_blender_panels() -> None:
+    bpy.types.VIEW3D_HT_tool_header.remove(draw_blender_options)
+    for name, mode in BLENDER_PANELS.items():
+        _move_blender_panel(name, mode, False)
+    bpy.utils.unregister_class(CGML3_PT_BlenderTools)
 
 
 classes = (CGML_OT_goto_tab, VCS3DCityDB_PT_HeaderPanel, CGML3_PT_SidebarHint)

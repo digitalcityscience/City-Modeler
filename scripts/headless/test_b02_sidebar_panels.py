@@ -188,7 +188,7 @@ def main():
     # B90: the status strip is the one top-level panel; the steps are its children, in bl_order
     top = sorted((c for c in sidebar_panels() if getattr(c, "bl_parent_id", "") in ("", "VCS3DCITYDB_PT_header")),
                  key=lambda c: getattr(c, "bl_order", 0))
-    labels = [c.bl_label for c in top if c.bl_idname not in ("CGML3_PT_Reload", "CGML3_PT_SidebarHint")]
+    labels = [c.bl_label for c in top if c.bl_idname not in ("CGML3_PT_Reload", "CGML3_PT_SidebarHint", "CGML3_PT_BlenderTools")]
     check("sidebar order: status, Open, Edit, Check, Save, Presets",
           labels == ["City Modeler", "Open", "Edit", "Check", "Save", "Presets"], f"got {labels}")
     wm = bpy.context.window_manager  # B96: one step panel per tab, Assign Surface Class under Edit

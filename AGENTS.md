@@ -136,6 +136,11 @@ Tests: `scripts/tests/unit/test_background_job.py` (no Blender) and `bash script
 (a visible Blender with its own profile and its own TMP; hands off the mouse for about ten minutes). Never simulate
 `NDOF_MOTION`: Blender 5.2 crashes on it.
 
+## Right panel
+While the add-on is on, Blender's own "Options" and "Workspace" panels of the Tool tab sit in one closed group,
+"Blender's Own Tool Settings" (`adopt_blender_panels` in `ui/header_panel.py`), so nobody takes them for City Modeler
+options; `unregister()` gives them back unchanged.
+
 ## Tests
 Headless checks live in `scripts/headless/` (`blender -b --python-exit-code 1 --python <test>`). Do not start Blender
 with `--factory-startup` on a machine where the extension is installed from a checkout: it can remove the bundled

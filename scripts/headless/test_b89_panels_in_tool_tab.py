@@ -96,10 +96,10 @@ def main():
     check('every one is in the "Tool" category', cats == {"Tool"}, str(cats))
     roots = [c.bl_idname for c in ours if not getattr(c, "bl_parent_id", "")]
     check("B90: one top-level panel, the header-less status strip (it stays above Blender's own panels), "
-          "and the pointer in the N sidebar", sorted(roots) == ["CGML3_PT_SidebarHint", "VCS3DCITYDB_PT_header"] and 'HIDE_HEADER' in bpy.types.VCS3DCITYDB_PT_header.bl_options, str(roots))
+          "the group of Blender's panels and the pointer in the N sidebar", sorted(roots) == ["CGML3_PT_BlenderTools", "CGML3_PT_SidebarHint", "VCS3DCITYDB_PT_header"] and 'HIDE_HEADER' in bpy.types.VCS3DCITYDB_PT_header.bl_options, str(roots))
     top = sorted((c for c in ours if getattr(c, "bl_parent_id", "") in ("", "VCS3DCITYDB_PT_header")),
                  key=lambda c: getattr(c, "bl_order", 0))
-    labels = [c.bl_label for c in top if c.bl_idname not in ("CGML3_PT_Reload", "CGML3_PT_SidebarHint")]
+    labels = [c.bl_label for c in top if c.bl_idname not in ("CGML3_PT_Reload", "CGML3_PT_SidebarHint", "CGML3_PT_BlenderTools")]
     check("order: status, Open, Edit, Check, Save, Presets",
           labels == ["City Modeler", "Open", "Edit", "Check", "Save", "Presets"], str(labels))
 

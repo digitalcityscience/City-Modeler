@@ -240,6 +240,9 @@ class CGML3_PT_SceneOrigin(Panel):
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
+        from ..ui.citydb_panel import _label_wrapped
+        _label_wrapped(self.layout, context, "Shows where the scene lies in the real world and lines up other data "
+                       "with the city model.", icon='INFO')
         col = self.layout.column()
         o = scene_origin()
         if o is not None:
